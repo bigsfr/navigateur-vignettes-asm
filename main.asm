@@ -352,7 +352,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur-",APP_VERSION,".log",0
 szLogOld db "navigateur-",APP_VERSION,".log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement), v37 log navigateur-v38.log (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log navigateur-v38.log (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -528,6 +528,7 @@ gridStartX resd 1
 gridPageRows resd 1
 maxScrollY resd 1
 wheelRem resd 1
+zoomRem resd 1                  ; v38 reste Ctrl+molette (delta < 120)
 backDC resq 1
 backBmp resq 1
 backOld resq 1
@@ -9773,17 +9774,21 @@ GridProc:
     mov rax,[rbp-24]
     and eax,8
     jnz .zoom
-    mov eax,[wheelRem]
-    add eax,[rbp-40]
-    mov [rbp-48],rax
-    mov ecx,120
-    cqo
-    idiv rcx
-    mov [wheelRem],edx
+    ; v38 scroll molette proportionnel au delta, au pixel : un cran
+    ; (120) = 3 lignes, les molettes haute resolution (delta 15/30...)
+    ; defilent en douceur sans perte, reste conserve en numerateur.
     mov ecx,[thumbSize]
     add ecx,CELL_H_EXTRA
     imul rcx,3
+    mov rax,[rbp-40]
     imul rax,rcx
+    mov ecx,[wheelRem]
+    add rax,rcx
+    mov [rbp-48],rax
+    mov ecx,120
+    cqo
+    idiv rcx                    ; rax = pixels, rdx = reste numerateur
+    mov [wheelRem],edx
     mov [rbp-64],rax
     mov eax,[scrollY]
     sub rax,[rbp-64]
@@ -9793,13 +9798,18 @@ GridProc:
     leave
     ret
 .zoom:
-    mov eax,[thumbSize]
-    cmp qword [rbp-40],0
-    jg .zin
-    sub eax,16
-    jmp .zclamp
-.zin:
-    add eax,16
+    ; v38 Ctrl+molette : zoom proportionnel accumule, 16 px par cran
+    mov eax,[zoomRem]
+    add eax,[rbp-40]
+    mov [rbp-48],rax
+    mov ecx,120
+    cqo
+    idiv rcx
+    mov [zoomRem],edx
+    test rax,rax
+    jz .zdone
+    imul rax,16
+    add eax,[thumbSize]
 .zclamp:
     cmp eax,64
     jge .z2
@@ -9810,6 +9820,7 @@ GridProc:
     mov eax,256
 .z3:
     mov [thumbSize],eax
+.zdone:
 .inv:
     call UpdateScroll
     mov rcx,[rbp-8]

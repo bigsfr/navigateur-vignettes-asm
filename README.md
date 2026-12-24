@@ -11,6 +11,9 @@ double-clic intacts. Échap annule pendant le glisser, curseurs OLE
 par défaut. Sélection simple existante => un fichier par drag.
 `ole32.dll` importé uniquement pour `OleInitialize`/`DoDragDrop`,
 jamais pour décoder. Log : `navigateur-v38.log`, lignes `drag :`.
+Scroll molette proportionnel au delta, au pixel (un cran = 3 lignes,
+molettes haute résolution fluides, reste conservé), Ctrl+molette
+zoom accumulé par cran, focus grille dès le survol sans clic.
 Preuves : `tests/test_drag_v38.py` (harnais ELF : seuil,
 QueryContinueDrag Échap/drop, format HDROP, duplication GetData,
 énumération de format, QueryInterface).
