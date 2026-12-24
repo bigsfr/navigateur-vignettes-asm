@@ -160,6 +160,47 @@
 ; main + retries voie V bornes a 2. Limite honnete : un fastfail
 ; Windows (0xC0000409) contourne toujours le handler ; les lignes
 ; "en cours"/"svg debut" sont alors la boite noire.
+; Correctifs post-v30 (log Jerome Tmp generation 3-8, workers PNG
+; bloques, "reste clignotter", sans bump de version, integration
+; parent) :
+; 1. Affichage "en cours" faux pour w1-w3 : le snapshot watchdog
+;    ecrit idx[w] en [rbp-64+w*8] (-64,-56,-48,-40) et duree[w] en
+;    [rbp-96+w*8] (-96,-88,-80,-72), mais l'appel LogFmt12 lisait
+;    -64,-72,-80,-88 / -96,-104,-112,-120 (descendant) : w1=#duree w3,
+;    w2=#duree w2, w3=#duree w1 (d'ou #5469, #5969... = duree du
+;    worker 1 bloque, pas un index), durees lues hors tableau = 0.
+;    Les lignes "watchdog thread" indexaient correctement (0:#34,
+;    1:#28 dans le log). Appel corrige sur les offsets reels des
+;    4 workers, duree 0 si index libre ou tick de debut absent/futur.
+; 2. Voyant : clignote (orange/jaune) seulement si decodage actif ET
+;    progres (done+fail) dans les 3 dernieres secondes (grace 3 s au
+;    demarrage de generation) ; jaune fixe si actif/scan sans progres
+;    recent ; rouge fixe si blocage declare par le watchdog ; vert
+;    fixe si termine/inactif. Plus de clignotement indefini sur un
+;    blocage, invalidation du voyant seulement sur changement d'etat
+;    ou phase de clignotement.
+; 3. Watchdog BLOQUE : declare une fois par episode (10 s sans
+;    progres global), bilan partiel emis une fois (revendication
+;    perfLogged, aucun rappel ne le reemet), statut explicite
+;    "BLOQUE : ..." via message UI (jamais SetWindowText depuis le
+;    watchdog), puis rappel espace a 60 s (ligne + fichiers) et
+;    "en cours" espace a 60 s, heartbeat 5 s supprime pendant le
+;    blocage. Avant : ~60 lignes/min indefiniment (en cours +
+;    watchdog + BLOQUE + threads toutes les 5 s, threads en double
+;    dans le meme cycle). Desormais ~6 lignes/min au pire (4 workers). Le
+;    blocage se leve sur progres reel ou fin des decodages, un
+;    nouvel episode peut alors etre declare apres 10 s sans progres.
+; 4. Fermeture : closing pose avant tout log de fermeture, watchdog
+;    s'arrete sans emettre (plus de "en cours generation=8" apres
+;    "fermeture demandee"), attente bornee du watchdog (700 ms) et
+;    grace bornee des workers sains (500 ms, aucune si blocage
+;    declare), ligne finale avec workers restants, puis
+;    ExitProcess dans la boucle de messages : les workers bloques
+;    sont des threads du processus, ils meurent avec lui, aucun
+;    TerminateThread, aucun decodage sain tue hors fermeture
+;    demandee par l'utilisateur. Retour brut de WinMain (entree
+;    directe golink) ne terminait que le thread principal et
+;    laissait watchdog/workers bloques garder le processus vivant.
 ; Convention interne : push rbp / mov rbp,rsp / sub rsp,N (N multiple de 16)
 ; => rsp%16==0 avant tout call. Registres sauves en slots locaux, jamais de
 ; push asymetrique. Aucun registre volatil relu apres un call.
@@ -170,7 +211,7 @@
 BITS 64
 default rel
 
-%define APP_VERSION "v30" ; source unique : titre fenetre + log demarrage + nom d'exe
+%define APP_VERSION "v31" ; source unique : titre fenetre + log demarrage + nom d'exe
 %define MAXENT 16384
 %define ENTRY_SIZE 384
 %define E_STATE 0
@@ -180,6 +221,16 @@ default rel
 %define E_PATH 32
 %define WM_APP_SCAN_DONE 0x8001
 %define WM_APP_THUMB 0x8002
+%define WM_APP_BLOCKED 0x8003
+%define VOYANT_DONE 0           ; vert fixe : termine/inactif
+%define VOYANT_BLINK 1          ; orange/jaune : actif + progres recent
+%define VOYANT_WAIT 2           ; jaune fixe : actif/scan sans progres recent
+%define VOYANT_BLOCKED 3        ; rouge fixe : blocage declare watchdog
+%define BLOCKED_AFTER_MS 10000
+%define BLOCKED_REMINDER_MS 60000
+%define PROGRESS_BLINK_MS 3000
+%define CLOSE_WATCHDOG_WAIT_MS 700
+%define CLOSE_WORKER_GRACE_MS 500
 %define WS_OVERLAPPEDWINDOW 0x00CF0000
 %define WS_CHILD 0x40000000
 %define WS_VISIBLE 0x10000000
@@ -294,7 +345,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur.log",0
 szLogOld db "navigateur.log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/SVG, SVG non supporte raison=7 detail, WEBP-lossy/anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, SVG durci tri fusion/budgets, PNG/JPEG finition partielle, aucun GDI+ ni shell pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/SVG, SVG non supporte raison=7 detail, WEBP-lossy/anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, SVG durci tri fusion/budgets, PNG budget dur anti-boucle detail32, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -302,6 +353,7 @@ szFmtTreeRoots db "arbre : controle cree, %u lecteurs racines inseres",13,10,0
 szFmtTreeErr db "arbre : ECHEC creation controle SysTreeView32 code=%u",13,10,0
 szFmtExpand db "arbre expansion : %s -> %u sous-dossiers",13,10,0
 szFmtStatus db "%u fichiers | %u vignettes pretes | %u echecs | scan %u ms | %u vignettes/s | dossier : %s",0
+szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir navigateur.log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
 szFmtAvif db "avif : %s %ux%u depth=%u chroma=%u (0 mono 1=420 2=422 3=444) item=%u octets obu=%u tuiles=%ux%u localisees=%u (phase1 parse maison, placeholder raison=7, pixels pas encore decodes)",13,10,0
 szFmtAvifErr db "avif : %s parse erreur=%u boite=%c%c%c%c pos=%u taille=%u fin=%u (placeholder raison=7, 3=bornes de boites)",13,10,0
 szFmtFail db "echec vignette (placeholder) : %s route=%c taille=%u raison=%u erreur=%u src=%ux%u sig=%08X detail=%u/0x%08X (raisons 1=ouverture 2=signature 3=decodeur 4=buffer 5=vignette 6=lecture 7=sans decodeur ; detail=sous-code|contexte<<8, sous-codes au bilan raison3)",13,10,0
@@ -322,7 +374,8 @@ szFmtBilanDetail0 db "bilan placeholders raison3 detail 0-7 : 0=%u 1=%u 2=%u 3=%
 szFmtBilanDetail1 db "bilan placeholders raison3 detail 8-15 : 8=%u 9=%u 10=%u 11=%u 12=%u 13=%u 14=%u 15=%u (8 PNG entrelace 9 PNG type 10 PNG profondeur 11 PNG zlib 12 PNG inflate 13 PNG filtre 14 PNG EOF IDAT 15 PNG huffman)",13,10,0
 szFmtBilanDetail2 db "bilan placeholders raison3 detail 16-23 : 16=%u 17=%u 18=%u 19=%u 20=%u 21=%u 22=%u 23=%u (16 outCap 17 workCap 18 JPEG marqueur/EOI 19 JPEG segment 20 JPEG SOF/precision 21 JPEG dims/ncomp/sampling 22 JPEG DQT/DHT 23 JPEG SOS)",13,10,0
 szFmtBilanDetail3 db "bilan placeholders raison3 detail 24-31 : 24=%u 25=%u 26=%u 27=%u 28=%u 29=%u 30=%u 31=%u (24 JPEG scan 25 JPEG finition 26 GIF/autre 27 WebP sans decodeur 28 WebP conteneur 29 WebP chunk tronque 30 WebP VP8L en-tete 31 WebP VP8L decode)",13,10,0
-szBilanDetailFmts dq szFmtBilanDetail0,szFmtBilanDetail1,szFmtBilanDetail2,szFmtBilanDetail3
+szFmtBilanDetail4 db "bilan placeholders raison3 detail 32-39 : 32=%u 33=%u 34=%u 35=%u 36=%u 37=%u 38=%u 39=%u (32 PNG budget anti-boucle depasse)",13,10,0
+szBilanDetailFmts dq szFmtBilanDetail0,szFmtBilanDetail1,szFmtBilanDetail2,szFmtBilanDetail3,szFmtBilanDetail4
 szBilanExtHead db "bilan placeholders par extension : ",0
 szFmtBilanExt db ".%s=%u ",0
 szFmtBilanExtSans db "%s=%u ",0
@@ -342,7 +395,8 @@ szNoFile db "aucun fichier reconnu dans ce dossier (affichage non recursif) : se
 szFmtWorkerStart db "worker %u demarre generation %u",13,10,0
 szFmtWorkerEnd db "worker %u termine generation %u",13,10,0
 szFmtWatch db "watchdog : generation=%u count=%u decodees=%u echecs=%u pretes=%u actifs=%u vis=%u-%u",13,10,0
-szFmtWatchBlocked db "watchdog BLOQUE : aucun progres depuis %u ms, actifs=%u (fichiers en cours ci-dessous)",13,10,0
+szFmtWatchBlocked db "watchdog BLOQUE : generation=%u aucun progres depuis %u ms, actifs=%u (fichiers ci-dessous, bilan partiel une fois par generation, rappel toutes les 60 s)",13,10,0
+szFmtWatchBlockedReminder db "watchdog BLOQUE rappel (rapport %u) : generation=%u aucun progres depuis %u ms, actifs=%u (rappel toutes les 60 s, aucun bilan reemis, fichiers ci-dessous)",13,10,0
 szFmtWatchThread db "watchdog thread %u index=%u depuis=%u ms fichier=%s",13,10,0
 szFmtCurrent db "en cours : generation=%u decodees=%u echecs=%u actifs=%u w0=#%d/%u ms w1=#%d/%u ms w2=#%d/%u ms w3=#%d/%u ms",13,10,0
 szFmtPerfPartial db "perf PARTIEL (%s) : %u decodees, %u echecs, sur %u reconnus, %u ms, %u vignettes/s (generation interrompue ou bloquee, bilan ci-dessous partiel)",13,10,0
@@ -358,7 +412,7 @@ szFmtCacheFull db "cache disque : borne 512 Mio atteinte en session, stores susp
 szFmtQuiesce db "scan : attente quiescence workers=%u peinture=%u avant reutilisation des entrees",13,10,0
 szScanFail db "scan : ECHEC CreateThread ScanThread, dossier non charge",13,10,0
 szWorkerFail db "scan : ECHEC CreateThread worker, decodage degrade",13,10,0
-szClose db "fermeture demandee : generation incrementee, workers arretes, log ferme proprement",13,10,0
+szFmtClose db "fermeture demandee : generation incrementee, watchdog arrete=%u, workers restants=%u, sortie processus bornee (ExitProcess), log ferme proprement",13,10,0
 szFmtPaintFinal db "peinture finale generation %u : %u peintures, visibles peintes %u/%u pretes, decodees %u echecs %u",13,10,0
 szFmtPaintCells db "peinture cellules : premiere x=%u y=%u, derniere x=%u y=%u, gridStartX=%u, rcPaint %u,%u-%u,%u, partielle=%u",13,10,0
 szFmtPaintFail db "peinture : echec double buffer GDI erreur=%u client=%ux%u hdc=%u, retry timer 500 ms",13,10,0
@@ -420,6 +474,18 @@ selIndex resd 1
 scanMs resd 1
 voyantOn resd 1
 working resd 1
+voyantState resd 1              ; VOYANT_* calcule par le timer UI
+lastVoyantState resd 1          ; dernier etat invalide (-1 au depart)
+lastStatusBlocked resd 1        ; transition statut BLOQUE vue par l'UI
+blockedGen resd 1               ; generation bloquee declaree, 0 = aucune
+blockedReports resd 1           ; declarations+rappels de l'episode
+closing resd 1                  ; fermeture demandee : plus aucun log watchdog/scan
+watchdogStarted resd 1
+watchdogDone resd 1
+uiProgressVal resd 1            ; done+fail vus par le timer UI
+alignb 8
+uiProgressTick resq 1           ; dernier progres vu par l'UI
+lastBlockedTick resq 1          ; derniere declaration/rappel BLOQUE
 curDir resb 260
 exeDir resb 260
 logPath resb 300
@@ -6375,8 +6441,8 @@ LogPlaceholderBilan:
     mov qword [rbp-8],0         ; total
     mov qword [rbp-16],0        ; extensions distinctes (table)
     mov qword [rbp-24],0        ; debordement table
-    ; zero compteurs raisons (rbp-176, 8) + detail (rsp+128, 32
-    ; sous-codes) + table extensions (rsp+384, 64 slots de 32 o)
+    ; zero compteurs raisons (rbp-176, 8) + detail (rsp+128, 40
+    ; sous-codes) + table extensions (rsp+448, 64 slots de 32 o)
     xor ecx,ecx
 .zerocnt:
     cmp ecx,8
@@ -6388,7 +6454,7 @@ LogPlaceholderBilan:
 .zerodetail:
     xor ecx,ecx
 .zdloop:
-    cmp ecx,32
+    cmp ecx,40
     jae .zerotable
     lea rax,[rsp+128]
     mov qword [rax+rcx*8],0
@@ -6399,7 +6465,7 @@ LogPlaceholderBilan:
 .ztloop:
     cmp ecx,256
     jae .scaninit
-    lea rax,[rsp+384]
+    lea rax,[rsp+448]
     mov qword [rax+rcx*8],0
     inc ecx
     jmp .ztloop
@@ -6428,7 +6494,11 @@ LogPlaceholderBilan:
     jne .ext
     mov rcx,[rbp-40]
     mov eax,[rcx+368]           ; detail, sous-code = octet bas
-    and eax,31
+    and eax,255
+    cmp eax,39
+    jbe .detailok
+    xor eax,eax
+.detailok:
     lea rcx,[rsp+128]
     inc qword [rcx+rax*8]
 .ext:
@@ -6494,7 +6564,7 @@ LogPlaceholderBilan:
     jae .overflow
     mov rax,[rbp-48]
     shl rax,5                   ; slot 32 o
-    lea rcx,[rsp+384]
+    lea rcx,[rsp+448]
     add rcx,rax
     mov [rbp-272],rcx           ; slot ptr
     cmp dword [rcx+16],0
@@ -6547,9 +6617,9 @@ LogPlaceholderBilan:
     lea rax,[rbp-176]
     cmp qword [rax+24],0        ; raison 3 > 0 ?
     je .extlog
-    mov qword [rbp-280],0       ; plage 0..3 (sous-codes 0-31)
+    mov qword [rbp-280],0       ; plage 0..4 (sous-codes 0-39)
 .detailloop:
-    cmp qword [rbp-280],4
+    cmp qword [rbp-280],5
     jae .extlog
     lea rax,[rsp+128]
     mov rcx,[rbp-280]
@@ -6577,14 +6647,14 @@ LogPlaceholderBilan:
 .extlog:
     cmp qword [rbp-8],0
     je .done
-    ; buffer ligne extensions a rsp+2432
+    ; buffer ligne extensions a rsp+2560
     xor ecx,ecx
 .headcopy:
     lea rax,[szBilanExtHead]
     movzx eax,byte [rax+rcx]
     test eax,eax
     jz .headdone
-    lea rdx,[rsp+2432]
+    lea rdx,[rsp+2560]
     mov [rdx+rcx],al
     inc ecx
     jmp .headcopy
@@ -6602,7 +6672,7 @@ LogPlaceholderBilan:
     jae .bestdone
     mov rax,[rbp-48]
     shl rax,5
-    lea rcx,[rsp+384]
+    lea rcx,[rsp+448]
     add rcx,rax
     cmp dword [rcx+24],0
     jne .bestnext
@@ -6620,12 +6690,12 @@ LogPlaceholderBilan:
     je .autres
     mov rax,[rbp-88]
     shl rax,5
-    lea rcx,[rsp+384]
+    lea rcx,[rsp+448]
     add rcx,rax
     mov [rbp-272],rcx
     mov dword [rcx+24],1        ; emis
     inc qword [rbp-56]
-    lea rcx,[rsp+2432]
+    lea rcx,[rsp+2560]
     add rcx,[rbp-72]
     lea rdx,[szFmtBilanExt]
     mov rax,[rbp-272]
@@ -6648,7 +6718,7 @@ LogPlaceholderBilan:
     jae .autresdone
     mov rax,[rbp-48]
     shl rax,5
-    lea rcx,[rsp+384]
+    lea rcx,[rsp+448]
     add rcx,rax
     cmp dword [rcx+24],0
     jne .autresnext
@@ -6660,19 +6730,19 @@ LogPlaceholderBilan:
 .autresdone:
     cmp qword [rbp-64],0
     je .distinct
-    lea rcx,[rsp+2432]
+    lea rcx,[rsp+2560]
     add rcx,[rbp-72]
     lea rdx,[szFmtBilanAutres]
     mov r8,[rbp-64]
     call wsprintfA
     add [rbp-72],rax
 .distinct:
-    lea rcx,[rsp+2432]
+    lea rcx,[rsp+2560]
     add rcx,[rbp-72]
     lea rdx,[szFmtBilanDistinct]
     mov r8,[rbp-16]             ; distinctes dans la table (>= si debordement)
     call wsprintfA
-    lea rcx,[rsp+2432]
+    lea rcx,[rsp+2560]
     call LogLine
 .done:
     leave
@@ -6817,26 +6887,57 @@ LogPartialPerf:
     leave
     ret
 
+; PostBlockedStatus : demande a l'UI de rafraichir le statut (et le
+; voyant au prochain timer 500 ms). Jamais SetWindowText depuis le
+; watchdog : il enverrait WM_SETTEXT et se bloquerait sur une UI gelee,
+; exactement le cas que le watchdog doit survivre.
+PostBlockedStatus:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    cmp qword [hwndMain],0
+    je .done
+    cmp dword [closing],0
+    jne .done
+    mov rcx,[hwndMain]
+    mov edx,WM_APP_BLOCKED
+    xor r8d,r8d
+    xor r9d,r9d
+    call PostMessageA
+.done:
+    leave
+    ret
+
 ; WatchdogThread post-v29 : thread dedie, remplace le watchdog du
 ; timer UI (mort v29 : heartbeat 5 s dans le timer UI seulement,
 ; donc silence si mort avant 5 s ou si l'UI est gelee - les deux
 ; indiscernables dans le log). Ici : reveil 500 ms, ligne "en cours"
 ; (index + duree par worker) toutes les 500 ms pendant les 10
 ; premieres secondes de generation puis toutes les 5 s, heartbeat
-; 5 s conserve, blocage global 10 s sans progres ET blocage par
-; worker 10 s sur le meme fichier (les autres peuvent progresser),
-; chemins journalises au blocage, bilan partiel emis une fois.
-; Aucune ligne quand aucun decodage actif : pas d'inondation.
+; 5 s conserve hors blocage, blocage global 10 s sans progres ET
+; blocage par worker 10 s sur le meme fichier (les autres peuvent
+; progresser), chemins journalises au blocage, bilan partiel emis
+; une fois. Aucune ligne quand aucun decodage actif.
+; Post-v30 : declaration BLOQUE une fois par episode puis rappel
+; 60 s, "en cours" 60 s et heartbeat supprime pendant le blocage,
+; statut BLOQUE via PostBlockedStatus, arret propre sur closing
+; avant toute emission (aucune ligne apres la fermeture).
+; Snapshot : idx[w] en [rbp-64+w*8] (-64,-56,-48,-40), duree[w] en
+; [rbp-96+w*8] (-96,-88,-80,-72). Tout acces ci-dessous utilise ces
+; offsets reels, y compris l'appel LogFmt12 (bug post-v30 : lecture
+; descendante -72/-80/-88 et durees hors tableau).
 WatchdogThread:
     push rbp
     mov rbp,rsp
-    sub rsp,256
+    sub rsp,320                 ; args pile rsp+32..96 sous les locaux
     mov dword [rbp-208],65536
     lea rcx,[rbp-208]
     call SetThreadStackGuarantee
 .loop:
     mov ecx,500
     call Sleep
+    cmp dword [closing],0
+    jne .exit
     call GetTickCount64
     mov [rbp-8],rax             ; now
     mov eax,[doneCount]
@@ -6847,11 +6948,28 @@ WatchdogThread:
     mov [lastProgressVal],eax
     mov rax,[rbp-8]
     mov [lastProgressTick],rax
+    cmp dword [blockedGen],0
+    je .progresssame
+    ; progres reel : l'episode de blocage est termine, le voyant et
+    ; le statut se levent, un futur blocage pourra etre redeclare.
+    mov dword [blockedGen],0
+    mov dword [blockedReports],0
+    call PostBlockedStatus
 .progresssame:
+    cmp dword [closing],0
+    jne .exit
     cmp dword [workersActive],0
-    je .loop
+    je .inactive
     cmp dword [activeDecode],0
+    jne .active
+.inactive:
+    cmp dword [blockedGen],0
     je .loop
+    mov dword [blockedGen],0
+    mov dword [blockedReports],0
+    call PostBlockedStatus
+    jmp .loop
+.active:
     cmp qword [lastProgressTick],0
     jne .snapshot
     mov rax,[rbp-8]
@@ -6865,13 +6983,15 @@ WatchdogThread:
     mov eax,[rcx+r10*4]
     movsxd rax,eax
     lea rcx,[rbp-64]
-    mov [rcx+r10*8],rax         ; idx[w]
+    mov [rcx+r10*8],rax         ; idx[w] : -64,-56,-48,-40
     cmp rax,0
     jl .snapzero
     lea rcx,[threadStartTick]
     mov rax,[rcx+r10*8]
+    test rax,rax
+    jz .snapzero                ; tick absent : duree 0, pas un tick brut
     cmp rax,[rbp-8]
-    ja .snapzero
+    ja .snapzero                ; tick futur (course) : duree 0
     mov rax,[rbp-8]
     lea rcx,[threadStartTick]
     sub rax,[rcx+r10*8]
@@ -6883,15 +7003,22 @@ WatchdogThread:
     xor eax,eax
 .snapstore:
     lea rcx,[rbp-96]
-    mov [rcx+r10*8],rax         ; duree[w]
+    mov [rcx+r10*8],rax         ; duree[w] : -96,-88,-80,-72
     inc r10d
     jmp .snaploop
 .current:
+    cmp dword [blockedGen],0
+    jne .intervalblocked
+    cmp qword [decodeStart],0
+    je .interval5s
     mov rax,[rbp-8]
     sub rax,[decodeStart]
     cmp rax,10000
     jae .interval5s
     mov qword [rbp-128],500
+    jmp .intervalok
+.intervalblocked:
+    mov qword [rbp-128],BLOCKED_REMINDER_MS
     jmp .intervalok
 .interval5s:
     mov qword [rbp-128],5000
@@ -6900,60 +7027,160 @@ WatchdogThread:
     sub rax,[lastCurrentTick]
     cmp rax,[rbp-128]
     jb .blockedcheck
+    cmp dword [closing],0
+    jne .exit
     mov rax,[rbp-8]
     mov [lastCurrentTick],rax
     lea rcx,[szFmtCurrent]
-    mov edx,[generation]
+    mov edx,[scanGen]           ; generation des workers, pas la demandee
     mov r8d,[doneCount]
     mov r9d,[failCount]
     mov eax,[activeDecode]
     mov [rsp+32],rax
-    mov rax,[rbp-64]
+    mov rax,[rbp-64]            ; w0 index
     mov [rsp+40],rax
-    mov rax,[rbp-96]
+    mov rax,[rbp-96]            ; w0 duree
     mov [rsp+48],rax
-    mov rax,[rbp-72]
+    mov rax,[rbp-56]            ; w1 index (pas -72 : duree w3)
     mov [rsp+56],rax
-    mov rax,[rbp-104]
+    mov rax,[rbp-88]            ; w1 duree (pas -104 : hors tableau)
     mov [rsp+64],rax
-    mov rax,[rbp-80]
+    mov rax,[rbp-48]            ; w2 index (pas -80 : duree w2)
     mov [rsp+72],rax
-    mov rax,[rbp-112]
+    mov rax,[rbp-80]            ; w2 duree (pas -112 : hors tableau)
     mov [rsp+80],rax
-    mov rax,[rbp-88]
+    mov rax,[rbp-40]            ; w3 index (pas -88 : duree w1)
     mov [rsp+88],rax
-    mov rax,[rbp-120]
+    mov rax,[rbp-72]            ; w3 duree (pas -120 : hors tableau)
     mov [rsp+96],rax
     call LogFmt12
 .blockedcheck:
-    mov qword [rbp-24],0        ; w
-.blockedloop:
+    cmp qword [lastProgressTick],0
+    je .perworker
+    mov rax,[rbp-8]
+    sub rax,[lastProgressTick]
+    cmp rax,BLOCKED_AFTER_MS
+    jb .perworker
+    mov [rbp-152],rax           ; aucun progres depuis (ms)
+    cmp dword [closing],0
+    jne .exit
+    cmp dword [blockedGen],0
+    jne .remindercheck
+    ; declaration unique de l'episode : generation marquee bloquee
+    ; (voyant rouge fixe + statut BLOQUE), bilan partiel une fois.
+    mov eax,[scanGen]           ; generation des workers coinces
+    test eax,eax
+    jnz .genok
+    mov eax,[generation]
+    test eax,eax
+    jnz .genok
+    mov eax,1                   ; sentinelle si generation encore 0
+.genok:
+    mov [blockedGen],eax
+    mov dword [blockedReports],1
+    mov rax,[rbp-8]
+    mov [lastBlockedTick],rax
+    mov qword [rbp-160],1       ; 1 = declaration (bilan), 0 = rappel
+    lea rcx,[szFmtWatchBlocked]
+    mov edx,[blockedGen]
+    mov r8,[rbp-152]
+    mov r9d,[activeDecode]
+    mov qword [rsp+32],0
+    call LogFmt4
+    jmp .threadlines
+.remindercheck:
+    mov rax,[rbp-8]
+    sub rax,[lastBlockedTick]
+    cmp rax,BLOCKED_REMINDER_MS
+    jb .heartbeat
+    inc dword [blockedReports]
+    mov rax,[rbp-8]
+    mov [lastBlockedTick],rax
+    mov qword [rbp-160],0       ; rappel : aucun bilan reemis
+    lea rcx,[szFmtWatchBlockedReminder]
+    mov edx,[blockedReports]
+    mov r8d,[blockedGen]
+    mov r9,[rbp-152]
+    mov eax,[activeDecode]
+    mov [rsp+32],rax
+    call LogFmt4
+.threadlines:
+    mov qword [rbp-24],0
+.threadloop:
     cmp qword [rbp-24],4
-    jae .heartbeat
+    jae .threaddone
     mov rax,[rbp-24]
     lea rcx,[rbp-64]
     mov rax,[rcx+rax*8]         ; idx[w]
     cmp rax,0
-    jl .blockednext
+    jl .threadnext
     mov [rbp-136],rax
     mov rax,[rbp-24]
     lea rcx,[rbp-96]
     mov rax,[rcx+rax*8]         ; duree[w]
-    cmp rax,10000
-    jb .blockednext
     mov [rbp-144],rax
-    lea rcx,[threadBlockedIdx]
-    mov rax,[rbp-24]
-    mov eax,[rcx+rax*4]
-    cmp rax,[rbp-136]
-    je .blockednext             ; deja signale pour ce fichier
+    ; marquer signale : le controle par worker ne redoublera pas la
+    ; meme ligne dans le meme cycle (double du log post-v30).
     lea rcx,[threadBlockedIdx]
     mov rax,[rbp-24]
     mov edx,[rbp-136]
     mov [rcx+rax*4],edx
     mov rax,[rbp-24]
     imul rax,260
-    lea rcx,[threadFile]       ; v30 integration : relatif RIP, pas absolu 32 bits
+    lea rcx,[threadFile]
+    add rax,rcx
+    mov [rsp+32],rax
+    lea rcx,[szFmtWatchThread]
+    mov rdx,[rbp-24]
+    mov r8,[rbp-136]
+    mov r9,[rbp-144]
+    call LogFmt4
+.threadnext:
+    inc qword [rbp-24]
+    jmp .threadloop
+.threaddone:
+    cmp qword [rbp-160],0
+    je .statusrefresh
+    lea rcx,[szMotifWatch]
+    call LogPartialPerf         ; revendication perfLogged : une fois
+.statusrefresh:
+    call PostBlockedStatus
+    jmp .heartbeat
+.perworker:
+    ; un worker coinces >= 10 s pendant que les autres progressent :
+    ; ligne une fois par fichier, bilan partiel revendique une fois,
+    ; mais pas de declaration globale (le voyant clignote encore sur
+    ; le progres reel des autres).
+    mov qword [rbp-24],0        ; w
+.perworkerloop:
+    cmp qword [rbp-24],4
+    jae .heartbeat
+    mov rax,[rbp-24]
+    lea rcx,[rbp-64]
+    mov rax,[rcx+rax*8]         ; idx[w]
+    cmp rax,0
+    jl .perworkernext
+    mov [rbp-136],rax
+    mov rax,[rbp-24]
+    lea rcx,[rbp-96]
+    mov rax,[rcx+rax*8]         ; duree[w]
+    cmp rax,BLOCKED_AFTER_MS
+    jb .perworkernext
+    mov [rbp-144],rax
+    lea rcx,[threadBlockedIdx]
+    mov rax,[rbp-24]
+    mov eax,[rcx+rax*4]
+    cmp rax,[rbp-136]
+    je .perworkernext           ; deja signale pour ce fichier
+    lea rcx,[threadBlockedIdx]
+    mov rax,[rbp-24]
+    mov edx,[rbp-136]
+    mov [rcx+rax*4],edx
+    cmp dword [closing],0
+    jne .exit
+    mov rax,[rbp-24]
+    imul rax,260
+    lea rcx,[threadFile]
     add rax,rcx
     mov [rsp+32],rax
     lea rcx,[szFmtWatchThread]
@@ -6963,18 +7190,28 @@ WatchdogThread:
     call LogFmt4
     lea rcx,[szMotifWatch]
     call LogPartialPerf
-.blockednext:
+.perworkernext:
     inc qword [rbp-24]
-    jmp .blockedloop
+    jmp .perworkerloop
 .heartbeat:
+    cmp dword [blockedGen],0
+    je .heartbeatdue
+    ; pendant un blocage declare : pas de heartbeat 5 s, le rappel
+    ; BLOQUE et la ligne "en cours" toutes les 60 s suffisent.
+    mov rax,[rbp-8]
+    mov [lastWatchdogTick],rax
+    jmp .loop
+.heartbeatdue:
     mov rax,[rbp-8]
     sub rax,[lastWatchdogTick]
     cmp rax,5000
     jb .loop
+    cmp dword [closing],0
+    jne .exit
     mov rax,[rbp-8]
     mov [lastWatchdogTick],rax
     lea rcx,[szFmtWatch]
-    mov edx,[generation]
+    mov edx,[scanGen]
     mov r8d,[count]
     mov r9d,[doneCount]
     mov eax,[failCount]
@@ -6988,48 +7225,12 @@ WatchdogThread:
     mov eax,[visEnd]
     mov [rsp+64],rax
     call LogFmt8
-    cmp qword [lastProgressTick],0
-    je .loop
-    mov rax,[rbp-8]
-    sub rax,[lastProgressTick]
-    cmp rax,10000
-    jb .loop
-    mov [rbp-152],rax
-    lea rcx,[szFmtWatchBlocked]
-    mov rdx,[rbp-152]
-    mov r8d,[activeDecode]
-    call LogFmt2
-    mov qword [rbp-24],0
-.threadlines:
-    cmp qword [rbp-24],4
-    jae .partial
-    mov rax,[rbp-24]
-    lea rcx,[rbp-64]
-    mov rax,[rcx+rax*8]
-    cmp rax,0
-    jl .threadnext
-    mov [rbp-136],rax
-    mov rax,[rbp-24]
-    lea rcx,[rbp-96]
-    mov rax,[rcx+rax*8]
-    mov [rbp-144],rax
-    mov rax,[rbp-24]
-    imul rax,260
-    lea rcx,[threadFile]       ; v30 integration : relatif RIP, pas absolu 32 bits
-    add rax,rcx
-    mov [rsp+32],rax
-    lea rcx,[szFmtWatchThread]
-    mov rdx,[rbp-24]
-    mov r8,[rbp-136]
-    mov r9,[rbp-144]
-    call LogFmt4
-.threadnext:
-    inc qword [rbp-24]
-    jmp .threadlines
-.partial:
-    lea rcx,[szMotifWatch]
-    call LogPartialPerf
     jmp .loop
+.exit:
+    mov dword [watchdogDone],1
+    xor eax,eax
+    leave
+    ret
 
 ; ScanThread(rcx=generation demandee) v20 : serialisation stricte.
 ; Cause du crash v19 : StartScan lancait un ScanThread par changement de
@@ -7105,6 +7306,8 @@ ScanThread:
     mov eax,1
     lock xchg [scanQuiesce],eax
 .waitquiet:
+    cmp dword [closing],0
+    jne .stalequiet             ; fermeture : ne pas attendre des workers bloques
     cmp dword [paintActive],0
     jne .waitmore
     cmp dword [workersActive],0
@@ -7167,9 +7370,17 @@ ScanThread:
     mov dword [rax+rcx*4],-1
     lea rax,[threadBlockedIdx]
     mov dword [rax+rcx*4],-1
+    lea rax,[threadStartTick]
+    mov qword [rax+rcx*8],0     ; aucun tick perime pour la nouvelle generation
     inc ecx
     jmp .rstthreadidx
 .rstthreadidxdone:
+    ; quiescence atteinte : l'ancien blocage est reellement termine,
+    ; seulement ici on leve l'etat bloque (pas au changement de
+    ; dossier, ou les anciens workers coinces doivent rester rouges).
+    mov dword [blockedGen],0
+    mov dword [blockedReports],0
+    mov qword [lastBlockedTick],0
     mov dword [droppedCount],0
     mov dword [longPathCount],0
     mov dword [queuePos],0
@@ -7193,6 +7404,7 @@ ScanThread:
     call GetTickCount64
     mov [lastProgressTick],rax
     mov [lastWatchdogTick],rax
+    mov [lastCurrentTick],rax
     mov dword [firstThumbMs],0
     mov qword [cacheBytes],0
     lea rdi,[statsStart]
@@ -7276,6 +7488,8 @@ ScanThread:
     lea rcx,[szNoFile]
     call LogLine
 .logdone:
+    cmp dword [closing],0
+    jne .stalequiet
     mov eax,[generation]
     cmp rax,[rbp-40]
     jne .stalequiet
@@ -7341,6 +7555,8 @@ StartScan:
     push rbp
     mov rbp,rsp
     sub rsp,128
+    cmp dword [closing],0
+    jne .done                   ; aucun nouveau scan pendant la fermeture
     ; post-v29 : bilan partiel de la generation interrompue avant
     ; d'incrementer generation (compteurs encore ceux de l'ancien
     ; dossier ; revendication perfLogged, aucun doublon si le perf
@@ -9232,6 +9448,28 @@ UpdateStatus:
     push rbp
     mov rbp,rsp
     sub rsp,640
+    ; statut explicite pendant un blocage declare : prefixe BLOQUE
+    ; en tete (visible meme si la barre tronque la fin), compteurs
+    ; conserves. Appele uniquement depuis l'UI (timer/message).
+    cmp dword [closing],0
+    jne .normal
+    cmp dword [blockedGen],0
+    je .normal
+    cmp dword [activeDecode],0
+    je .normal
+    lea rcx,[rbp-512]
+    lea rdx,[szFmtStatusBlocked]
+    mov r8d,[activeDecode]
+    mov r9d,[count]
+    mov eax,[readyCount]
+    mov [rsp+32],rax
+    mov eax,[failCount]
+    mov [rsp+40],rax
+    lea rax,[curDir]
+    mov [rsp+48],rax
+    call wsprintfA
+    jmp .show
+.normal:
     lea rcx,[rbp-512]
     lea rdx,[szFmtStatus]
     mov r8d,[count]
@@ -9273,6 +9511,7 @@ UpdateStatus:
     lea rax,[curDir]
     mov [rsp+56],rax
     call wsprintfA
+.show:
     mov rcx,[hwndStatus]
     lea rdx,[rbp-512]
     call SetWindowTextA
@@ -9403,6 +9642,8 @@ WndProc:
     je .notify
     cmp edx,WM_APP_SCAN_DONE
     je .scandone
+    cmp edx,WM_APP_BLOCKED
+    je .blockedmsg
     cmp edx,0x0113
     je .timer
     cmp edx,0x000F
@@ -9440,11 +9681,67 @@ WndProc:
     leave
     ret
 .destroy:
+    ; fermeture propre meme avec workers bloques, ordre garanti :
+    ; 1. closing pose d'abord : watchdog et scan cessent d'emettre,
+    ;    aucun nouveau scan, statut BLOQUE leve.
+    ; 2. generation incrementee : les workers sains sortent apres
+    ;    leur fichier courant, les bloques restent coinces.
+    ; 3. bilan partiel de fermeture (revendication unique : aucun
+    ;    doublon si le watchdog l'a deja emis au blocage).
+    ; 4. attente bornee : watchdog arrete (700 ms max, son cycle est
+    ;    500 ms) et grace des workers sains (500 ms max, aucune
+    ;    grace si blocage declare : ils sont coinces depuis >= 10 s).
+    ; 5. ligne finale avec workers restants, puis PostQuitMessage ;
+    ;    la boucle de messages appelle ExitProcess, qui termine les
+    ;    workers bloques avec le processus (aucun TerminateThread).
+    mov dword [closing],1
+    lock inc dword [generation]
     lea rcx,[szMotifClose]
     call LogPartialPerf
-    lea rcx,[szClose]
-    call LogLine
-    lock inc dword [generation]
+    call GetTickCount64
+    mov [rbp-408],rax           ; debut attente fermeture
+.waitclose:
+    call GetTickCount64
+    sub rax,[rbp-408]
+    mov [rbp-416],rax           ; ecoule ms
+    mov qword [rbp-424],0       ; watchdogOk
+    cmp dword [watchdogStarted],0
+    je .watchok
+    cmp dword [watchdogDone],0
+    jne .watchok
+    cmp qword [rbp-416],CLOSE_WATCHDOG_WAIT_MS
+    jb .watchcheckdone
+.watchok:
+    mov qword [rbp-424],1
+.watchcheckdone:
+    mov qword [rbp-432],0       ; workersOk
+    cmp dword [workersActive],0
+    je .workersok
+    cmp dword [blockedGen],0
+    jne .workersok              ; bloques declares : sortie sans grace
+    cmp qword [rbp-416],CLOSE_WORKER_GRACE_MS
+    jb .workerscheckdone
+.workersok:
+    mov qword [rbp-432],1
+.workerscheckdone:
+    cmp qword [rbp-424],0
+    je .waitsleep
+    cmp qword [rbp-432],0
+    jne .waitdone
+.waitsleep:
+    mov ecx,5
+    call Sleep
+    jmp .waitclose
+.waitdone:
+    mov eax,[watchdogDone]
+    cmp dword [watchdogStarted],0
+    jne .watchflag
+    mov eax,1                   ; jamais demarre = rien a attendre
+.watchflag:
+    mov rdx,rax
+    mov r8d,[workersActive]
+    lea rcx,[szFmtClose]
+    call LogFmt2
     xor ecx,ecx
     call PostQuitMessage
     xor eax,eax
@@ -9459,6 +9756,13 @@ WndProc:
     xor edx,edx
     xor r8d,r8d
     call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.blockedmsg:
+    ; declaration/levee de blocage par le watchdog : statut immediat,
+    ; voyant recalcule au prochain timer 500 ms au plus tard.
+    call UpdateStatus
     xor eax,eax
     leave
     ret
@@ -9567,7 +9871,87 @@ WndProc:
     ; post-v29 : watchdog deplace dans WatchdogThread dedie (le
     ; timer UI ne peut pas signaler un gel UI ni une mort < 5 s).
 .nowatch:
-    xor dword [voyantOn],1
+    ; voyant post-v30, recalcule toutes les 500 ms :
+    ; - BLOQUE (rouge fixe) si blocage declare et decodage actif ;
+    ; - BLINK (orange/jaune) seulement si decodage actif ET progres
+    ;   done+fail vu par l'UI dans les 3 dernieres secondes, grace
+    ;   3 s apres decodeStart pour le premier fichier ;
+    ; - WAIT (jaune fixe) si scan/quiescence ou actif sans progres
+    ;   recent (avant le seuil watchdog de 10 s) ;
+    ; - DONE (vert fixe) si aucun decodage actif / fermeture.
+    ; voyantOn ne bascule qu'en BLINK : plus de clignotement
+    ; indefini quand les workers sont coinces.
+    call GetTickCount64
+    mov [rbp-408],rax           ; now
+    mov eax,[doneCount]
+    add eax,[failCount]
+    cmp eax,[uiProgressVal]
+    je .uiprogok
+    mov [uiProgressVal],eax
+    mov rax,[rbp-408]
+    mov [uiProgressTick],rax
+.uiprogok:
+    mov qword [rbp-432],0       ; blockedNow
+    cmp dword [closing],0
+    jne .voyantstate
+    cmp dword [blockedGen],0
+    je .voyantstate
+    cmp dword [activeDecode],0
+    je .voyantstate
+    mov qword [rbp-432],1
+.voyantstate:
+    cmp dword [closing],0
+    jne .statedone
+    cmp qword [rbp-432],0
+    jne .stateblocked
+    cmp dword [scanQuiesce],0
+    jne .statewait
+    cmp dword [activeDecode],0
+    je .statedone
+    cmp qword [uiProgressTick],0
+    je .stategrace
+    mov rax,[rbp-408]
+    sub rax,[uiProgressTick]
+    cmp rax,PROGRESS_BLINK_MS
+    jbe .stateblink
+.stategrace:
+    cmp qword [decodeStart],0
+    je .statewait
+    mov rax,[rbp-408]
+    cmp rax,[decodeStart]
+    jb .statewait
+    sub rax,[decodeStart]
+    cmp rax,PROGRESS_BLINK_MS
+    jb .stateblink
+    jmp .statewait
+.stateblocked:
+    mov qword [rbp-424],VOYANT_BLOCKED
+    jmp .statehave
+.stateblink:
+    mov qword [rbp-424],VOYANT_BLINK
+    jmp .statehave
+.statewait:
+    mov qword [rbp-424],VOYANT_WAIT
+    jmp .statehave
+.statedone:
+    mov qword [rbp-424],VOYANT_DONE
+.statehave:
+    mov eax,[rbp-424]
+    mov [voyantState],eax
+    cmp qword [rbp-424],VOYANT_BLINK
+    jne .voyantfixed
+    xor dword [voyantOn],1      ; seule bascule autorisee
+    mov dword [working],1
+    jmp .statuscheck
+.voyantfixed:
+    mov dword [voyantOn],1
+    cmp qword [rbp-424],VOYANT_DONE
+    je .workingdone
+    mov dword [working],1
+    jmp .statuscheck
+.workingdone:
+    mov dword [working],0
+.statuscheck:
     mov eax,[doneCount]
     cmp eax,[lastDone]
     jne .statuschg
@@ -9577,6 +9961,9 @@ WndProc:
     mov eax,[count]
     cmp eax,[lastCount]
     jne .statuschg
+    mov rax,[rbp-432]
+    cmp eax,[lastStatusBlocked]
+    jne .statuschg              ; transition BLOQUE <-> normal
     cmp dword [needPaint],0
     je .nostatus
 .statuschg:
@@ -9586,6 +9973,8 @@ WndProc:
     mov [lastFail],eax
     mov eax,[count]
     mov [lastCount],eax
+    mov eax,[rbp-432]
+    mov [lastStatusBlocked],eax
     call UpdateStatus
     ; v24 filet de securite 500 ms : progression = repeinture grille
     ; v27 : seulement si la signature visible a change (sinon
@@ -9625,16 +10014,20 @@ WndProc:
     xor r8d,r8d
     call InvalidateRect
 .nostatus:
-    cmp dword [scanQuiesce],0
-    jne .workbusy
-    cmp dword [activeDecode],0
-    je .workdone
-.workbusy:
-    mov dword [working],1
-    jmp .invvoyant
-.workdone:
-    mov dword [working],0
+    ; invalider le voyant seulement si l'etat a change ou si la
+    ; phase de clignotement vient de basculer : en etat fixe
+    ; (vert/jaune/rouge) aucun repaint periodique du voyant.
+    mov rax,[rbp-424]
+    cmp eax,[lastVoyantState]
+    jne .invvoyant
+    cmp qword [rbp-424],VOYANT_BLINK
+    je .invvoyant
+    xor eax,eax
+    leave
+    ret
 .invvoyant:
+    mov eax,[rbp-424]
+    mov [lastVoyantState],eax
     ; voyant seulement : invalider toute la fenetre parente sans
     ; WS_CLIPCHILDREN repeignait par-dessus la grille = clignotement v6
     mov rcx,[rbp-8]
@@ -9687,17 +10080,25 @@ WndProc:
     mov eax,[rbp-192+12]
     sub eax,4
     mov [rdi+12],eax
-    cmp dword [working],0
-    je .green
+    cmp dword [voyantState],VOYANT_BLOCKED
+    je .red
+    cmp dword [voyantState],VOYANT_BLINK
+    je .blink
+    cmp dword [voyantState],VOYANT_WAIT
+    je .yellow
+    mov ecx,0x0000C000          ; DONE : vert fixe (COLORREF BGR)
+    jmp .brush
+.red:
+    mov ecx,0x000000D8          ; BLOQUE : rouge fixe
+    jmp .brush
+.blink:
     cmp dword [voyantOn],0
     je .yellow
-    mov ecx,0x0000A5FF
+    mov ecx,0x0000A5FF          ; BLINK phase orange
     jmp .brush
 .yellow:
-    mov ecx,0x0000FFFF
+    mov ecx,0x0000FFFF          ; WAIT jaune fixe / BLINK phase jaune
     jmp .brush
-.green:
-    mov ecx,0x0000C000
 .brush:
     call CreateSolidBrush
     mov [rbp-48],rax
@@ -9772,6 +10173,7 @@ WinMain:
     mov [mainThreadId],eax
     mov dword [thumbSize],160
     mov dword [selIndex],-1
+    mov dword [lastVoyantState],-1
     xor ecx,ecx
     call GetModuleHandleA
     mov [hInst],rax
@@ -9839,6 +10241,7 @@ WinMain:
     call CreateThread
     test rax,rax
     jz .nowatchdog
+    mov dword [watchdogStarted],1
     mov rcx,rax
     call CloseHandle
     jmp .watchdogok
@@ -9854,6 +10257,8 @@ WinMain:
     lea r8,[szErrTitle]
     mov r9,0x10
     call MessageBoxA
+    mov ecx,1
+    call ExitProcess            ; watchdog deja lance : retour brut = processus vivant
     xor eax,eax
     leave
     ret
@@ -10094,10 +10499,24 @@ WinMain:
     call DispatchMessageA
     jmp .msgloop
 .quit:
+    ; entree directe golink, aucun CRT : retourner de WinMain ne
+    ; termine que le thread principal et laisse watchdog/workers
+    ; (bloques ou non) garder le processus vivant sans fenetre.
+    ; ExitProcess explicite apres WM_QUIT : sortie bornee, les
+    ; workers coinces meurent avec le processus.
+    cmp qword [hLog],0
+    je .exitproc
+    mov rcx,[hLog]
+    call FlushFileBuffers
+.exitproc:
+    xor ecx,ecx
+    call ExitProcess
     xor eax,eax
     leave
     ret
 .fail:
+    mov ecx,1
+    call ExitProcess
     mov eax,1
     leave
     ret

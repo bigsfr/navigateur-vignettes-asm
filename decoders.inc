@@ -25,7 +25,10 @@
 ;       23 JPEG SOS parametres, 24 JPEG scan entropie, 25 JPEG
 ;       finition, 26 GIF/autre, 27 WebP sans decodeur (webp.inc),
 ;       28 WebP conteneur, 29 WebP chunk tronque, 30 WebP VP8L
-;       en-tete/dims, 31 WebP VP8L decode. srcW/H poses des l'en-tete
+;       en-tete/dims, 31 WebP VP8L decode, 32 PNG budget depasse
+;       (voir ci-dessous ; octet bas journalisable tel quel dans le
+;       log par fichier, contexte PNG conserve dans les octets hauts).
+;       srcW/H poses des l'en-tete
 ;       (IHDR/SOF) meme si l'echec suit, pour designer le fichier.
 ; Retour eax : 1 ok, 0 echec/placeholder, 2 outCap insuffisant (srcW/H poses),
 ;               3 workSize insuffisant (workNeeded pose), 4 sans decodeur
@@ -38,6 +41,28 @@
 ;    donnees brutes completes sans bloc final/Adler/IEND -> defiltre.
 ;  - JPEG : apres un scan decode, EOF sans EOI / segment tronque /
 ;    entropie du scan suivant -> finition de l'image partielle.
+; Budget dur PNG par fichier (log v30 : 2 workers bloques 46 s+ sur
+; captures 1920x1050, generation jamais terminee ; causes prouvees au
+; harnais : scan de recuperation quadratique sur faux candidats IDAT
+; repetes (CRC32 bit a bit sur ~tout le fichier par candidat), blocs
+; inflate vides fixes/dynamiques repetes (HuffBuild par bloc, ~14 us
+; le bloc fixe vide, 1,6 M blocs dans 2 Mio = 22 s), longueur IDAT
+; surdeclaree lue hors fichier par les refills rapides (blocs stored
+; vides sur le residu du buffer, borne = longueur declaree jusqu'a
+; 2^31, pas la taille du fichier). Correctifs, compteurs decrements,
+; depassement = echec raison 3 detail sous-code 32, jamais de
+; defiltrage de tolerance apres depassement :
+;  - longueur IDAT bornee a la fin du fichier (premier IDAT et
+;    PngNextByte) : aucun refill ne lit hors fichier ;
+;  - blocs inflate <= 8192 + min(taille brute>>12, 24576) (<=32768) ;
+;    symboles compresses <= taille brute + blocs + 4096 (un symbole
+;    legitime produit >=1 octet brut, EOB compte par bloc) ;
+;  - recuperation : unites = min(8*taille fichier + 4 Mio, 256 Mio),
+;    couts position scannee 4, octet CRC32 1 (table, deduit en bloc
+;    avant le CRC), construction table 4096/scan a candidat,
+;    transition de chunk 16. Legitime : positions+CRC <= ~5x fichier.
+; Locaux cadre PNG : -440 budget blocs, -448 budget recuperation,
+; -456 budget symboles, -464 drapeau budget depasse.
 ; v20 (debit, sortie bit-identique a v19) :
 ;  - IDCT JPEG n=8 et n=4 AVX2, accumulateurs 64 bits (vpmuldq), meme
 ;    matrice entiere, memes arrondis (8192 puis >>14) et clamp exact.
@@ -822,15 +847,24 @@ PngChunkPlausible:
 ; ou surestimee (captures 1920x1050 du log v29, detail 0x00060802) :
 ; l'IDAT intact derriere est retrouve au lieu du placeholder.
 ; Cadre PNG r12. Preserve rbx,rbp,rdi,rsi,r10,r12-r15 (r10 vivant
-; chez PngRefillReg a travers PngNextByte).
+; chez PngRefillReg a travers PngNextByte). Budget recuperation
+; [r12-448] decremente (position 4, octet CRC 1, table 4096) ;
+; depassement : detail 32 + drapeau [r12-464], retour -1. CRC32 par
+; table construite en pile (1024 o sous les locaux) au premier
+; candidat : le CRC bit a bit rendait le scan quadratique en temps
+; sur faux candidats repetes, le budget borne le total dans tous
+; les cas (faux candidats, CRC collisionnant, scans repetes).
 PngScanChunk:
     push rbp
     mov rbp,rsp
-    sub rsp,64
+    sub rsp,1088                  ; locaux -8..-64, table CRC a rsp
     mov [rbp-48],r10              ; r10 preserve (compteur CRC ici)
     mov [rbp-8],rcx               ; position de type courante
     mov [rbp-16],r8               ; type cherche
+    mov qword [rbp-56],0          ; table CRC pas encore construite
 .loop:
+    sub qword [r12-448],4         ; budget : position scannee
+    js .budget
     mov rax,[rbp-8]
     add rax,4
     cmp rax,[r12-16]
@@ -863,7 +897,38 @@ PngScanChunk:
     add rax,12
     cmp rax,[r12-16]
     ja .next                      ; chunk candidat hors fichier
-    ; CRC32 (type+donnees) bit a bit, chemin de recuperation seul
+    ; budget : longueur CRC deduite en bloc avant de la payer
+    mov rax,[rbp-32]
+    add rax,4
+    sub [r12-448],rax
+    js .budget
+    cmp qword [rbp-56],0
+    jne .crctableok
+    sub qword [r12-448],4096      ; budget : construction table
+    js .budget
+    mov qword [rbp-56],1
+    xor r8d,r8d                   ; i = 0..255
+.tabloop:
+    cmp r8d,256
+    jae .crctableok
+    mov eax,r8d
+    mov ecx,8
+.tabbit:
+    mov edx,eax
+    and edx,1
+    shr eax,1
+    test edx,edx
+    jz .tabnext
+    xor eax,0xEDB88320
+.tabnext:
+    dec ecx
+    jnz .tabbit
+    lea rcx,[rsp]
+    mov [rcx+r8*4],eax
+    inc r8d
+    jmp .tabloop
+.crctableok:
+    ; CRC32 (type+donnees) par table, chemin de recuperation seul
     mov eax,0xFFFFFFFF
     xor r10d,r10d
 .crcloop:
@@ -874,18 +939,11 @@ PngScanChunk:
     mov rcx,[r12-8]
     add rcx,[rbp-8]
     movzx edx,byte [rcx+r10]
-    xor eax,edx
-    mov ecx,8
-.bitloop:
-    mov edx,eax
-    and edx,1
-    shr eax,1
-    test edx,edx
-    jz .bitnext
-    xor eax,0xEDB88320
-.bitnext:
-    dec ecx
-    jnz .bitloop
+    xor edx,eax
+    and edx,0xFF
+    shr eax,8
+    lea rcx,[rsp]
+    xor eax,[rcx+rdx*4]
     inc r10
     jmp .crcloop
 .crcdone:
@@ -920,6 +978,14 @@ PngScanChunk:
     mov r10,[rbp-48]
     leave
     ret
+.budget:
+    mov rax,[r12-32]
+    mov byte [rax+INF_DETAIL],32  ; budget recuperation depasse
+    mov qword [r12-464],1
+    mov rax,-1
+    mov r10,[rbp-48]
+    leave
+    ret
 
 ; PngNextByte : cadre DecodePngNative -> rax octet ou -1
 ; Gere la traversee des chunks IDAT.
@@ -937,6 +1003,8 @@ PngNextByte:
     add rcx,4
     mov [rax-40],rcx
 .chunkloop:
+    sub qword [r12-448],16        ; budget : transition de chunk
+    js .budget
     mov rax,r12
     mov rcx,[rax-40]
     add rcx,8
@@ -982,6 +1050,8 @@ PngNextByte:
     add rcx,12                    ; recherche depuis les donnees
     mov r8d,0x54414449            ; "IDAT"
     call PngScanChunk
+    cmp qword [r12-464],0
+    jne .eof                      ; budget depasse : detail 32 pose
     cmp rax,-1
     je .skipchunk                 ; pas de recuperation : saut declare
     mov rcx,r12
@@ -1000,6 +1070,8 @@ PngNextByte:
     add rcx,12
     mov r8d,0x54414449            ; "IDAT"
     call PngScanChunk
+    cmp qword [r12-464],0
+    jne .eof                      ; budget depasse : detail 32 pose
     cmp rax,-1
     je .truncfail
     mov rcx,r12
@@ -1018,9 +1090,13 @@ PngNextByte:
     add rcx,8
     mov [rax-40],rcx               ; debut donnees
     add rcx,[rbp-8]
-    mov [rax-56],rcx               ; fin donnees
-    mov rcx,[rbp-8]
-    mov [rax-48],rcx
+    cmp rcx,[rax-16]               ; longueur IDAT bornee au fichier :
+    jbe .idatendok                 ; surdeclaree = tronque a EOF, les
+    mov rcx,[rax-16]               ; refills rapides ne lisent jamais
+.idatendok:                        ; hors fichier (blocs vides sur le
+    mov [rax-56],rcx               ; residu du buffer avant)
+    sub rcx,[rax-40]
+    mov [rax-48],rcx               ; reste borne
     test rcx,rcx
     jz .nextchunk               ; v27 IDAT vide : sauter CRC puis chunk suivant
                                 ; (avant : chunkloop relisait le CRC comme
@@ -1038,6 +1114,13 @@ PngNextByte:
     leave
     ret
 .eof:
+    mov rax,-1
+    leave
+    ret
+.budget:
+    mov rax,[r12-32]
+    mov byte [rax+INF_DETAIL],32  ; budget transitions depasse
+    mov qword [r12-464],1
     mov rax,-1
     leave
     ret
@@ -1110,6 +1193,8 @@ PngBits:
     mov rax,[rax-32]
     cmp byte [rax+INF_DETAIL],2
     je .eofkeep                    ; chunk tronque deja designe
+    cmp byte [rax+INF_DETAIL],32
+    je .eofkeep                    ; budget deja designe
     mov byte [rax+INF_DETAIL],14   ; EOF IDAT
 .eofkeep:
     mov rax,-1
@@ -1220,6 +1305,8 @@ PngHuffDecode:
     mov rax,[rax-32]
     cmp byte [rax+INF_DETAIL],2
     je .failkeep                   ; chunk tronque deja designe
+    cmp byte [rax+INF_DETAIL],32
+    je .failkeep                   ; budget deja designe
     mov byte [rax+INF_DETAIL],15 ; huffman invalide
 .failkeep:
     mov rax,-1
@@ -1343,6 +1430,8 @@ PngHuffSlowReg:
     mov rax,[rax-32]
     cmp byte [rax+INF_DETAIL],2
     je .failkeep                   ; chunk tronque deja designe
+    cmp byte [rax+INF_DETAIL],32
+    je .failkeep                   ; budget deja designe
     mov byte [rax+INF_DETAIL],15 ; huffman invalide
 .failkeep:
     mov rax,-1
@@ -1390,6 +1479,20 @@ DecodePngNative:
     mov qword [rbp-88],0
     mov qword [rbp-160],0          ; taille brute (0 avant IDAT)
     mov qword [rbp-168],0          ; octets bruts produits
+    mov qword [rbp-440],0          ; budget blocs inflate (pose a IDAT)
+    mov qword [rbp-456],0          ; budget symboles (pose a IDAT)
+    mov qword [rbp-464],0          ; drapeau budget depasse
+    cmp rdx,33554432               ; budget recuperation :
+    ja .recbudgetcap               ; min(8*taille fichier+4 Mio, 256 Mio)
+    mov rax,rdx
+    shl rax,3
+    add rax,4194304
+    cmp rax,268435456
+    jbe .recbudgetok
+.recbudgetcap:
+    mov rax,268435456
+.recbudgetok:
+    mov [rbp-448],rax
     mov rax,[rbp-32]
     mov dword [rax+INF_DETAIL],1   ; signature PNG
     cmp rdx,8
@@ -1401,6 +1504,8 @@ DecodePngNative:
     mov qword [rbp-40],8
     mov qword [rbp-80],0
 .chunkloop:
+    sub qword [rbp-448],16        ; budget : transition de chunk
+    js .budgetfail
     mov rax,[rbp-40]
     add rax,8
     cmp rax,[rbp-16]
@@ -1528,6 +1633,8 @@ DecodePngNative:
     test eax,eax
     jnz .nextok
     call .scanpre                  ; rax = candidat ou -1
+    cmp qword [rbp-464],0
+    jne .fail                      ; budget depasse : detail 32 pose
     cmp rax,-1
     je .nextok
     mov [rbp-40],rax
@@ -1551,6 +1658,8 @@ DecodePngNative:
     jbe .ihdr
 .recoverpre2:
     call .scanpre
+    cmp qword [rbp-464],0
+    jne .fail                      ; budget depasse : detail 32 pose
     cmp rax,-1
     je .fail2
     mov [rbp-40],rax
@@ -1732,13 +1841,30 @@ DecodePngNative:
     mov rcx,[rcx+INF_WORKPTR]
     add rcx,PNG_RAW
     mov [rbp-152],rcx
-    ; position premier IDAT
+    ; budgets inflate : blocs <= 8192+min(brut>>12,24576),
+    ; symboles <= brut+blocs+4096 (compteurs decrements)
+    mov rax,[rbp-160]
+    shr rax,12
+    cmp rax,24576
+    jbe .blkbudgetok
+    mov rax,24576
+.blkbudgetok:
+    add rax,8192
+    mov [rbp-440],rax
+    add rax,[rbp-160]
+    add rax,4096
+    mov [rbp-456],rax
+    ; position premier IDAT, longueur bornee a la fin du fichier
     mov rax,[rbp-40]
     add rax,8
     mov [rbp-40],rax
     add rax,[rbp-272]
+    cmp rax,[rbp-16]
+    jbe .idatclampok
+    mov rax,[rbp-16]
+.idatclampok:
     mov [rbp-56],rax
-    mov rax,[rbp-272]
+    sub rax,[rbp-40]
     mov [rbp-48],rax
     ; en-tete zlib
     mov rax,[rbp-32]
@@ -1758,6 +1884,8 @@ DecodePngNative:
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],12   ; inflate
 .blockloop:
+    dec qword [rbp-440]           ; budget blocs inflate
+    js .budgetfail
     mov ecx,1
     call PngBits
     cmp rax,-1
@@ -2050,6 +2178,8 @@ DecodePngNative:
     mov rdi,[rdi+INF_WORKPTR]
     add rdi,HUFF_LIT               ; table lit, dist a +4096
 .cloop:
+    dec qword [rbp-456]           ; budget symboles compresses
+    js .cbudgetfail
     cmp r14,15
     jae .clitpeek
     mov ecx,15
@@ -2243,6 +2373,11 @@ DecodePngNative:
     pop rsi
     pop rbx
     jmp .fail
+.cbudgetfail:
+    mov rax,[rbp-32]
+    mov byte [rax+INF_DETAIL],32  ; budget symboles depasse
+    mov qword [rbp-464],1
+    jmp .cfail
 .blockend:
     ; v30 : donnees brutes completes = image complete, meme sans
     ; bloc final (sync-flush seul, Adler/IEND/ancillary tronque
@@ -2267,6 +2402,8 @@ DecodePngNative:
     mov eax,3
     jmp .ret
 .fail2:
+    cmp qword [rbp-464],0
+    jne .failret                   ; budget deja designe (detail 32)
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],2
     jmp .fail
@@ -2302,7 +2439,14 @@ DecodePngNative:
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],10
     jmp .fail
+.budgetfail:
+    mov rax,[rbp-32]
+    mov byte [rax+INF_DETAIL],32  ; budget depasse (blocs/transitions)
+    mov qword [rbp-464],1
+    jmp .failret
 .fail:
+    cmp qword [rbp-464],0
+    jne .failret                   ; budget : jamais de tolerance
     ; v30 : echec inflate/EOF/chunk tronque apres production brute
     ; complete (EOB/bloc final manquant) = defiltrer quand meme.
     cmp qword [rbp-160],0

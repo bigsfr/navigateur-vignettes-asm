@@ -1,4 +1,15 @@
-# Navigateur de vignettes — v27 (bilan placeholders, classifications, peinture)
+# Navigateur de vignettes — v31 (budget PNG anti-boucle, voyant fixe)
+
+**v31, d'après le log v30 dossier `Tmp` : 2 workers bloqués 46 s+ sur
+des captures PNG 1920x1050, voyant clignotant indéfiniment.** Budget dur
+par fichier dans inflate et récupération PNG (dépassement = raison 3,
+detail 32), longueur IDAT bornée au fichier, CRC32 par table. Voyant :
+clignote seulement avec progression, jaune fixe en attente, rouge fixe
+si blocage déclaré, vert fixe terminé. Watchdog : déclaration unique,
+rappels 60 s, fermeture bornée ExitProcess. Fuzz PNG 2000 cas timeout
+par cas : 0 blocage. Aucune exécution Windows réelle côté
+développement : le test sur le PC de Jerome reste la preuve finale.
+
 
 **v27, d'après le log v26 dossier `Tmp` (145 reconnus, 45 décodées,
 100 placeholders, 8 échecs journalisés seulement, peinture moy 18 ms

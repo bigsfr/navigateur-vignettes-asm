@@ -47,3 +47,24 @@ longueur ancillary surestimee/hors fichier avant IDAT et entre IDAT
 11/11, pixel-exact contre l'image d'origine pour les 9 cas decodes,
 negatifs sans IDAT recuperable refuses detail 2/3. Corpus PNG
 96 : 95 pixel-exacts + 1 semantique tRNS, captures v28 : 26/26.
+
+## Budget dur par fichier (log v30, workers bloques 46 s+)
+`python3 test_budget_png.py` (15 cas, harnais `harness_guard.c` mode
+guard = fichier colle a une page PROT_NONE, timeout 5 s/cas) et
+`python3 fuzz_png.py [n]` (defaut 1200, graine fixe, timeout 2 s/cas,
+mutations ancillary/IDAT/zlib/tronctions). Causes prouvees avant
+correctif : scan de recuperation quadratique sur faux candidats IDAT
+repetes (CRC32 bit a bit par candidat : motif 32 Kio 3,4 s, 64 Kio
+11,4 s, 128 Kio >30 s), blocs inflate vides fixes/dynamiques repetes
+(HuffBuild par bloc : 1,6 M blocs fixes vides dans 2 Mio = 22,5 s),
+longueur IDAT surdeclaree lue hors fichier par les refills rapides
+(SIGSEGV en mode guard, blocs stored vides sur le residu du buffer).
+Correctifs decoders.inc : longueur IDAT bornee au fichier, CRC32 par
+table, compteurs decrements — blocs inflate <= 8192+min(brut>>12,
+24576), symboles <= brut+blocs+4096, recuperation <= min(8*taille
+fichier+4 Mio, 256 Mio) unites (position scannee 4, octet CRC 1,
+table 4096, transition de chunk 16). Depassement = rc 0 detail
+sous-code 32 (contexte PNG conserve), jamais de defiltrage de
+tolerance apres depassement. Resultat : budget 15/15, fuzz 2000 cas
+0 blocage/crash (max 0,157 s/cas, 267 detail 32), corpus 96 et
+captures 26/26 + 11/11 maintenus.
