@@ -1,8 +1,28 @@
-# Navigateur de vignettes — v39 (IAF RLE, ANI/ICO/CUR, EPS/TIFF, GRA Pi, SVG gradient/clip/blur)
+# Navigateur de vignettes — v40 (nearest-neighbor pixelisé)
 
-Log : `navigateur-v39.log` (titre, log et exe en v39,
-`APP_VERSION` source unique). Trois chantiers, par fichier de Jerome
-du 2026-12-24, décodage 100 % natif maison, aucune librairie :
+Log : `navigateur-v40.log` (titre, log et exe en v40,
+`APP_VERSION` source unique).
+
+Jerome : « ani est flou, faut le garder pixelisé ». Cause :
+`MakeThumb` redimensionnait tout en bilinéaire (ANI 32×32 →
+160×160 lissé) et la peinture zoomait en `HALFTONE`.
+
+**Règle v40** : rendu **plus-proche-voisin** si
+`max(largeur,hauteur) <= 128` (petites images, icônes,
+curseurs, sprites) **ou** extension `ani/ico/cur/gra/pi/iaf`
+quelle que soit la taille (pixel art rétro). Upscale en
+**facteur entier** maximal tenant dans la vignette
+(32×32 → 160×160, blocs 5×5 nets ; 74×96 → 148×192 à
+vignette 256), downscale nearest centré sans mélange.
+Peinture : `StretchBlt` en `COLORONCOLOR` pour les cellules
+pixel (drapeau entrée+380, persisté dans le cache), `HALFTONE`
+inchangé pour les grandes photos, bilinéaire `MakeThumb`
+inchangé au-delà du seuil. Cache disque : version de rendu
+40 dans l'en-tête, les anciennes vignettes floues sont
+rejetées et redécodées. Preuve : `tests/test_pixel_v40.py`
+(blocs exacts, aucune couleur nouvelle, seuil, statiques).
+
+---
 
 ## 1. IAF RLE, ANI/ICO/CUR, EPS/TIFF (`anieps.inc`)
 

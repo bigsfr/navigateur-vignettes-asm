@@ -211,7 +211,7 @@
 BITS 64
 default rel
 
-%define APP_VERSION "v39" ; source unique : titre fenetre + log demarrage + nom d'exe
+%define APP_VERSION "v40" ; source unique : titre fenetre + log demarrage + nom d'exe
 %define MAXENT 16384
 %define ENTRY_SIZE 384
 %define E_STATE 0
@@ -291,6 +291,8 @@ default rel
 %define IDI_APPLICATION 32512
 %define SRCCOPY 0x00CC0020
 %define HALFTONE 4
+%define COLORONCOLOR 3 ; plus-proche-voisin GDI (pixel art, v40)
+%define PIXEL_MAX 128 ; v40 seuil : max(w,h)<=128 => nearest, jamais de flou
 %define TRANSPARENT_BK 1
 %define DT_CENTER 0x00000001
 %define DT_SINGLELINE 0x00000020
@@ -352,7 +354,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur-",APP_VERSION,".log",0
 szLogOld db "navigateur-",APP_VERSION,".log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF, v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v39.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log navigateur-v39.log (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF, v40 nearest-neighbor pixelise (seuil max(w,h)<=128 ou ext ani/ico/cur/gra/pi/iaf : upscale facteur entier, downscale nearest, peinture COLORONCOLOR, cache rendu v40 ; grandes photos bilineaire/HALFTONE inchangees), v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v40.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log navigateur-v40.log (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -360,7 +362,7 @@ szFmtTreeRoots db "arbre : controle cree, %u lecteurs racines inseres",13,10,0
 szFmtTreeErr db "arbre : ECHEC creation controle SysTreeView32 code=%u",13,10,0
 szFmtExpand db "arbre expansion : %s -> %u sous-dossiers",13,10,0
 szFmtStatus db "%u fichiers | %u vignettes pretes | %u echecs | scan %u ms | %u vignettes/s | dossier : %s",0
-szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir le log navigateur-v39.log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
+szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir le log navigateur-v40.log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
 szFmtAvif db "avif : %s %ux%u depth=%u chroma=%u (0 mono 1=420 2=422 3=444) item=%u octets obu=%u tuiles=%ux%u localisees=%u (phase1 parse maison, placeholder raison=7, pixels pas encore decodes)",13,10,0
 szFmtAvifErr db "avif : %s parse erreur=%u boite=%c%c%c%c pos=%u taille=%u fin=%u (placeholder raison=7, 3=bornes de boites)",13,10,0
 szFmtFail db "echec vignette (placeholder) : %s route=%c taille=%u raison=%u erreur=%u src=%ux%u sig=%08X detail=%u/0x%08X diag=%u/%u (raisons 1=ouverture 2=signature 3=decodeur 4=buffer 5=vignette 6=lecture 7=sans decodeur ; detail=sous-code|contexte<<8, sous-codes au bilan raison3)",13,10,0
@@ -2034,6 +2036,8 @@ CacheLoad:
     mov rax,[rbp-64]
     cmp dword [rax],0x3831564E
     jne .fail
+    cmp dword [rax+16],40         ; v40 rendu nearest : cache v39 flou rejete
+    jne .fail
     mov eax,[rax+4]
     mov [rbp-32],rax
     mov rax,[rbp-64]
@@ -2070,6 +2074,9 @@ CacheLoad:
     mov [rcx+328],eax
     mov eax,[rbp-40]
     mov [rcx+332],eax
+    mov rax,[rbp-64]
+    mov eax,[rax+20]
+    mov [rcx+380],eax             ; v40 drapeau pixel depuis le cache
     lock inc dword [cacheHits]
     mov rax,[rbp-72]
     leave
@@ -2127,7 +2134,10 @@ CacheStore:
     mov [rax+8],ecx
     mov ecx,[thumbSize]
     mov [rax+12],ecx
-    mov qword [rax+16],0
+    mov dword [rax+16],40         ; v40 version de rendu (nearest pixel)
+    mov rcx,[rbp-8]
+    mov ecx,[rcx+380]
+    mov [rax+20],ecx              ; v40 drapeau pixel
     mov qword [rax+24],0
     mov rcx,[rbp-8]
     call CacheKey
@@ -2694,6 +2704,107 @@ MakeThumb:
     jle .fail
     cmp r8d,0
     jle .fail
+    ; v40 pixelise : plus-proche-voisin si petite image
+    ; (max(w,h)<=PIXEL_MAX=128 : icones/curseurs/sprites) OU
+    ; extension ani/ico/cur/gra/pi/iaf quelle que soit la taille
+    ; (pixel art retro). Grandes photos : bilineaire inchange.
+    mov qword [rbp-96],0          ; drapeau pixel
+    mov qword [rbp-104],1         ; facteur entier upscale
+    mov eax,[rbp-16]
+    cmp eax,[rbp-24]
+    jae .pixmax
+    mov eax,[rbp-24]
+.pixmax:
+    cmp eax,PIXEL_MAX
+    jbe .pixyes
+    cmp qword [rbp-88],0
+    je .pixdone
+    mov rcx,[rbp-88]
+    lea rsi,[rcx+E_PATH]
+    xor edx,edx                   ; offset dernier point
+    xor r10d,r10d
+.pixscan:
+    movzx eax,byte [rsi+r10]
+    test eax,eax
+    jz .pixext
+    cmp eax,'\'
+    jne .pixdot
+    xor edx,edx
+    jmp .pixnext
+.pixdot:
+    cmp eax,'.'
+    jne .pixnext
+    lea rdx,[r10+1]
+.pixnext:
+    inc r10
+    cmp r10,259
+    jb .pixscan
+.pixext:
+    test edx,edx
+    jz .pixdone
+    lea rsi,[rsi+rdx]             ; extension sans point
+    ; minuscules des 3 premiers caracteres dans eax/ecx/edx
+    movzx eax,byte [rsi]
+    or eax,0x20
+    movzx ecx,byte [rsi+1]
+    or ecx,0x20
+    movzx edx,byte [rsi+2]
+    or edx,0x20
+    cmp eax,'p'
+    jne .pix3
+    cmp ecx,'i'
+    jne .pixdone
+    cmp byte [rsi+2],0
+    je .pixyes                    ; .pi (Pi/JAST)
+    jmp .pixdone
+.pix3:
+    cmp byte [rsi+3],0
+    jne .pixdone                  ; extensions visees : 3 lettres
+    cmp eax,'a'
+    jne .pixico
+    cmp ecx,'n'
+    jne .pixdone
+    cmp edx,'i'
+    je .pixyes
+    jmp .pixdone
+.pixico:
+    cmp eax,'i'
+    jne .pixcur
+    cmp ecx,'c'
+    jne .pixiaf
+    cmp edx,'o'
+    je .pixyes
+    jmp .pixdone
+.pixiaf:
+    cmp ecx,'a'
+    jne .pixdone
+    cmp edx,'f'
+    je .pixyes
+    jmp .pixdone
+.pixcur:
+    cmp eax,'c'
+    jne .pixgra
+    cmp ecx,'u'
+    jne .pixdone
+    cmp edx,'r'
+    je .pixyes
+    jmp .pixdone
+.pixgra:
+    cmp eax,'g'
+    jne .pixdone
+    cmp ecx,'r'
+    jne .pixdone
+    cmp edx,'a'
+    jne .pixdone
+.pixyes:
+    mov qword [rbp-96],1
+.pixdone:
+    cmp qword [rbp-88],0
+    je .pixflagdone
+    mov rcx,[rbp-88]
+    mov eax,[rbp-96]
+    mov [rcx+380],eax             ; v40 drapeau pixel (peinture/cache)
+.pixflagdone:
     ; dimensions cible conserve ratio
     mov eax,[thumbSize]
     mov [rbp-32],rax
@@ -2722,6 +2833,32 @@ MakeThumb:
 .seth:
     mov [rbp-40],rax
 .alloc:
+    ; v40 upscale pixel : facteur entier maximal tenant dans
+    ; thumbSize, cible = source*k (32x32 -> 160x160 a k=5,
+    ; jamais 32->150 flou). Downscale pixel : cible ratio
+    ; inchangee, echantillonnage nearest plus bas.
+    cmp qword [rbp-96],0
+    je .allocdims
+    mov eax,[thumbSize]
+    xor edx,edx
+    div dword [rbp-16]
+    mov [rbp-104],rax             ; k candidat horizontal
+    mov eax,[thumbSize]
+    xor edx,edx
+    div dword [rbp-24]
+    cmp rax,[rbp-104]
+    jae .pixk
+    mov [rbp-104],rax
+.pixk:
+    cmp qword [rbp-104],1
+    jbe .allocdims                ; k<=1 : downscale ou 1:1
+    mov rax,[rbp-16]
+    imul rax,[rbp-104]
+    mov [rbp-32],rax
+    mov rax,[rbp-24]
+    imul rax,[rbp-104]
+    mov [rbp-40],rax
+.allocdims:
     cmp qword [rbp-88],0
     je .nodims
     mov rcx,[rbp-88]
@@ -2763,10 +2900,10 @@ MakeThumb:
     ; ligne du bas ponderee fy, ligne du haut (256-fy).
     mov rax,[rbp-16]
     cmp rax,[rbp-32]
-    jne .table
+    jne .notident
     mov rax,[rbp-24]
     cmp rax,[rbp-40]
-    jne .table
+    jne .notident
     mov rsi,[rbp-8]
     mov rdi,[rbp-56]
     mov rcx,[rbp-32]
@@ -2791,6 +2928,61 @@ MakeThumb:
 .iddone:
     vzeroupper
     jmp .ydone
+.notident:
+    cmp qword [rbp-96],0
+    jne .nearest
+    jmp .table
+.nearest:
+    ; v40 plus-proche-voisin pur : dst(x,y)=src(sx,sy),
+    ; sx=((2x+1)*sw)/(2*tw) borne, idem y. Aucun melange :
+    ; upscale entier = blocs kxk nets, downscale = aliasing
+    ; assume pixel art. Alpha copie tel quel.
+    xor r10d,r10d                 ; y dst
+.nny:
+    cmp r10,[rbp-40]
+    jae .ydone
+    mov rax,r10
+    lea rax,[rax*2+1]
+    imul rax,[rbp-24]
+    mov rcx,[rbp-40]
+    lea rcx,[rcx*2]
+    xor edx,edx
+    div rcx
+    cmp rax,[rbp-24]
+    jb .nnsy
+    mov rax,[rbp-24]
+    dec rax
+.nnsy:
+    imul rax,[rbp-16]
+    mov rsi,[rbp-8]
+    lea r8,[rsi+rax*4]            ; ligne src sy
+    mov rax,r10
+    imul rax,[rbp-32]
+    mov rdi,[rbp-56]
+    lea r9,[rdi+rax*4]            ; ligne dst
+    xor r11d,r11d                 ; x dst
+.nnx:
+    cmp r11,[rbp-32]
+    jae .nnxdone
+    mov rax,r11
+    lea rax,[rax*2+1]
+    imul rax,[rbp-16]
+    mov rcx,[rbp-32]
+    lea rcx,[rcx*2]
+    xor edx,edx
+    div rcx
+    cmp rax,[rbp-16]
+    jb .nnsx
+    mov rax,[rbp-16]
+    dec rax
+.nnsx:
+    mov eax,[r8+rax*4]
+    mov [r9+r11*4],eax
+    inc r11
+    jmp .nnx
+.nnxdone:
+    inc r10
+    jmp .nny
 .table:
     ; table X a rbp-4096 : x0 dword[256], x1 dword[256] @+1024, fx dword[256] @+2048
     xor r11d,r11d
@@ -6482,6 +6674,7 @@ DecodeThumb:
     mov dword [rcx+360],0       ; srcH si connu
     mov dword [rcx+364],0       ; signature 4 octets
     mov dword [rcx+368],0       ; detail v27 (PNG sous-code / AVIF code)
+    mov dword [rcx+380],0       ; v40 drapeau pixel nearest
     mov dword [rcx+372],0       ; v32 diag0 decodeur
     mov dword [rcx+376],0       ; v32 diag1 decodeur
     mov ecx,edx
@@ -9254,8 +9447,9 @@ PaintGrid:
     call CreateCompatibleDC
     mov [thumbDC],rax
 .thumbok:
-    ; v17 qualite : HALFTONE pour tout redimensionnement GDI (zoom),
-    ; jamais de plus-proche-voisin ; origine brosse remise a zero.
+    ; v17 qualite : HALFTONE par defaut (photos) ; v40 : cellules
+    ; pixel (entree+380) en COLORONCOLOR plus-proche-voisin au
+    ; StretchBlt, regle par cellule plus bas. Origine brosse zero.
     mov rcx,[rbp-40]
     mov edx,HALFTONE
     call SetStretchBltMode
@@ -9541,6 +9735,19 @@ PaintGrid:
     call BitBlt
     jmp .drawn
 .stretch:
+    ; v40 mode selon drapeau pixel de l'entree
+    mov rax,[rbp-152]
+    cmp dword [rax+380],0
+    je .halftone
+    mov rcx,[rbp-40]
+    mov edx,COLORONCOLOR
+    call SetStretchBltMode
+    jmp .stretchgo
+.halftone:
+    mov rcx,[rbp-40]
+    mov edx,HALFTONE
+    call SetStretchBltMode
+.stretchgo:
     mov rcx,[rbp-40]
     mov rdx,[rbp-264]
     mov r8,[rbp-272]
@@ -11145,7 +11352,7 @@ WinMain:
     lea rcx,[logPath]
     lea rdx,[szLogName]
     call lstrcatA
-    ; v37 rotation : log > 8 Mio -> navigateur-v39.log.old (un seul, ecrase)
+    ; v37 rotation : log > 8 Mio -> navigateur-v40.log.old (un seul, ecrase)
     lea rcx,[logOldPath]
     lea rdx,[exeDir]
     mov r8,300
