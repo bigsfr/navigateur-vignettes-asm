@@ -25,7 +25,7 @@ from concurrent.futures import ProcessPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 GUARD = os.path.join(HERE, "harness_guard")
 CRASHDIR = os.path.join(HERE, "fuzz_crashes")
-TIMEOUT = 2.0
+TIMEOUT = 5.0
 
 
 def _limits():

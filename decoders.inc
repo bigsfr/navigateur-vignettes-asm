@@ -31,6 +31,13 @@
 ;               3 workSize insuffisant (workNeeded pose), 4 sans decodeur
 ;               (webp.inc seulement, mappe raison=7 par l'appelant)
 ; Registres preserves : rbx, rbp, rdi, rsi, r12-r15 (convention Win64).
+; v30 (log v29, dossier Tmp) : PNG captures 1920x1050 detail
+; 0x00060802 et JPEG progressifs Facebook detail 0xC2030812/18 :
+;  - PNG : chunk ancillary tronque/surestime pre-IDAT ou entre IDAT
+;    -> recherche d'un IHDR/IDAT intact (CRC exact) derriere lui ;
+;    donnees brutes completes sans bloc final/Adler/IEND -> defiltre.
+;  - JPEG : apres un scan decode, EOF sans EOI / segment tronque /
+;    entropie du scan suivant -> finition de l'image partielle.
 ; v20 (debit, sortie bit-identique a v19) :
 ;  - IDCT JPEG n=8 et n=4 AVX2, accumulateurs 64 bits (vpmuldq), meme
 ;    matrice entiere, memes arrondis (8192 puis >>14) et clamp exact.
@@ -751,6 +758,169 @@ HuffBuild:
     leave
     ret
 
+; PngChunkPlausible(rcx=pos chunk) -> eax 1/0 : en-tete chunk plausible
+; a pos (type 4 lettres ASCII, longueur tenant dans le fichier sauf
+; IDAT/IEND). Cadre PNG r12. Preserve rbx,rbp,rdi,rsi,r10,r12-r15
+; (r10 = bits voulus de PngRefillReg, vivant a travers PngNextByte).
+PngChunkPlausible:
+    push r10
+    mov rax,rcx
+    add rax,8
+    cmp rax,[r12-16]
+    ja .no
+    mov rdx,[r12-8]
+    add rdx,rcx
+    xor r10d,r10d
+.letter:
+    cmp r10d,4
+    jae .lettersok
+    movzx eax,byte [rdx+r10+4]
+    cmp eax,'A'
+    jb .no
+    cmp eax,'Z'
+    jbe .letterok
+    cmp eax,'a'
+    jb .no
+    cmp eax,'z'
+    ja .no
+.letterok:
+    inc r10d
+    jmp .letter
+.lettersok:
+    cmp dword [rdx+4],0x54414449   ; IDAT : longueur tronquee toleree
+    je .yes
+    cmp dword [rdx+4],0x444E4549   ; IEND
+    je .yes
+    movzx eax,byte [rdx]
+    shl eax,8
+    movzx r10d,byte [rdx+1]
+    or eax,r10d
+    shl eax,8
+    movzx r10d,byte [rdx+2]
+    or eax,r10d
+    shl eax,8
+    movzx r10d,byte [rdx+3]
+    or eax,r10d
+    add rax,rcx
+    add rax,12
+    cmp rax,[r12-16]
+    ja .no
+.yes:
+    mov eax,1
+    pop r10
+    ret
+.no:
+    xor eax,eax
+    pop r10
+    ret
+
+; PngScanChunk(rcx=pos type min, r8d=type dword) -> rax pos chunk ou -1
+; Recuperation v30 : cherche un chunk du type demande dont l'en-tete
+; est intact (longueur tenant dans le fichier, CRC32 type+donnees
+; exact) a partir de la position de type rcx. Sert quand un chunk
+; ancillary pre-IDAT ou entre IDAT declare une longueur hors fichier
+; ou surestimee (captures 1920x1050 du log v29, detail 0x00060802) :
+; l'IDAT intact derriere est retrouve au lieu du placeholder.
+; Cadre PNG r12. Preserve rbx,rbp,rdi,rsi,r10,r12-r15 (r10 vivant
+; chez PngRefillReg a travers PngNextByte).
+PngScanChunk:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-48],r10              ; r10 preserve (compteur CRC ici)
+    mov [rbp-8],rcx               ; position de type courante
+    mov [rbp-16],r8               ; type cherche
+.loop:
+    mov rax,[rbp-8]
+    add rax,4
+    cmp rax,[r12-16]
+    ja .notfound
+    mov rcx,[r12-8]
+    add rcx,[rbp-8]
+    mov eax,[rbp-16]
+    cmp [rcx],eax
+    jne .next
+    ; candidat : debut chunk = type-4, longueur BE a candidat
+    mov rax,[rbp-8]
+    sub rax,4
+    mov [rbp-24],rax              ; candidat
+    mov rcx,[r12-8]
+    add rcx,rax
+    movzx eax,byte [rcx]
+    shl eax,8
+    movzx edx,byte [rcx+1]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+2]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+3]
+    or eax,edx
+    cmp eax,0x7FFFFFFF
+    ja .next
+    mov [rbp-32],rax              ; longueur
+    add rax,[rbp-24]
+    add rax,12
+    cmp rax,[r12-16]
+    ja .next                      ; chunk candidat hors fichier
+    ; CRC32 (type+donnees) bit a bit, chemin de recuperation seul
+    mov eax,0xFFFFFFFF
+    xor r10d,r10d
+.crcloop:
+    mov rcx,[rbp-32]
+    add rcx,4
+    cmp r10,rcx
+    jae .crcdone
+    mov rcx,[r12-8]
+    add rcx,[rbp-8]
+    movzx edx,byte [rcx+r10]
+    xor eax,edx
+    mov ecx,8
+.bitloop:
+    mov edx,eax
+    and edx,1
+    shr eax,1
+    test edx,edx
+    jz .bitnext
+    xor eax,0xEDB88320
+.bitnext:
+    dec ecx
+    jnz .bitloop
+    inc r10
+    jmp .crcloop
+.crcdone:
+    xor eax,0xFFFFFFFF
+    mov [rbp-40],rax              ; CRC calcule
+    mov rcx,[r12-8]
+    add rcx,[rbp-8]
+    add rcx,4
+    add rcx,[rbp-32]              ; CRC stocke BE
+    movzx eax,byte [rcx]
+    shl eax,8
+    movzx edx,byte [rcx+1]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+2]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+3]
+    or eax,edx
+    cmp rax,[rbp-40]
+    je .found
+.next:
+    inc qword [rbp-8]
+    jmp .loop
+.found:
+    mov rax,[rbp-24]
+    mov r10,[rbp-48]
+    leave
+    ret
+.notfound:
+    mov rax,-1
+    mov r10,[rbp-48]
+    leave
+    ret
+
 ; PngNextByte : cadre DecodePngNative -> rax octet ou -1
 ; Gere la traversee des chunks IDAT.
 ; Locaux PNG : -40 pos, -48 reste chunk IDAT, -56 fin donnees chunk
@@ -791,18 +961,53 @@ PngNextByte:
     cmp dword [rdx+4],0x444E4549   ; "IEND"
     je .eof
     ; chunk non-IDAT entre IDAT : longueur declaree hors fichier =
-    ; chunk tronque (detail 2, pas EOF IDAT generique)
+    ; chunk tronque (detail 2, pas EOF IDAT generique). v30 : avant
+    ; d'abandonner, chercher un IDAT intact (CRC exact) derriere le
+    ; chunk tronque/surestime et reprendre l'inflate dessus.
     mov rax,r12
     mov rcx,[rax-40]
     add rcx,12
     add rcx,[rbp-8]
     cmp rcx,[rax-16]
     ja .truncchunk
-    mov rcx,[rbp-8]
-    add rcx,12
-    add [rax-40],rcx
+    ; longueur tient, mais l'en-tete suivant est-il plausible ? Sinon
+    ; longueur surestimee ayant avale l'en-tete IDAT : recuperer.
+    mov [rbp-16],rcx              ; pos chunk suivant declare
+    mov rcx,[rbp-16]
+    call PngChunkPlausible
+    test eax,eax
+    jnz .skipchunk
+    mov rax,r12
+    mov rcx,[rax-40]
+    add rcx,12                    ; recherche depuis les donnees
+    mov r8d,0x54414449            ; "IDAT"
+    call PngScanChunk
+    cmp rax,-1
+    je .skipchunk                 ; pas de recuperation : saut declare
+    mov rcx,r12
+    mov [rcx-40],rax
+    mov rax,[rcx-32]
+    mov byte [rax+INF_DETAIL],12  ; inflate (effacer un eventuel 2)
+    jmp .chunkloop
+.skipchunk:
+    mov rax,r12
+    mov rcx,[rbp-16]
+    mov [rax-40],rcx
     jmp .chunkloop
 .truncchunk:
+    mov rax,r12
+    mov rcx,[rax-40]
+    add rcx,12
+    mov r8d,0x54414449            ; "IDAT"
+    call PngScanChunk
+    cmp rax,-1
+    je .truncfail
+    mov rcx,r12
+    mov [rcx-40],rax
+    mov rax,[rcx-32]
+    mov byte [rax+INF_DETAIL],12  ; inflate
+    jmp .chunkloop
+.truncfail:
     mov rax,r12
     mov rax,[rax-32]
     mov byte [rax+INF_DETAIL],2    ; chunk tronque entre IDAT
@@ -1013,7 +1218,10 @@ PngHuffDecode:
 .fail:
     mov rax,r12
     mov rax,[rax-32]
+    cmp byte [rax+INF_DETAIL],2
+    je .failkeep                   ; chunk tronque deja designe
     mov byte [rax+INF_DETAIL],15 ; huffman invalide
+.failkeep:
     mov rax,-1
     leave
     ret
@@ -1133,7 +1341,10 @@ PngHuffSlowReg:
 .fail:
     mov rax,r12
     mov rax,[rax-32]
+    cmp byte [rax+INF_DETAIL],2
+    je .failkeep                   ; chunk tronque deja designe
     mov byte [rax+INF_DETAIL],15 ; huffman invalide
+.failkeep:
     mov rax,-1
     leave
     ret
@@ -1177,6 +1388,8 @@ DecodePngNative:
     mov qword [rbp-64],0
     mov qword [rbp-72],0
     mov qword [rbp-88],0
+    mov qword [rbp-160],0          ; taille brute (0 avant IDAT)
+    mov qword [rbp-168],0          ; octets bruts produits
     mov rax,[rbp-32]
     mov dword [rax+INF_DETAIL],1   ; signature PNG
     cmp rdx,8
@@ -1212,12 +1425,14 @@ DecodePngNative:
     cmp eax,0x444E4549             ; IEND
     je .fail3                      ; IEND avant IDAT
     ; tout autre chunk pre-IDAT doit tenir dans le fichier, sinon
-    ; chunk tronque (ancillary iCCP/iTXt... declare hors fichier)
+    ; chunk tronque (ancillary iCCP/iTXt... declare hors fichier).
+    ; v30 : recuperation par recherche d'un IHDR/IDAT intact (CRC
+    ; exact) derriere le chunk tronque, sinon detail 2 conserve.
     mov rax,[rbp-40]
     add rax,12
     add rax,[rbp-272]
     cmp rax,[rbp-16]
-    ja .fail2
+    ja .recoverpre
     mov rcx,[rbp-8]                ; relire le type (eax ecrase)
     add rcx,[rbp-40]
     mov eax,[rcx+4]
@@ -1301,10 +1516,64 @@ DecodePngNative:
     mov [rbp-144],rax
     jmp .nextchunk
 .nextchunk:
+    ; v30 : si l'en-tete du chunk suivant declare est implausible
+    ; (longueur surestimee ayant avale l'en-tete IDAT/IHDR), chercher
+    ; un chunk intact dans les donnees du chunk courant.
     mov rax,[rbp-272]
     add rax,12
-    add [rbp-40],rax
+    add rax,[rbp-40]
+    mov [rbp-344],rax              ; pos chunk suivant declare
+    mov rcx,rax
+    call PngChunkPlausible
+    test eax,eax
+    jnz .nextok
+    call .scanpre                  ; rax = candidat ou -1
+    cmp rax,-1
+    je .nextok
+    mov [rbp-40],rax
     jmp .chunkloop
+.nextok:
+    mov rax,[rbp-344]
+    mov [rbp-40],rax
+    jmp .chunkloop
+.recoverpre:
+    ; chunk pre-IDAT declare hors fichier : IHDR tronque mais donnees
+    ; presentes (>=13 o) = le traiter, .nextchunk recuperera l'IDAT.
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    cmp dword [rcx+4],0x52444849   ; IHDR
+    jne .recoverpre2
+    cmp qword [rbp-272],13
+    jb .recoverpre2
+    mov rax,[rbp-40]
+    add rax,21                     ; 8 en-tete + 13 donnees IHDR
+    cmp rax,[rbp-16]
+    jbe .ihdr
+.recoverpre2:
+    call .scanpre
+    cmp rax,-1
+    je .fail2
+    mov [rbp-40],rax
+    jmp .chunkloop
+.scanpre:
+    ; cherche IHDR (si pas encore vu) puis IDAT intact depuis les
+    ; donnees du chunk courant ; retour rax candidat ou -1.
+    ; Preserve les locaux du cadre (helper sans effet de bord).
+    cmp qword [rbp-80],0
+    jne .scanidat
+    mov rcx,[rbp-40]
+    add rcx,12
+    mov r8d,0x52444849             ; "IHDR"
+    call PngScanChunk
+    cmp rax,-1
+    jne .scanret
+.scanidat:
+    mov rcx,[rbp-40]
+    add rcx,12
+    mov r8d,0x54414449             ; "IDAT"
+    call PngScanChunk
+.scanret:
+    ret
 .idatfound:
     cmp qword [rbp-80],0
     je .fail5                      ; largeur zero / IHDR absent
@@ -1975,12 +2244,15 @@ DecodePngNative:
     pop rbx
     jmp .fail
 .blockend:
-    cmp qword [rbp-320],0
-    je .blockloop
+    ; v30 : donnees brutes completes = image complete, meme sans
+    ; bloc final (sync-flush seul, Adler/IEND/ancillary tronque
+    ; apres IDAT : captures du log v29 detail 0x00060802).
     mov rax,[rbp-168]
     cmp rax,[rbp-160]
-    jne .fail
-    jmp PngUnfilter
+    je PngUnfilter
+    cmp qword [rbp-320],0
+    je .blockloop
+    jmp .fail
 .outsmall:
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],16   ; outCap insuffisant
@@ -2031,6 +2303,14 @@ DecodePngNative:
     mov byte [rax+INF_DETAIL],10
     jmp .fail
 .fail:
+    ; v30 : echec inflate/EOF/chunk tronque apres production brute
+    ; complete (EOB/bloc final manquant) = defiltrer quand meme.
+    cmp qword [rbp-160],0
+    je .failret
+    mov rax,[rbp-168]
+    cmp rax,[rbp-160]
+    je PngUnfilter
+.failret:
     xor eax,eax
 .ret:
     mov r12,[rbp-384]
@@ -4974,31 +5254,53 @@ DecodeJpegNative:
     cmp qword [rbp-304],0
     je .fail18                     ; EOI sans scan
     jmp JpegFinish
+; v30 : apres au moins un scan decode, un echec ulterieur (EOF en
+; recherche de marqueur sans EOI, segment APP13/FBMD tronque apres
+; le dernier scan, entropie d'un scan progressif suivant tronquee)
+; finit l'image partielle au lieu du placeholder. Log v29 :
+; progressifs Facebook 2048x1536/1536x2048 detail 0xC2030812
+; (marqueur/EOI sans scan alors que les scans etaient decodes) et
+; 1511x2015 detail 0xC2030818 (entropie). Avant le premier scan,
+; les refus detail 18-24 sont inchanges (baseline tronque inclus).
 .fail18:
+    cmp qword [rbp-304],0
+    jne JpegFinish
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],18
     jmp .fail
 .fail19:
+    cmp qword [rbp-304],0
+    jne JpegFinish
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],19
     jmp .fail
 .fail20:
+    cmp qword [rbp-304],0
+    jne JpegFinish
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],20
     jmp .fail
 .fail21:
+    cmp qword [rbp-304],0
+    jne JpegFinish
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],21
     jmp .fail
 .fail22:
+    cmp qword [rbp-304],0
+    jne JpegFinish
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],22
     jmp .fail
 .fail23:
+    cmp qword [rbp-304],0
+    jne JpegFinish
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],23
     jmp .fail
 .fail24:
+    cmp qword [rbp-304],0
+    jne JpegFinish
     mov rax,[rbp-32]
     mov byte [rax+INF_DETAIL],24
     jmp .fail

@@ -71,7 +71,10 @@ print(len(cases), "cas")
 # Avant correctif : ALPH tronque, EXIF tronque apres VP8, garbage apres
 # RIFF retournaient rc=0 (raison=3) au lieu de rc=4 (raison=7) ;
 # EXIF tronque apres VP8L et garbage apres VP8L retournaient rc=0 au
-# lieu de decoder. ICCP tronque avant image : rc=0 detail 29 honnete.
+# lieu de decoder. ICCP tronque avant image : v30 rc=4 (sans
+# decodeur, raison=7) detail 29 conserve (ajimg log v29, VP8X flags
+# 0x38 canvas 2048x2048 detail 0x0838031D) ; autre chunk inconnu
+# tronque avant image : rc=0 detail 29 (borne de la regle).
 def raw_save(name, data, expected, detail_low, src="64x48"):
     open(os.path.join(OUT, name), "wb").write(data)
     cases.append({"file": name, "expected_rc": expected,
@@ -103,7 +106,18 @@ vp8x_end = 12 + 8 + 10
 iccp = b"ICCP" + struct.pack("<I", 999999) + b"\x00" * 30
 d = alpha[:vp8x_end] + iccp + alpha[vp8x_end:]
 d = b"RIFF" + struct.pack("<I", len(d) - 8) + d[8:]
-raw_save("lossy_iccp_trunc.webp", d, 0, 29)                 # ICCP tronque avant image
+raw_save("lossy_iccp_trunc.webp", d, 4, 29)                 # ICCP tronque avant image -> rc4
+# ajimg log v29 : VP8X flags 0x38 (ICCP+alpha+EXIF), canvas
+# 2048x2048, ICCP declare hors fichier avant le chunk image.
+vp8x = b"VP8X" + struct.pack("<I", 10) + bytes([0x38, 0, 0, 0]) + \
+       struct.pack("<I", 2047)[:3] + struct.pack("<I", 2047)[:3]
+body = b"WEBP" + vp8x + b"ICCP" + struct.pack("<I", 999999) + b"\x00" * 64
+raw_save("ajimg_iccp_trunc_2048.webp",
+         b"RIFF" + struct.pack("<I", len(body)) + body, 4, 29, "2048x2048")
+# borne : chunk inconnu tronque avant image = refus detail 29 rc0
+body = b"WEBP" + vp8x + b"zzzz" + struct.pack("<I", 999999) + b"\x00" * 64
+raw_save("unknown_trunc_2048.webp",
+         b"RIFF" + struct.pack("<I", len(body)) + body, 0, 29, "2048x2048")
 anim = open(os.path.join(OUT, "anim_lossy.webp"), "rb").read()
 raw_save("anim_trunc.webp", anim[:-10], 4, 27)              # ANMF tronque
 ll = open(os.path.join(OUT, "lossless_exif.webp"), "rb").read()  # VP8X+VP8L+EXIF

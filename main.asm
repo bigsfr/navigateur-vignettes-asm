@@ -170,7 +170,7 @@
 BITS 64
 default rel
 
-%define APP_VERSION "v29" ; source unique : titre fenetre + log demarrage + nom d'exe
+%define APP_VERSION "v30" ; source unique : titre fenetre + log demarrage + nom d'exe
 %define MAXENT 16384
 %define ENTRY_SIZE 384
 %define E_STATE 0
@@ -294,7 +294,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur.log",0
 szLogOld db "navigateur.log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/SVG, SVG non supporte raison=7 detail, WEBP-lossy/anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison, aucun GDI+ ni shell pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/SVG, SVG non supporte raison=7 detail, WEBP-lossy/anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, SVG durci tri fusion/budgets, PNG/JPEG finition partielle, aucun GDI+ ni shell pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -6953,7 +6953,8 @@ WatchdogThread:
     mov [rcx+rax*4],edx
     mov rax,[rbp-24]
     imul rax,260
-    lea rax,[threadFile+rax]
+    lea rcx,[threadFile]       ; v30 integration : relatif RIP, pas absolu 32 bits
+    add rax,rcx
     mov [rsp+32],rax
     lea rcx,[szFmtWatchThread]
     mov rdx,[rbp-24]
@@ -7014,7 +7015,8 @@ WatchdogThread:
     mov [rbp-144],rax
     mov rax,[rbp-24]
     imul rax,260
-    lea rax,[threadFile+rax]
+    lea rcx,[threadFile]       ; v30 integration : relatif RIP, pas absolu 32 bits
+    add rax,rcx
     mov [rsp+32],rax
     lea rcx,[szFmtWatchThread]
     mov rdx,[rbp-24]

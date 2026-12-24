@@ -26,6 +26,11 @@
 ;       ALPH tronque = sans decodeur (4), chunk tronque apres VP8L vu
 ;       ignore (decode VP8L). Avant : ces cas retournaient 0 =
 ;       raison=3 (ajimg-141922.webp du log v28, VP8X+ALPH+VP8).
+;       v30 : ICCP tronque avant le chunk image (ajimg du log v29,
+;       VP8X flags 0x38, canvas 2048x2048, detail 0x0838031D) =
+;       retour 4 sans decodeur, detail 29 conserve : le chunk image
+;       est inaccessible derriere le profil tronque, placeholder
+;       raison=7, pas un refus decodeur raison=3.
 ; Pleine resolution toujours (MakeThumb reduit ensuite), plafond 64 Mpx.
 ; Conteneur RIFF/WEBP : chunk VP8L cherche parmi les chunks de premier
 ; niveau (donc VP8X + VP8L accepte ; VP8 lossy, VP8X+ALPH+VP8 et
@@ -1734,7 +1739,9 @@ DecodeWebpNative:
     je .truncanim
     cmp eax,0x464d4e41          ; "ANMF"
     je .truncanim
-    jmp .fail29                 ; chunk tronque avant image (ICCP...)
+    cmp eax,0x50434349          ; "ICCP" tronque avant image :
+    je .nodecoder29             ; sans decodeur (4), detail 29 conserve
+    jmp .fail29                 ; autre chunk tronque avant image
 .trunclossy:
     or qword [rbp-528],2
     mov qword [rbp-560],1
@@ -2203,6 +2210,11 @@ DecodeWebpNative:
     mov eax,27
     call WlSetDetail            ; sans decodeur lossy/anime
     mov eax,4                   ; raison 7, pas 3
+    jmp .retcode
+.nodecoder29:
+    mov eax,29
+    call WlSetDetail            ; ICCP tronque avant image (detail 29)
+    mov eax,4                   ; sans decodeur : raison 7, pas 3
     jmp .retcode
 .fail29:
     mov eax,29

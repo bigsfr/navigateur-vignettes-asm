@@ -36,3 +36,14 @@ zero, 6 dim>65535, 7 >64Mpx, 8 entrelace, 9 type, 10 profondeur,
 11 zlib, 12 inflate, 13 filtre, 14 EOF IDAT, 15 huffman, 16 outCap,
 17 workCap) | profondeur<<8 | type<<16 | entrelace<<24 ; srcW/H
 poses des IHDR.
+
+## Captures v30 (log v29 detail 0x00060802)
+`python3 gen_captures_v30.py` puis `python3 test_captures_v30.py` :
+captures 1920x1050 RGBA8 type Snipping/WIC (pHYs, gAMA/cHRM/sRGB/
+iTXt/iTXt compresse/tEXt, PLTE/tRNS sur RGBA), flux zlib sync-flush
+sans bloc final/Adler (+ tEXt tronque apres IDAT, sans IEND),
+longueur ancillary surestimee/hors fichier avant IDAT et entre IDAT
+(IDAT intact derriere, retrouve par CRC32 exact). Resultat :
+11/11, pixel-exact contre l'image d'origine pour les 9 cas decodes,
+negatifs sans IDAT recuperable refuses detail 2/3. Corpus PNG
+96 : 95 pixel-exacts + 1 semantique tRNS, captures v28 : 26/26.

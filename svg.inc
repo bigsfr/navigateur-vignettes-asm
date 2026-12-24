@@ -66,11 +66,15 @@
 ; reference...) sont ignores sans echec. Une valeur de presentation
 ; invalide est ignoree (regle CSS), pas fatale.
 ; Limites anti-amplification : fichier <= 16 Mio, profondeur <= 63,
-; formes <= 10000, points aplanis par forme <= 65536 et au total
+; formes <= 10000, elements rendus <= 100000 (use exponentiels),
+; points aplanis par forme <= 65536 et au total
 ; <= 2000000, sous-chemins <= 8192/forme, ids <= 1024, use <= 16,
-; budget de rasterisation borne (retour 0, detail 3 au-dela).
+; budget de rasterisation borne (retour 0, detail 3 au-dela),
+; tri des intersections en fusion O(n log n), modulo HSL en O(1),
+; repli url() iteratif (aucune recursion non bornee).
 ; workNeeded = 17*outW*outH (accum float premult 16 o/px + couverture
-; 1 o/px) + ~5,9 Mio fixes (polygones, intersections, etats, ids),
+; 1 o/px) + ~7,8 Mio fixes (polygones, intersections+tampon tri,
+; etats, ids),
 ; arrondi par region a 64 o. Formule exacte dans le code.
 ; ============================================================================
 %ifndef SVG_INC_INCLUDED
@@ -174,6 +178,7 @@
 %define CTX_SH       1472
 %define CTX_SKIPCHECK 1480
 %define CTX_RASTERCOST 1488
+%define CTX_ELEMENTS 1496
 %define CTX_ROOTSLOTS 2048
 
 ; etat graphique (pile d'etats dans work, 256 o par niveau)
@@ -258,6 +263,10 @@ svg_d2pi  dq 6.283185307179586
 svg_deg2rad dq 0.017453292519943295
 svg_rad2deg dq 57.29577951308232
 svg_d1e12 dq 1.0e12
+svg_d2p40 dq 1099511627776.0
+svg_dn2p40 dq -1099511627776.0
+svg_dinf dq 0x7ff0000000000000
+svg_dninf dq 0xfff0000000000000
 svg_dm1e12 dq -1.0e12
 svg_d1e_9 dq 1.0e-9
 svg_d23   dq 0.6666666666666666
@@ -1140,8 +1149,18 @@ SvgAtan2:
     add rsp,24
     ret
 
-; SvgFloorInt : xmm0 -> rax plancher (borne +-2^40)
+; SvgFloorInt : xmm0 -> rax plancher (borne +-2^40, NaN -> -2^40 ;
+; sans borne, cvttsd2si de Inf/NaN/huge donne INT64_MIN et dec/inc
+; bouclait vers INT64_MAX)
 SvgFloorInt:
+    comisd xmm0,xmm0
+    jp .nan
+    movsd xmm1,[svg_d2p40]
+    comisd xmm1,xmm0
+    jb .hi
+    movsd xmm1,[svg_dn2p40]
+    comisd xmm0,xmm1
+    jb .nan
     cvttsd2si rax,xmm0
     cvtsi2sd xmm1,rax
     comisd xmm0,xmm1
@@ -1149,15 +1168,35 @@ SvgFloorInt:
     dec rax
 .done:
     ret
+.hi:
+    mov rax,1099511627776
+    ret
+.nan:
+    mov rax,-1099511627776
+    ret
 
-; SvgCeilInt : xmm0 -> rax plafond
+; SvgCeilInt : xmm0 -> rax plafond (meme borne)
 SvgCeilInt:
+    comisd xmm0,xmm0
+    jp .nan
+    movsd xmm1,[svg_d2p40]
+    comisd xmm1,xmm0
+    jb .hi
+    movsd xmm1,[svg_dn2p40]
+    comisd xmm0,xmm1
+    jb .nan
     cvttsd2si rax,xmm0
     cvtsi2sd xmm1,rax
     comisd xmm1,xmm0
     jae .done
     inc rax
 .done:
+    ret
+.hi:
+    mov rax,1099511627776
+    ret
+.nan:
+    mov rax,-1099511627776
     ret
 
 ; SvgClamp01 : xmm0 -> xmm0 borne 0..1
@@ -1331,9 +1370,11 @@ SvgParseColor:
     mov [rbp-48],rax
     mov rax,[rbx+CTX_VEND]
     mov [rbp-56],rax
+    mov qword [rbp-64],0       ; 1 si repli url() en cours
     call SvgTrim
     mov r12,rcx
     mov r13,rdx
+.dispatch:
     mov qword [rbx+CTX_COLKIND],4
     mov rax,[svg_d1]
     mov [rbx+CTX_COLA],rax
@@ -1459,7 +1500,7 @@ SvgParseColor:
 .hd1:
     sub eax,'0'
 .hstore:
-    lea rdx,[rbp-96]
+    lea rdx,[rbp-160]
     mov [rdx+rcx*8],rax
     inc rcx
     jmp .hexloop
@@ -1471,7 +1512,7 @@ SvgParseColor:
 .hexshort:
     cmp rcx,3
     jae .hexalpha_short
-    lea rdx,[rbp-96]
+    lea rdx,[rbp-160]
     mov rax,[rdx+rcx*8]
     imul rax,17
     cvtsi2sd xmm0,eax
@@ -1483,7 +1524,7 @@ SvgParseColor:
 .hexalpha_short:
     cmp r15,4
     jne .hexkind
-    mov rax,[rbp-96+24]
+    mov rax,[rbp-160+24]
     imul rax,17
     cvtsi2sd xmm0,eax
     divsd xmm0,[svg_d255]
@@ -1494,7 +1535,7 @@ SvgParseColor:
 .hexlongloop:
     cmp rcx,3
     jae .hexalpha_long
-    lea rdx,[rbp-96]
+    lea rdx,[rbp-160]
     lea r8,[rcx*8]
     add r8,r8
     mov rax,[rdx+r8]
@@ -1509,9 +1550,9 @@ SvgParseColor:
 .hexalpha_long:
     cmp r15,8
     jne .hexkind
-    mov rax,[rbp-96+48]
+    mov rax,[rbp-160+48]
     shl rax,4
-    add rax,[rbp-96+56]
+    add rax,[rbp-160+56]
     cvtsi2sd xmm0,eax
     divsd xmm0,[svg_d255]
     movsd [rbx+CTX_COLA],xmm0
@@ -1537,16 +1578,12 @@ SvgParseColor:
     call SvgTrim
     test rdx,rdx
     jz .urlbad
-    ; repli : re-parser (recursion bornee : le repli ne commence pas
-    ; par url( utile, mais s'il le fait, meme chemin, profondeur limitee
-    ; par la longueur decroissante)
-    call SvgParseColor
-    test eax,eax
-    jnz .out
-    cmp qword [rbx+CTX_COLKIND],1
-    je .ok
-    cmp qword [rbx+CTX_COLKIND],2
-    je .ok
+    ; repli : re-parser ITERATIVEMENT (chaque tour consomme au moins
+    ; "url()" ; la recursion explosait la pile sur url(#a) repete)
+    mov qword [rbp-64],1
+    mov r12,rcx
+    mov r13,rdx
+    jmp .dispatch
 .urlbad:
     mov eax,4
     mov edx,5
@@ -1666,20 +1703,30 @@ SvgParseColor:
     jmp .ok
 .hslconv:
     ; h degres, s/l % (ou 0..1 si sans % et <=1 : tolere)
-    movsd xmm0,[rbp-96]        ; h
-    ; modulo 360
-.hmod:
+    movsd xmm0,[rbp-96]        ; h (borne +-1e12 par ParseNumber)
+    ; modulo 360 en O(1) : h - 360*floor(h/360). L'ancienne boucle
+    ; soustrayait 360 par tour : hsl(1e12,...) = 2,8 milliards de tours.
+    movsd xmm1,xmm0
+    divsd xmm1,[svg_d360]
+    cvttsd2si rax,xmm1         ; troncature vers zero, |q| <= 2,8e9
+    cvtsi2sd xmm2,rax
+    comisd xmm2,xmm1
+    jbe .hfloorok
+    dec rax                    ; q negatif non entier : floor = trunc-1
+    cvtsi2sd xmm2,rax
+.hfloorok:
+    mulsd xmm2,[svg_d360]
+    subsd xmm0,xmm2
+    ; arrondis : ramener dans [0,360)
     movsd xmm1,[svg_d360]
     comisd xmm0,xmm1
-    jb .hmod2
+    jb .hneg
     subsd xmm0,xmm1
-    jmp .hmod
-.hmod2:
+.hneg:
     xorpd xmm1,xmm1
     comisd xmm1,xmm0
     jbe .hhave
     addsd xmm0,[svg_d360]
-    jmp .hmod2
 .hhave:
     movsd [rbp-96],xmm0
     movsd xmm0,[rbp-96+8]      ; s
@@ -1842,6 +1889,14 @@ SvgParseColor:
 .nkind:
     mov qword [rbx+CTX_COLKIND],1
 .ok:
+    cmp qword [rbp-64],0
+    je .ok2
+    cmp qword [rbx+CTX_COLKIND],1
+    je .ok2
+    cmp qword [rbx+CTX_COLKIND],2
+    je .ok2
+    jmp .urlbad
+.ok2:
     xor eax,eax
 .out:
     mov rcx,[rbp-48]
@@ -3343,6 +3398,134 @@ SvgTransformQInPlace:
     pop rbp
     ret
 
+
+; SvgSortInter : rcx=n ; trie INTER[0..n) par x croissant (entrees
+; 16 o : x double, dir qword). Fusion iterative bas-en-haut, tampon
+; temporaire = seconde moitie de la region INTER (2*MAX_PTS2 entrees).
+; NaN absents (filtres a la collecte), inf tries normalement.
+SvgSortInter:
+    push rbp
+    mov rbp,rsp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,64
+    ; -48 n, -56 largeur, -64 src, -72 dst, -80 i, -88 j, -96 k, -104 fin
+    mov [rbp-48],rcx
+    cmp rcx,2
+    jb .done
+    mov rax,[rbx+CTX_INTER]
+    mov [rbp-64],rax           ; src = INTER
+    lea rax,[rax+SVG_MAX_PTS2*16]
+    mov [rbp-72],rax           ; dst = tampon
+    mov qword [rbp-56],1      ; largeur de run
+.widthloop:
+    mov rax,[rbp-56]
+    cmp rax,[rbp-48]
+    jae .widthdone
+    xor r12d,r12d              ; debut de paire de runs
+.runloop:
+    cmp r12,[rbp-48]
+    jae .rundone
+    ; i=r12, j=min(r12+largeur,n), k=r12, fin=min(r12+2*largeur,n)
+    mov [rbp-80],r12
+    mov rax,r12
+    add rax,[rbp-56]
+    cmp rax,[rbp-48]
+    jbe .jok
+    mov rax,[rbp-48]
+.jok:
+    mov [rbp-88],rax
+    mov r13,rax                ; limite gauche (j initial)
+    mov rax,r12
+    mov rcx,[rbp-56]
+    lea rax,[rax+rcx*2]
+    cmp rax,[rbp-48]
+    jbe .finok
+    mov rax,[rbp-48]
+.finok:
+    mov [rbp-104],rax
+    mov [rbp-96],r12           ; k
+.mergeloop:
+    mov rax,[rbp-96]
+    cmp rax,[rbp-104]
+    jae .mergedone
+    mov rax,[rbp-80]
+    cmp rax,r13
+    jae .takeright             ; gauche epuise
+    mov rax,[rbp-88]
+    cmp rax,[rbp-104]
+    jae .takeleft              ; droite epuise
+    mov rax,[rbp-80]
+    shl rax,4
+    add rax,[rbp-64]
+    movsd xmm0,[rax]           ; x gauche
+    mov rax,[rbp-88]
+    shl rax,4
+    add rax,[rbp-64]
+    movsd xmm1,[rax]           ; x droite
+    comisd xmm1,xmm0
+    jb .takeright              ; droite < gauche
+.takeleft:
+    mov rax,[rbp-80]
+    inc qword [rbp-80]
+    jmp .copy
+.takeright:
+    mov rax,[rbp-88]
+    inc qword [rbp-88]
+.copy:
+    shl rax,4
+    add rax,[rbp-64]
+    mov rcx,[rax]
+    mov rdx,[rax+8]
+    mov rax,[rbp-96]
+    shl rax,4
+    add rax,[rbp-72]
+    mov [rax],rcx
+    mov [rax+8],rdx
+    inc qword [rbp-96]
+    jmp .mergeloop
+.mergedone:
+    mov rax,[rbp-56]
+    lea r12,[r12+rax*2]
+    jmp .runloop
+.rundone:
+    ; echanger src/dst, doubler la largeur
+    mov rax,[rbp-64]
+    mov rcx,[rbp-72]
+    mov [rbp-64],rcx
+    mov [rbp-72],rax
+    shl qword [rbp-56],1
+    jmp .widthloop
+.widthdone:
+    ; resultat dans src : recopier dans INTER si src = tampon
+    mov rax,[rbx+CTX_INTER]
+    cmp [rbp-64],rax
+    je .done
+    xor ecx,ecx
+.copyback:
+    cmp rcx,[rbp-48]
+    jae .done
+    mov rax,rcx
+    shl rax,4
+    mov rdx,[rbp-64]
+    mov r8,[rdx+rax]
+    mov r9,[rdx+rax+8]
+    mov rdx,[rbx+CTX_INTER]
+    mov [rdx+rax],r8
+    mov [rdx+rax+8],r9
+    inc rcx
+    jmp .copyback
+.done:
+    add rsp,64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    ret
+
 ; SvgRaster : Q/sub2 (coordonnees sortie) + PAINT RGBA + RASTERULE
 ; Supersampling 4x4 par scanline, couverture 0..16, composition
 ; source-over premultipliee dans l'accumulateur float.
@@ -3358,15 +3541,14 @@ SvgRaster:
     ; -96 cout -104.. paint float -120 ascale float
     cmp qword [rbx+CTX_NPTS2],0
     je .done
-    ; bbox
-    mov rax,[rbx+CTX_PTS2]
-    movsd xmm0,[rax]
-    movsd [rbp-48],xmm0
-    movsd [rbp-64],xmm0
-    movsd xmm0,[rax+8]
-    movsd [rbp-56],xmm0
-    movsd [rbp-72],xmm0
-    mov r12d,1
+    ; bbox : init +-inf, coordonnees NaN ignorees (matrice degeneree)
+    mov rax,[svg_dinf]
+    mov [rbp-48],rax
+    mov [rbp-56],rax
+    mov rax,[svg_dninf]
+    mov [rbp-64],rax
+    mov [rbp-72],rax
+    xor r12d,r12d
 .bbloop:
     cmp r12,[rbx+CTX_NPTS2]
     jae .bbdone
@@ -3374,19 +3556,25 @@ SvgRaster:
     shl rax,4
     add rax,[rbx+CTX_PTS2]
     movsd xmm0,[rax]
+    comisd xmm0,xmm0
+    jp .bbskipx
     movsd xmm1,[rbp-48]
     minsd xmm1,xmm0
     movsd [rbp-48],xmm1
     movsd xmm1,[rbp-64]
     maxsd xmm1,xmm0
     movsd [rbp-64],xmm1
+.bbskipx:
     movsd xmm0,[rax+8]
+    comisd xmm0,xmm0
+    jp .bbnext
     movsd xmm1,[rbp-56]
     minsd xmm1,xmm0
     movsd [rbp-56],xmm1
     movsd xmm1,[rbp-72]
     maxsd xmm1,xmm0
     movsd [rbp-72],xmm1
+.bbnext:
     inc r12
     jmp .bbloop
 .bbdone:
@@ -3453,7 +3641,7 @@ SvgRaster:
     shl rcx,4
     add rax,rcx
     add [rbx+CTX_RASTERCOST],rax
-    cmp qword [rbx+CTX_RASTERCOST],200000000
+    cmp qword [rbx+CTX_RASTERCOST],250000000
     ja .limit
     ; zero couverture bbox
     mov r12,[rbx+CTX_BBY0]
@@ -3550,6 +3738,8 @@ SvgRaster:
     subsd xmm6,xmm2
     divsd xmm5,xmm6
     addsd xmm5,xmm1
+    comisd xmm5,xmm5
+    jp .edgenext               ; x NaN (arete inf/nan) : ignoree
     mov rax,[rbp-88]
     cmp rax,SVG_MAX_PTS2
     jae .edgenext
@@ -3566,40 +3756,20 @@ SvgRaster:
     inc r12
     jmp .subloop
 .subdone:
-    ; tri insertion par x
-    mov r12d,1
-.sortloop:
-    cmp r12,[rbp-88]
-    jae .sortdone
-    mov rax,r12
-    shl rax,4
-    add rax,[rbx+CTX_INTER]
-    movsd xmm0,[rax]           ; cle x
-    mov r13,[rax+8]            ; cle dir
-    lea r14,[r12-1]
-.sortinner:
-    test r14,r14
-    js .sortplace
-    mov rax,r14
-    shl rax,4
-    add rax,[rbx+CTX_INTER]
-    movsd xmm1,[rax]
-    comisd xmm1,xmm0
-    jbe .sortplace
-    mov rdx,[rax+8]
-    movsd [rax+16],xmm1
-    mov [rax+24],rdx
-    dec r14
-    jmp .sortinner
-.sortplace:
-    lea rax,[r14+1]
-    shl rax,4
-    add rax,[rbx+CTX_INTER]
-    movsd [rax],xmm0
-    mov [rax+8],r13
-    inc r12
-    jmp .sortloop
-.sortdone:
+    ; comptabilite reelle : intersections x24 (tri fusion + balayage),
+    ; le cout prealable (aretes x scanlines) sous-estime les polygones
+    ; denses en intersections (etoile 30000 points : 5,9 s mesurees).
+    ; Depassement = erreur detail 3, sortie abandonnee (placeholder).
+    mov rax,[rbp-88]
+    imul rax,24
+    add [rbx+CTX_RASTERCOST],rax
+    cmp qword [rbx+CTX_RASTERCOST],250000000
+    ja .limit
+    ; tri des intersections par x : fusion O(n log n) (l'ancien tri
+    ; insertion etait quadratique : polygone 10000 points = 6 s,
+    ; path stroke 50000 points > 15 s, worker bloque sans erreur)
+    mov rcx,[rbp-88]
+    call SvgSortInter
     ; balayage intervalles
     cmp qword [rbp-88],2
     jb .sweepdone
@@ -6888,6 +7058,12 @@ SvgRenderElement:
     push r15
     sub rsp,192
     ; -48 categorie -56 pctw sauve -64 pcth -72 diag -80.. matrice VB
+    ; budget total d'elements rendus (use imbriques exponentiels :
+    ; g contenant 10 use du niveau suivant x10 niveaux, sans forme,
+    ; ne rencontrait aucun plafond et bloquait le worker)
+    inc qword [rbx+CTX_ELEMENTS]
+    cmp qword [rbx+CTX_ELEMENTS],100000
+    ja .limit
     cmp qword [rbx+CTX_DEPTH],SVG_MAX_DEPTH
     jae .limit
     mov rax,[rbx+CTX_DEPTH]
@@ -7762,7 +7938,7 @@ DecodeSvgNative:
     mov eax,SVG_MAX_SUB2*16
     mov ecx,CTX_SUB2
     call SvgRegionAssign
-    mov eax,SVG_MAX_PTS2*16
+    mov eax,SVG_MAX_PTS2*32
     mov ecx,CTX_INTER
     call SvgRegionAssign
     mov eax,64*SVG_STATE_SIZE
