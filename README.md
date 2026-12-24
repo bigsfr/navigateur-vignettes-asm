@@ -1,3 +1,29 @@
+# Navigateur de vignettes — v41 (formats : PCX, PSD/PDD, PSP, DXF, BMP RLE, SVG texte)
+
+Log : `navigateur-v41.log` (titre, log et exe en v41,
+`APP_VERSION` source unique).
+
+Corpus Jerome du 24/12 : PCX (Image3/Image5/chien_vole/
+Image52/tete5), alegrebac.pdd, chat.psp, BMP 1bpp et RLE8
+(IMAGE9/11, MAGE8, NEW-10/11), IAF (bitmap3/hwaku/IT020S/
+IT023S/Wallp0), TB_000.GRA, club_p.gif, AUTRET1.DXF,
+menu.svg. Nouveaux décodeurs maison assembleur :
+`bmpfix.inc` (BMP 1/4/8/16/24/32, RLE8/RLE4, bitfields,
+DIB12/40+, detail 39), `pcxpsd.inc` (PCX detail 41,
+PSD/PDD/PSB composite brut/RLE/ZIP detail 42), `psp.inc`
+(PSP couches/composite/miniature/JPEG, detail 43),
+`dxf.inc` (DXF ASCII/binaire LINE/CIRCLE/ARC/POLYLINE/
+TEXT, detail 40), SVG texte Noto Sans + stroke-dasharray
+(menu.svg rendu). IAF : dword1=1 accepté (IT020S/IT023S),
+BMP internes 4bpp/RLE4 décodés via bmpfix. TB_000.GRA
+(noir uni légitime) et club_p.gif (transparent) décodaient
+déjà. Preuves : tests/test_bmpfix_v41.py,
+test_pcxpsd_v41.py, test_psp_v41.py, test_dxf_v41.py,
+test_menu_svg_v41.py (pixel-exact corpus, fuzz guard).
+Perf JPEG : chantier v42 séparé.
+
+---
+
 # Navigateur de vignettes — v40 (nearest-neighbor pixelisé)
 
 Log : `navigateur-v40.log` (titre, log et exe en v40,

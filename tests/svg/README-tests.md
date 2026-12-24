@@ -95,3 +95,38 @@ stops 255..1000, sigma/région/clip extrêmes 1e308/NaN, clip imbriqué
 ×20, filtre imbriqué, références absentes, thumbs 1..1024) :
 2 928 + 3 228 cas (graines 12345 et 777), 0 échec, gardes
 overflow/underflow, capacités exactes, pile 1 Mio.
+
+## Texte / stroke-dasharray (2026-12-24, menu.svg)
+
+Motivé par `~/workspace/user/files/menu.svg` (graphe de menus :
+29 étiquettes `text`/`tspan` font-size 12.7998 text-anchor middle
+en style inline, 20 `stroke-dasharray: 4` en style sur rect/line,
+viewBox décalé, 52cm×31cm). Avant : rc=4 detail=4 (texte) à tous
+les thumbs = placeholder. Après : rc=1 partout, workNeeded inchangé.
+
+Implémenté dans `svg.inc` : texte `text`/`tspan`/`a` avec police
+vectorielle embarquée Noto Sans Regular/Bold (SIL OFL 1.1, contours
+aplatis quantifiés 256/em, table lecture seule générée par
+`gen_font_table.py`, ASCII + Latin-1 + ponctuation usuelle, .notdef
+sinon), entités XML + Latin-1 nommées, UTF-8, espaces collapsés,
+x/y/dx/dy/rotate (par glyphe), text-anchor, font-size
+unités/%/em/mots-clés, font-weight bold, font-style oblique
+synthétique, dominant-baseline middle/hanging, fill/stroke/
+gradient/clip/filter/use/transform comme les formes ;
+stroke-dasharray/dashoffset (motif impair dupliqué, zéro = point
+selon linecap, redémarrage par sous-chemin, caps aux extrémités de
+dash, motif trop fin = plein à alpha modulé par le rapport
+cyclique, >32 valeurs = detail 11). Limites : une seule famille
+(sans, serif/monospace rendus sans), pas de hinting/kerning,
+letter-spacing/textLength ignorés, textPath = detail 4, anchor sur
+le premier run du chunk, couture dash des sous-chemins fermés
+approchée par les caps.
+
+Preuves : `python3 ../test_menu_svg_v41.py` (menu vs librsvg,
+cas unitaires texte/dash vs librsvg, limites, fuzz mutations
+menu+graines au harnais guard) et planches `preuves-menu/`.
+Résultats 2026-12-24 : menu MAE vs librsvg 0,560 (1024), 0,923
+(512), 1,429 (256), 2,828 (160), 9,599 (64 ; dominé par l'AA des
+traits fins, texte seul 0,42 à 64) ; corpus 108 cas tout passe ;
+fuzz agressif 5 737 cas 0 échec. Un crash fuzz trouvé et corrigé
+pendant le développement (index .notdef non sign-étendu).
