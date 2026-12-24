@@ -1,3 +1,40 @@
+# Navigateur de vignettes — v34 (perf PNG/JPEG, qualité inchangée)
+
+**Profilage mesuré d'abord** (corpus photo synthétique 640×480 /
+1920×1080 / 4000×3000, harnais ELF, CPU partagé : ratios indicatifs,
+absolus non transposables au i5-4590). PNG : le goulot n'était pas
+l'inflate (Huffman 10 bits déjà) mais **Paeth scalaire par octet
+(~70 % du temps)**, filtres Sub/Average/Paeth scalaires, conversion
+scalaire. JPEG : entropie 70–95 %, IDCT déjà scalé 1/1–1/8 AVX2,
+couleur AVX2 déjà optimale ; mais l'entropie décodait tous les AC
+même hors coin DCT utile, et le progressif payait un appel par
+coefficient de raffinement.
+
+**v34 PNG** : filtres Sub/Average/Paeth par pixel en 4 lanes int32
+VEX128 (bpp 3/4, queue scalaire), conversion BGRA AVX2 (RGB 4 px/itér,
+RGBA 8 px/itér), HuffBuild par comptage 1 passe, refill inline,
+copie match 32/16 o. Budget symboles v30 inchangé (hunk amorti écarté,
+gain mesuré neutre). **Pixel-exact** : corpus synthétique + 134 fichiers
+corpus existant × vignettes 160/256 identiques octet à octet.
+
+**v34 JPEG** : skip AC baseline hors coin n×n (consommation des bits
+sans receive/extend/déquant/store), raffinement DC+AC progressif en
+registres inline, skip des scans progressifs en dénominateur 8 (seul
+DC utile), bitstream aligné à gauche, zéroïsations réduites.
+**Bug existant corrigé** : le raffinement AC progressif produisait des
+pixels faux ; MAE vs Pillow améliorée sur 20/20 fichiers progressifs
+du corpus (ex. samp_411 3,65→0,73), aucun pire. Baseline pixel-exact.
+Dénominateur agressif (qualité réduite) prototypé puis **écarté** :
+qualité inchangée.
+
+**Mesures avant→après, même corpus, vignette 256, médianes ms** :
+PNG 640×480 26,4→11,3 (2,3×), 1920×1080 159→72 (2,2×),
+4000×3000 978→422 (2,3×). JPEG baseline 640 4,0→4,0, 1920×1080
+18,3→12,9 (1,4×), 4000×3000 123→59 (2,1×) ; progressif 1920×1080
+72,8→44,5 (1,6×), 4000×3000 340→49 (6,9×, skip denom 8).
+Fuzz mutations PNG/JPEG 600 cas : 0 crash, 0 timeout.
+Test Jerome sur Tmp/photos = preuve finale des ratios sur Haswell.
+
 # Navigateur de vignettes — v33 (DWORD octets lus/écrits, crash v32 corrigé)
 
 **v33, d'après le log v32 : EXCEPTION C0000005 lecture, offset
