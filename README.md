@@ -1,3 +1,35 @@
+# Navigateur de vignettes — v43 (perf JPEG/PNG + cache)
+
+Log : `navigateur-v43.log` (titre, log et exe en v43).
+Cache rendu **gelé à 42** : les entrées v41/v42/v43 sont
+acceptées, une nouvelle version ne vide plus le cache.
+
+**JPEG baseline** (`jpeg-perf-v43.inc`) : table
+multi-symbole 12 bits dans la boucle tail, dénominateur
+≥4 et ≥512 MCU, repli v42 exact. Bit-identique.
+A/B VM thumb 160 : dénom 8 ratio **0,62–0,71**
+(4032×3024 q95 : 37,1→24,7 ms ; 6000×4000 :
+42,9→28,2 ms), dénom 4 **0,82–0,84**. EXIF et
+scaling DCT déjà présents ; dénominateur agressif
+mesuré (PSNR −8 dB) non activé. Détail :
+`RAPPORT-JPEG-V43.md`.
+
+**PNG** : copie de matchs large/motif, inflate
+ensure-32 + batch littéraux, codes longs canoniques,
+défiltrate spéculatif Sub/Paeth. Bit-identique.
+A/B VM : RGB 1000×707 ratio 0,87, 1600×1063 0,86,
+1920×1080 0,82, RGBA 1920×1080 **0,68**, écran
+0,21–0,31. Détail : `RAPPORT-PNG-PERF-V43.md`.
+
+**Système** : workers = clamp(processeurs logiques,
+1, 4), priorité BELOW_NORMAL, priorité visible aussi
+petits dossiers, cache RAM 2048 vignettes/256 Mio,
+store `FILE_ATTRIBUTE_TEMPORARY`. Le log v41 de
+Jerome était dominé par PNG (32–77/s), JPEG déjà à
+154–213/s agrégé.
+
+---
+
 # Navigateur de vignettes — v42 (perf JPEG + formats sample)
 
 Log : `navigateur-v42.log` (titre, log et exe en v42,

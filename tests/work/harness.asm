@@ -15,6 +15,7 @@ section .text
 global _start
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc" ; v42 perf JPEG
+%include "jpeg-perf-v43.inc"
 _start:
     mov rax,[rsp]
     cmp rax,5

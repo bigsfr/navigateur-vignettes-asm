@@ -211,7 +211,8 @@
 BITS 64
 default rel
 
-%define APP_VERSION "v42" ; source unique : titre fenetre + log demarrage + nom d'exe
+%define APP_VERSION "v43" ; source unique titre/log/exe
+%define RENDER_VERSION 42 ; v43 pixels inchanges, cache conserve
 %define MAXENT 16384
 %define ENTRY_SIZE 384
 %define E_STATE 0
@@ -306,8 +307,8 @@ default rel
 ; v21 bornes gros dossiers
 %define DECODE_ALL_MAX 1024
 %define WINDOW_MAX 1536
-%define MAXREADY 1024
-%define CACHE_RAM_MAX 167772160
+%define MAXREADY 2048
+%define CACHE_RAM_MAX 268435456
 %define CACHE_DISK_MAX 536870912
 
 extern GetModuleHandleA, ExitProcess, CreateFileA, ReadFile, WriteFile
@@ -319,7 +320,7 @@ extern GetCurrentThreadId, VirtualQuery, SetThreadStackGuarantee
 extern FlushFileBuffers, MoveFileA, GetFileAttributesA, GetLogicalDrives
 extern GetModuleFileNameA, VirtualAlloc, VirtualFree
 extern GetProcessHeap, HeapAlloc, HeapFree
-extern CreateThread, WaitForSingleObject, Sleep
+extern CreateThread, WaitForSingleObject, Sleep, GetCurrentThread, SetThreadPriority, GetSystemInfo
 extern RegisterClassExA, CreateWindowExA, DefWindowProcA, ShowWindow
 extern UpdateWindow, GetMessageA, TranslateMessage, DispatchMessageA
 extern PostQuitMessage, SendMessageA, PostMessageA, SetWindowTextA
@@ -354,7 +355,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur-",APP_VERSION,".log",0
 szLogOld db "navigateur-",APP_VERSION,".log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF/PCX/PSD-PDD-PSB/PSP/DXF, v41 formats (BMP 1/4/8/16/24/32 RLE8/RLE4 bitfields bmpfix.inc detail39, IAF dword1=1 IT020S/IT023S + BMP internes 4bpp/RLE, PCX 1/2/4/8bpp + 24/32 pcxpsd.inc detail41, PSD/PDD/PSB composite brut/RLE/ZIP detail42, PSP couches/composite/miniature/JPEG psp.inc detail43, DXF ASCII/binaire LINE/CIRCLE/ARC/POLYLINE/TEXT dxf.inc detail40, SVG texte Noto + stroke-dasharray menu.svg), v42 perf JPEG (entropie combinee, baseline tail, progressif compact+masque PDEP, scan registres, bit-identique, progressif ratio 0,59-0,70) + formats1 Netpbm P1-P7/XBM/XPM/PICON/WBMP/RAS/SGI/XWD detail50 + formats2 HDR/DDS BC1-5/PCD/PES/MNG/PICT detail60 + TIFF LZW/predictor/JPEG-comp7 + EPS texte refus detail37/2 + JP2/JXL placeholder raison7 detail70/71 + dispatch v41 repare (PSD/PSP/PCX joignables) + bilan detail 0-79, v40 nearest-neighbor pixelise (seuil max(w,h)<=128 ou ext ani/ico/cur/gra/pi/iaf : upscale facteur entier, downscale nearest, peinture COLORONCOLOR, cache rendu v42 ; grandes photos bilineaire/HALFTONE inchangees), v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v42.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log versionne (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF/PCX/PSD-PDD-PSB/PSP/DXF, v43 perf (JPEG baseline multi-symbole 12 bits tail denom>=4, PNG copie matchs large+inflate batch+Paeth speculatif, cache v41/v42 accepte rendu gele 42, workers clamp coeurs 1-4 BELOW_NORMAL priorite visible tous dossiers, cache RAM 2048/256Mio, store temporaire), v41 formats (BMP 1/4/8/16/24/32 RLE8/RLE4 bitfields bmpfix.inc detail39, IAF dword1=1 IT020S/IT023S + BMP internes 4bpp/RLE, PCX 1/2/4/8bpp + 24/32 pcxpsd.inc detail41, PSD/PDD/PSB composite brut/RLE/ZIP detail42, PSP couches/composite/miniature/JPEG psp.inc detail43, DXF ASCII/binaire LINE/CIRCLE/ARC/POLYLINE/TEXT dxf.inc detail40, SVG texte Noto + stroke-dasharray menu.svg), v42 perf JPEG (entropie combinee, baseline tail, progressif compact+masque PDEP, scan registres, bit-identique, progressif ratio 0,59-0,70) + formats1 Netpbm P1-P7/XBM/XPM/PICON/WBMP/RAS/SGI/XWD detail50 + formats2 HDR/DDS BC1-5/PCD/PES/MNG/PICT detail60 + TIFF LZW/predictor/JPEG-comp7 + EPS texte refus detail37/2 + JP2/JXL placeholder raison7 detail70/71 + dispatch v41 repare (PSD/PSP/PCX joignables) + bilan detail 0-79, v40 nearest-neighbor pixelise (seuil max(w,h)<=128 ou ext ani/ico/cur/gra/pi/iaf : upscale facteur entier, downscale nearest, peinture COLORONCOLOR, cache rendu 42 ; grandes photos bilineaire/HALFTONE inchangees), v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v43.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log versionne (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -362,7 +363,7 @@ szFmtTreeRoots db "arbre : controle cree, %u lecteurs racines inseres",13,10,0
 szFmtTreeErr db "arbre : ECHEC creation controle SysTreeView32 code=%u",13,10,0
 szFmtExpand db "arbre expansion : %s -> %u sous-dossiers",13,10,0
 szFmtStatus db "%u fichiers | %u vignettes pretes | %u echecs | scan %u ms | %u vignettes/s | dossier : %s",0
-szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir le log navigateur-v42.log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
+szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir le log navigateur-v43.log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
 szFmtAvif db "avif : %s %ux%u depth=%u chroma=%u (0 mono 1=420 2=422 3=444) item=%u octets obu=%u tuiles=%ux%u localisees=%u (phase1 parse maison, placeholder raison=7, pixels pas encore decodes)",13,10,0
 szFmtAvifErr db "avif : %s parse erreur=%u boite=%c%c%c%c pos=%u taille=%u fin=%u (placeholder raison=7, 3=bornes de boites)",13,10,0
 szFmtFail db "echec vignette (placeholder) : %s route=%c taille=%u raison=%u erreur=%u src=%ux%u sig=%08X detail=%u/0x%08X diag=%u/%u (raisons 1=ouverture 2=signature 3=decodeur 4=buffer 5=vignette 6=lecture 7=sans decodeur ; detail=sous-code|contexte<<8, sous-codes au bilan raison3)",13,10,0
@@ -398,7 +399,7 @@ szFmtBilanDistinct db "(extensions distinctes>=%u)",13,10,0
 szSansExt db "(sans)",0
 szFmtTarget db "perf objectif 200/s : budget decode+cache+store <= 20000 us/vignette/thread (4 threads), mesure=%u us",13,10,0
 szFmtPerfRoute db "perf us/vignette par voie : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u",13,10,0
-szFmtPerfRate db "perf debit par voie vignettes/s : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u (4 threads, hors peinture)",13,10,0
+szFmtPerfRate db "perf debit par voie vignettes/s : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u (workers, hors peinture)",13,10,0
 szFmtPerf db "perf : %u vignettes decodees, %u ms, %u vignettes/s, cache RAM ~%u Mio, premier affichage %u ms",13,10,0
 szFmtScan db "scan dossier : %s",13,10,0
 szFmtCount db "scan termine : %u reconnus, %u fichiers vus, %u dossiers, %u ms",13,10,0
@@ -600,6 +601,7 @@ cacheIndexCount resd 1
 scanLock resd 1
 reqLock resd 1
 workersActive resd 1
+workerCount resd 1              ; v43 clamp(processeurs logiques,1,4)
 paintActive resd 1
 scanQuiesce resd 1
 scanGen resd 1
@@ -2041,8 +2043,10 @@ CacheLoad:
     mov rax,[rbp-64]
     cmp dword [rax],0x3831564E
     jne .fail
-    cmp dword [rax+16],42         ; v42 rendu (formats+JPEG perf) : cache v39 flou rejete
-    jne .fail
+    cmp dword [rax+16],41         ; v43 : cache v41/v42/v43 accepte, pixels identiques
+    jb .fail
+    cmp dword [rax+16],43
+    ja .fail
     mov eax,[rax+4]
     mov [rbp-32],rax
     mov rax,[rbp-64]
@@ -2139,7 +2143,7 @@ CacheStore:
     mov [rax+8],ecx
     mov ecx,[thumbSize]
     mov [rax+12],ecx
-    mov dword [rax+16],42         ; v42 version de rendu (nearest pixel)
+    mov dword [rax+16],RENDER_VERSION ; v43 version de rendu gelee
     mov rcx,[rbp-8]
     mov ecx,[rcx+380]
     mov [rax+20],ecx              ; v40 drapeau pixel
@@ -2155,7 +2159,7 @@ CacheStore:
     mov r8d,1
     xor r9d,r9d
     mov qword [rsp+32],2
-    mov qword [rsp+40],0x80
+    mov qword [rsp+40],0x180     ; FILE_ATTRIBUTE_TEMPORARY|NORMAL : cache differe, perte=miss valide
     mov qword [rsp+48],0
     call CreateFileA
     cmp rax,INVALID_HANDLE_VALUE
@@ -6616,6 +6620,7 @@ DecodeNativeAll:
 
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc" ; v42 perf JPEG (apres decoders.inc)
+%include "jpeg-perf-v43.inc" ; v43 multi-symbole baseline (apres v42)
 %include "anieps.inc" ; IAF RLE + ANI/ICO/CUR + EPS DOS apercu TIFF + TIFF maison
 %include "bmpfix.inc" ; v41 BMP 1/4/8/16/24/32 + RLE8/RLE4 + bitfields
 %include "pcxpsd.inc" ; v41 PCX + PSD/PDD/PSB composite maison
@@ -7181,6 +7186,10 @@ ThumbWorker:
     mov dword [rbp-208],65536
     lea rcx,[rbp-208]
     call SetThreadStackGuarantee
+    call GetCurrentThread
+    mov rcx,rax
+    mov edx,-1                    ; THREAD_PRIORITY_BELOW_NORMAL, UI prioritaire
+    call SetThreadPriority
     lea rcx,[threadIdx]
     mov rdx,[rbp-8]
     mov eax,-1
@@ -7215,8 +7224,7 @@ ThumbWorker:
     jae .idle
     ; priorite visible : offsets [0, winEnd-visStart) = visStart..winEnd,
     ; puis [winEnd-visStart, taille) = winStart..visStart
-    cmp dword [count],DECODE_ALL_MAX
-    jbe .smallidx
+    ; v43 priorite visible aussi petits dossiers
     mov rax,[rbp-88]
     sub rax,[rbp-136]
     cmp [rbp-96],rax
@@ -7231,8 +7239,6 @@ ThumbWorker:
     sub rax,rcx
     add rax,[rbp-80]
     jmp .haveidx
-.smallidx:
-    mov rax,[rbp-96]
 .haveidx:
     cmp eax,[count]
     jae .loop
@@ -7953,7 +7959,9 @@ LogRoutePerf:
     cmp qword [rbp-168],0
     je .zerorate
     mov rax,[rbp-160]
-    imul rax,4000000
+    mov ecx,[workerCount]
+    imul rcx,1000000
+    imul rax,rcx
     xor edx,edx
     div qword [rbp-168]
     jmp .rateok
@@ -8729,10 +8737,22 @@ ScanThread:
     call PostMessageA
     call GetTickCount64
     mov [decodeStart],rax
-    ; 4 threads vignettes, comptabilises avant creation
+    ; v43 workers = clamp(processeurs logiques,1,4), jamais > slots
+    lea rcx,[rbp-400]
+    call GetSystemInfo
+    mov eax,[rbp-368]             ; dwNumberOfProcessors (+32)
+    cmp eax,1
+    jae .wminok
+    mov eax,1
+.wminok:
+    cmp eax,4
+    jbe .wmaxok
+    mov eax,4
+.wmaxok:
+    mov [workerCount],eax
     xor r10d,r10d
 .spawn:
-    cmp r10d,4
+    cmp r10d,[workerCount]
     jae .fin
     mov [rbp-16],r10
     lock inc dword [workersActive]

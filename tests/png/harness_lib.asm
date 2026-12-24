@@ -9,4 +9,5 @@ global DecodeJpegNative
 global DecodeGifNative
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc" ; v42 perf JPEG
+%include "jpeg-perf-v43.inc"
 section .note.GNU-stack noalloc noexec nowrite progbits

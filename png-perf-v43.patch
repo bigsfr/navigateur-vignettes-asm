@@ -1,0 +1,770 @@
+--- a/decoders.inc
++++ b/decoders.inc
+@@ -768,7 +768,8 @@
+ ; work : tables Huffman @0 (lit), @4096 (dist), @8192 (codelen),
+ ;        longueurs @12288 (320 octets), donnees brutes defiltrees @65536
+ ; Table Huffman (4096 o) : counts dword[17] @0 (indexe par longueur 1..16),
+-;        symbols word[320] @128, codes word[320] @768,
++;        symbols word[320] @128, first_code dword[16] @768 (v43),
++;        first_index dword[16] @832 (v43, ex-zone codes jamais relue),
+ ;        lookahead 1024 mots packes len|symbole<<4 @1408
+ %define HUFF_LIT 0
+ %define HUFF_DIST 4096
+@@ -848,7 +849,23 @@
+     inc ecx
+     jmp .ncloop
+ .ncdone:
+-    ; une passe : symboles tries, codes, lookahead
++    ; v43 : first_code/first_index pour le decodage canonique rapide
++    ; des codes >10 bits (PngHuffLongReg), copies avant mutation
++    mov rcx,[rbp-8]
++    xor r10d,r10d
++.fcloop:
++    cmp r10d,16
++    jae .fcdone
++    lea rax,[rbp-128]
++    mov eax,[rax+r10*4]
++    mov [rcx+r10*4+768],eax
++    lea rax,[rbp-192]
++    mov eax,[rax+r10*4]
++    mov [rcx+r10*4+832],eax
++    inc r10d
++    jmp .fcloop
++.fcdone:
++    ; une passe : symboles tries, lookahead
+     xor r10d,r10d                  ; i
+ .symloop:
+     cmp r10,[rbp-24]
+@@ -868,7 +885,7 @@
+     lea r9,[rbp-128]
+     mov edx,[r9+rax*4]             ; code
+     inc dword [r9+rax*4]
+-    mov [rcx+r10*2+768],dx         ; codes[i]=code
++    ; v43 : codes[i] jamais relu, zone @768 = first_code
+     cmp rax,10
+     ja .next
+     ; base = reverse_len(code) via rev4 sur x=code<<(10-len)
+@@ -1460,10 +1477,10 @@
+ ; Le reste du cadre PNG (r12) ne sert qu'au refill lent (changement de
+ ; chunk via PngNextByte, etat synchronise avant l'appel) et aux sorties.
+ 
+-; PngRefillReg(ecx=bits voulus, <=15) -> eax 1 si bitcnt>=voulus, 0 si EOF.
++; PngRefillReg(ecx=bits voulus, <=32 v43) -> eax 1 si bitcnt>=voulus, 0 si EOF.
+ ; Preserve rbx, rdi, rbp, r12 ; ecrase rax, rcx, rdx, r8-r11.
+-; Refill rapide : 4 octets IDAT contigus d'un coup (bitcnt<15 a l'entree
+-; du chemin rapide, donc decalage <=14, aucun bit perdu).
++; Refill rapide : 4 octets IDAT contigus d'un coup (bitcnt<voulus<=32
++; a l'entree du chemin rapide, donc decalage <=31, aucun bit perdu).
+ PngRefillReg:
+     mov r10,rcx                    ; voulus (survit a PngNextByte)
+ .loop:
+@@ -1577,12 +1594,67 @@
+     leave
+     ret
+ 
++; v43 PngHuffLongReg(rcx=table) -> rax symbole ou -1 : code >10 bits
++; (miss du lookahead), bitcnt>=15 garanti par l'appelant. Canonique
++; en registres : code15 = reverse15(peek), boucle len 11..15 sur
++; first_code/first_index. Avant : PngHuffSlowReg bit a bit avec
++; locaux memoire (11-15 iterations). Preserve rbx,rdi,rsi,r15,r12-r14
++; (r13/r14 consommes du code), ecrase rax,rcx,rdx,r8-r11.
++PngHuffLongReg:
++    mov r9,rcx                     ; table
++    lea r8,[pngRev8]
++    mov eax,r13d
++    and eax,255
++    movzx eax,byte [r8+rax]
++    shl eax,7
++    mov edx,r13d
++    shr edx,8
++    and edx,127
++    movzx edx,byte [r8+rdx]
++    shr edx,1
++    or eax,edx                     ; code15 (bits du code en MSB)
++    mov r10d,eax
++    mov r8d,11                     ; len
++.loop:
++    cmp r8d,15
++    ja .fail
++    mov edx,r10d
++    mov ecx,15
++    sub ecx,r8d
++    shr edx,cl                     ; code de longueur len
++    sub edx,[r9+r8*4+768]          ; - first_code[len]
++    cmp edx,[r9+r8*4]              ; < counts[len] ? (non signe)
++    jb .found
++    inc r8d
++    jmp .loop
++.found:
++    add edx,[r9+r8*4+832]          ; + first_index[len]
++    movzx eax,word [r9+rdx*2+128]  ; symbols[index]
++    mov ecx,r8d
++    shr r13,cl
++    sub r14,rcx
++    ret
++.fail:
++    mov rax,r12
++    mov rax,[rax-32]
++    cmp byte [rax+INF_DETAIL],2
++    je .failkeep
++    cmp byte [rax+INF_DETAIL],32
++    je .failkeep
++    mov byte [rax+INF_DETAIL],15   ; huffman invalide
++.failkeep:
++    mov rax,-1
++    ret
++
+ section .data
+ pngLenBase dw 3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
+ pngLenExtra db 0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0
+ pngDistBase dw 1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577
+ pngDistExtra db 0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13
+ pngClOrder db 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15
++; v43 : base|extra<<16 en un dword (une charge par match)
++pngLenInfo dd 3,4,5,6,7,8,9,10,65547,65549,65551,65553,131091,131095,131099,131103,196643,196651,196659,196667,262211,262227,262243,262259,327811,327843,327875,327907,258
++pngDistInfo dd 1,2,3,4,65541,65543,131081,131085,196625,196633,262177,262193,327745,327777,393345,393409,459009,459137,524801,525057,590849,591361,657409,658433,724993,727041,794625,798721,868353,876545
+ pngPassX0 db 0,4,0,2,0,1,0
+ pngPassY0 db 0,0,4,0,2,0,1
+ pngPassDX db 8,8,4,4,2,2,1
+@@ -1594,6 +1666,92 @@
+ pngAlphaOr dd 0xFF000000,0xFF000000,0xFF000000,0xFF000000
+ pngRgbaShuf db 2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15,2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15
+ pngRev4 db 0,8,4,12,2,10,6,14,1,9,5,13,3,11,7,15
++; v43 : motifs dist 1..7, indices pshufb (i mod dist) et rotations
++pngRev8:
++    db 0,128,64,192,32,160,96,224,16,144,80,208,48,176,112,240
++    db 8,136,72,200,40,168,104,232,24,152,88,216,56,184,120,248
++    db 4,132,68,196,36,164,100,228,20,148,84,212,52,180,116,244
++    db 12,140,76,204,44,172,108,236,28,156,92,220,60,188,124,252
++    db 2,130,66,194,34,162,98,226,18,146,82,210,50,178,114,242
++    db 10,138,74,202,42,170,106,234,26,154,90,218,58,186,122,250
++    db 6,134,70,198,38,166,102,230,22,150,86,214,54,182,118,246
++    db 14,142,78,206,46,174,110,238,30,158,94,222,62,190,126,254
++    db 1,129,65,193,33,161,97,225,17,145,81,209,49,177,113,241
++    db 9,137,73,201,41,169,105,233,25,153,89,217,57,185,121,249
++    db 5,133,69,197,37,165,101,229,21,149,85,213,53,181,117,245
++    db 13,141,77,205,45,173,109,237,29,157,93,221,61,189,125,253
++    db 3,131,67,195,35,163,99,227,19,147,83,211,51,179,115,243
++    db 11,139,75,203,43,171,107,235,27,155,91,219,59,187,123,251
++    db 7,135,71,199,39,167,103,231,23,151,87,215,55,183,119,247
++    db 15,143,79,207,47,175,111,239,31,159,95,223,63,191,127,255
++; v43 : tables defiltrage speculatif (shift bpp, shift 2bpp, a0)
++pngSpecTab3:
++    db 128,128,128,0,1,2,3,4,5,6,7,8,9,10,11,12
++    db 128,128,128,128,128,128,0,1,2,3,4,5,6,7,8,9
++    db 0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0
++pngSpecTab4:
++    db 128,128,128,128,0,1,2,3,4,5,6,7,8,9,10,11
++    db 128,128,128,128,128,128,128,128,0,1,2,3,4,5,6,7
++    db 0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3
++align 16
++pngPatShuf:
++    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
++    db 0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1
++    db 0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0
++    db 0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3
++    db 0,1,2,3,4,0,1,2,3,4,0,1,2,3,4,0
++    db 0,1,2,3,4,5,0,1,2,3,4,5,0,1,2,3
++    db 0,1,2,3,4,5,6,0,1,2,3,4,5,6,0,1
++pngPatRot:
++    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
++    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
++    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
++    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
++    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
++    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
++    db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
++    db 0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1
++    db 1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0
++    db 0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1
++    db 1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0
++    db 0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1
++    db 1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0
++    db 0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1
++    db 0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0
++    db 1,2,0,1,2,0,1,2,0,1,2,0,1,2,0,1
++    db 2,0,1,2,0,1,2,0,1,2,0,1,2,0,1,2
++    db 0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0
++    db 1,2,0,1,2,0,1,2,0,1,2,0,1,2,0,1
++    db 2,0,1,2,0,1,2,0,1,2,0,1,2,0,1,2
++    db 0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0
++    db 0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3
++    db 1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0
++    db 2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1
++    db 3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2
++    db 0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3
++    db 1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0
++    db 2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1
++    db 0,1,2,3,4,0,1,2,3,4,0,1,2,3,4,0
++    db 1,2,3,4,0,1,2,3,4,0,1,2,3,4,0,1
++    db 2,3,4,0,1,2,3,4,0,1,2,3,4,0,1,2
++    db 3,4,0,1,2,3,4,0,1,2,3,4,0,1,2,3
++    db 4,0,1,2,3,4,0,1,2,3,4,0,1,2,3,4
++    db 0,1,2,3,4,0,1,2,3,4,0,1,2,3,4,0
++    db 1,2,3,4,0,1,2,3,4,0,1,2,3,4,0,1
++    db 0,1,2,3,4,5,0,1,2,3,4,5,0,1,2,3
++    db 1,2,3,4,5,0,1,2,3,4,5,0,1,2,3,4
++    db 2,3,4,5,0,1,2,3,4,5,0,1,2,3,4,5
++    db 3,4,5,0,1,2,3,4,5,0,1,2,3,4,5,0
++    db 4,5,0,1,2,3,4,5,0,1,2,3,4,5,0,1
++    db 5,0,1,2,3,4,5,0,1,2,3,4,5,0,1,2
++    db 0,1,2,3,4,5,0,1,2,3,4,5,0,1,2,3
++    db 0,1,2,3,4,5,6,0,1,2,3,4,5,6,0,1
++    db 1,2,3,4,5,6,0,1,2,3,4,5,6,0,1,2
++    db 2,3,4,5,6,0,1,2,3,4,5,6,0,1,2,3
++    db 3,4,5,6,0,1,2,3,4,5,6,0,1,2,3,4
++    db 4,5,6,0,1,2,3,4,5,6,0,1,2,3,4,5
++    db 5,6,0,1,2,3,4,5,6,0,1,2,3,4,5,6
++    db 6,0,1,2,3,4,5,6,0,1,2,3,4,5,6,0
+ section .text
+ 
+ ; DecodePngNative
+@@ -2351,12 +2509,17 @@
+     mov rdi,[rdi+INF_WORKPTR]
+     add rdi,HUFF_LIT               ; table lit, dist a +4096
+ .cloop:
+-    dec qword [rbp-456]           ; budget symboles compresses (v30, inchange v34)
+-    js .cbudgetfail
+-    cmp r14,15
++    ; v43 : ensure 32 bits. Un symbole lit (<=10) + 3 litteraux de
++    ; batch, ou un match complet (extra<=5 + dist<=10 + extra<=13
++    ; = 28) tiennent sans re-controle de refill. Budget symboles
++    ; supprime : prouve redondant (chaque lit/match avance la sortie
++    ; bornee par la taille brute exacte, EOB compte par bloc borne ;
++    ; symboles <= brut+blocs+1 < budget brut+blocs+4096, detail 32
++    ; inatteignable par cette voie, semantique inchangee).
++    cmp r14,32
+     jae .clitpeek
+     cmp rsi,4
+-    jb .clitrefillslow
++    jb .clitrefill32
+     mov rax,[r12-8]
+     mov eax,[rax+r15]
+     mov ecx,r14d
+@@ -2366,35 +2529,126 @@
+     add r15,4
+     sub rsi,4
+     jmp .clitpeek
+-.clitrefillslow:
+-    mov ecx,15
+-    call PngRefillReg              ; EOF possible : le peek tranche
+-.clitpeek:
++.clitrefill32:
++    mov ecx,32
++    call PngRefillReg
++    cmp r14,32
++    jae .clitpeek
++    ; fin de flux : peek prudent (bits reels <32), voie lente
+     mov rax,r13
+     and eax,1023
+     movzx edx,word [rdi+rax*2+1408]
+     test edx,edx
+     jz .clitslow
+     mov ecx,edx
+-    and ecx,15                     ; len
++    and ecx,15
+     cmp rcx,r14
+-    ja .clitslow                   ; bits reels insuffisants (fin de flux)
+-    shr edx,4                      ; symbole
++    ja .clitslow
++    shr edx,4
+     shr r13,cl
+     sub r14,rcx
+-    mov eax,edx
+     jmp .clitdone
+ .clitslow:
+     mov rcx,rdi
+     call PngHuffSlowReg
+     cmp rax,-1
+     je .cfail
++    mov edx,eax
++    jmp .clitdone
++.clitpeek:
++    mov rax,r13
++    and eax,1023
++    movzx edx,word [rdi+rax*2+1408]
++    test edx,edx
++    jz .clitlong
++    mov ecx,edx
++    and ecx,15                     ; len<=10<=bitcnt garanti
++    shr edx,4                      ; symbole
++    shr r13,cl
++    sub r14,rcx
++    jmp .clitdone
++.clitlong:
++    mov rcx,rdi
++    call PngHuffLongReg            ; bitcnt>=32>=15
++    cmp rax,-1
++    je .cfail
++    mov edx,eax
+ .clitdone:
+-    cmp rax,256
++    cmp edx,256
+     jb .cliteral
+     je .cblockend
+-    cmp rax,285
++    cmp edx,285
++    ja .cfail
++    ; match : ensure32 couvre extra+dist+extra (28 bits max)
++    cmp r14,32
++    jae .cmatchfast
++    cmp rsi,4
++    jb .cmatchrefill
++    mov [rbp-336],rdx
++    mov rax,[r12-8]
++    mov eax,[rax+r15]
++    mov ecx,r14d
++    shl rax,cl
++    or r13,rax
++    add r14,32
++    add r15,4
++    sub rsi,4
++    mov rdx,[rbp-336]
++    jmp .cmatchfast
++.cmatchrefill:
++    mov [rbp-336],rdx
++    mov ecx,32
++    call PngRefillReg
++    mov rdx,[rbp-336]
++    cmp r14,32
++    jae .cmatchfast
++    mov rax,rdx
++    jmp .cmatchslow                ; EOF : ancien chemin prudent
++.cmatchfast:
++    sub edx,257
++    lea rcx,[pngLenInfo]
++    mov r8d,[rcx+rdx*4]            ; base|extra<<16
++    mov ecx,r8d
++    shr ecx,16
++    and r8d,65535
++    bzhi rdx,r13,rcx               ; extra bits (0 si extra=0, BMI2)
++    add r8,rdx
++    shr r13,cl
++    sub r14,rcx
++    mov rax,r13
++    and eax,1023
++    lea rcx,[rdi+4096]
++    movzx edx,word [rcx+rax*2+1408]
++    test edx,edx
++    jz .cdistlong
++    mov ecx,edx
++    and ecx,15
++    shr edx,4
++    shr r13,cl
++    sub r14,rcx
++    jmp .cdistfastdone
++.cdistlong:
++    mov [rbp-336],r8
++    lea rcx,[rdi+4096]
++    call PngHuffLongReg            ; bitcnt>=27>=15
++    mov r8,[rbp-336]
++    cmp rax,-1
++    je .cfail
++    mov edx,eax
++.cdistfastdone:
++    cmp edx,29
+     ja .cfail
++    lea rcx,[pngDistInfo]
++    mov r9d,[rcx+rdx*4]
++    mov ecx,r9d
++    shr ecx,16
++    and r9d,65535
++    bzhi rdx,r13,rcx
++    add r9,rdx
++    shr r13,cl
++    sub r14,rcx
++    jmp .cdistok
++.cmatchslow:
+     sub rax,257
+     lea rcx,[pngLenBase]
+     movzx r8d,word [rcx+rax*2]     ; longueur de base
+@@ -2500,31 +2754,93 @@
+     ja .cfail                      ; depasse la taille brute exacte
+     mov r10,rbx
+     sub r10,r9                     ; source du match
++    ; v43 : copie large. Avant : cascade 32/16/8/4/1 + vzeroupper,
++    ; les matchs photo dominants (len 6/7, dist>=32) tombaient en
++    ; boucle octet par octet. Overshoot (ecriture au-dela de len,
++    ; reecrite par les symboles suivants) seulement si garde par la
++    ; fin brute exacte [rbp-376] : jamais hors allocation.
++    cmp r8,16
++    ja .ccopybig
++    cmp r9,8
++    jb .ccopypat16
++    ; dist>=8, len<=16 : 1-2 qwords sequentiels (2e charge a
++    ; dst+8-dist, deja ecrit/original car dist>=8)
++    lea rax,[rbx+16]
++    cmp rax,[rbp-376]
++    ja .ccopy1                     ; pres de la fin brute : exact
++    mov rax,[r10]
++    mov [rbx],rax
++    cmp r8,8
++    jbe .ccopyfinish
++    mov rax,[r10+8]
++    mov [rbx+8],rax
++    jmp .ccopyfinish
++.ccopypat16:
++    ; dist 1..7, len<=16 : motif periodique en un pshufb+store xmm
++    lea rax,[rbx+16]
++    cmp rax,[rbp-376]
++    ja .ccopy1
++    vmovdqu xmm0,[r10]
++    lea rax,[pngPatShuf]
++    mov rcx,r9
++    dec rcx
++    shl rcx,4
++    vpshufb xmm0,xmm0,[rax+rcx]
++    vmovdqu [rbx],xmm0
++    jmp .ccopyfinish
++.ccopybig:
+     cmp r9,32
+     jae .ccopy32
+     cmp r9,16
+     jae .ccopy16
+     cmp r9,8
+     jae .ccopy8
+-    cmp r9,4
+-    jae .ccopy4
+-    jmp .ccopy1
+-    ; copie par mots seulement si dist >= taille du mot : les octets
+-    ; relus sont alors deja ecrits (chevauchement correct, comme rep movsb)
++    ; dist 1..7, len>16 : motif xmm tourne de (16 mod dist) par pas
++    vmovdqu xmm0,[r10]
++    lea rax,[pngPatShuf]
++    mov rcx,r9
++    dec rcx
++    shl rcx,4
++    vpshufb xmm0,xmm0,[rax+rcx]    ; motif phase 0
++    mov eax,16
++    xor edx,edx
++    div r9
++    mov r11,rdx                    ; pas de phase = 16 mod dist
++    xor ecx,ecx                    ; phase courante
++.ccopypatloop:
++    cmp r8,16
++    jbe .ccopypattail
++    lea rax,[pngPatRot]
++    mov rdx,r9
++    dec rdx
++    imul rdx,7
++    add rdx,rcx
++    shl rdx,4
++    vpshufb xmm1,xmm0,[rax+rdx]
++    vmovdqu [rbx],xmm1
++    add rbx,16
++    sub r8,16
++    add rcx,r11
++    cmp rcx,r9
++    jb .ccopypatloop
++    sub rcx,r9
++    jmp .ccopypatloop
++.ccopypattail:
++    mov r10,rbx
++    sub r10,r9
++    jmp .ccopy1                    ; queue <=16 octets exacte
+ .ccopy32:
+     cmp r8,32
+-    jb .ccopy16z
++    jb .ccopytail                  ; dist>=32 > reste : sans chevauchement
+     vmovdqu ymm0,[r10]
+     vmovdqu [rbx],ymm0
+     add r10,32
+     add rbx,32
+     sub r8,32
+     jmp .ccopy32
+-.ccopy16z:
+-    vzeroupper
+ .ccopy16:
+     cmp r8,16
+-    jb .ccopy8
++    jb .ccopytail                  ; dist>=16 > reste
+     vmovdqu xmm0,[r10]
+     vmovdqu [rbx],xmm0
+     add r10,16
+@@ -2533,22 +2849,43 @@
+     jmp .ccopy16
+ .ccopy8:
+     cmp r8,8
+-    jb .ccopy1
++    jb .ccopytail                  ; dist>=8 > reste
+     mov rax,[r10]
+     mov [rbx],rax
+     add r10,8
+     add rbx,8
+     sub r8,8
+     jmp .ccopy8
+-.ccopy4:
++.ccopytail:
++    ; reste r8<=32, dist>=r8 (source entierement avant dst) :
++    ; deux charges puis deux stores qui se recouvrent, exacts.
++    test r8,r8
++    jz .cloop
++    cmp r8,16
++    ja .ccopytail32
++    cmp r8,8
++    ja .ccopytail16
+     cmp r8,4
+     jb .ccopy1
+     mov eax,[r10]
++    mov ecx,[r10+r8-4]
+     mov [rbx],eax
+-    add r10,4
+-    add rbx,4
+-    sub r8,4
+-    jmp .ccopy4
++    mov [rbx+r8-4],ecx
++    jmp .ccopyfinish
++.ccopytail16:
++    mov rax,[r10]
++    mov rcx,[r10+r8-8]
++    mov [rbx],rax
++    mov [rbx+r8-8],rcx
++    jmp .ccopyfinish
++.ccopytail32:
++    vmovdqu xmm0,[r10]
++    vmovdqu xmm1,[r10+r8-16]
++    vmovdqu [rbx],xmm0
++    vmovdqu [rbx+r8-16],xmm1
++.ccopyfinish:
++    add rbx,r8
++    jmp .cloop
+ .ccopy1:
+     test r8,r8
+     jz .cloop
+@@ -2559,9 +2896,66 @@
+     dec r8
+     jmp .ccopy1
+ .cliteral:
++    lea rax,[rbx+4]
++    cmp rax,[rbp-376]
++    ja .clitsingle                 ; moins de 4 octets de marge brute
++    mov [rbx],dl
++    inc rbx
++    ; v43 : batch jusqu'a 3 litteraux de plus sans ensure32
++    ; (bitcnt>=10 controle par pas, len<=10 garanti par le peek)
++    cmp r14,10
++    jb .cloop
++    mov rax,r13
++    and eax,1023
++    movzx edx,word [rdi+rax*2+1408]
++    test edx,edx
++    jz .cloop                      ; code long : ensure32 + canonique
++    mov ecx,edx
++    and ecx,15
++    shr edx,4
++    shr r13,cl
++    sub r14,rcx
++    cmp edx,256
++    jae .clitdone                  ; match/EOB/invalide
++    mov [rbx],dl
++    inc rbx
++    cmp r14,10
++    jb .cloop
++    mov rax,r13
++    and eax,1023
++    movzx edx,word [rdi+rax*2+1408]
++    test edx,edx
++    jz .cloop                      ; code long : ensure32 + canonique
++    mov ecx,edx
++    and ecx,15
++    shr edx,4
++    shr r13,cl
++    sub r14,rcx
++    cmp edx,256
++    jae .clitdone                  ; match/EOB/invalide
++    mov [rbx],dl
++    inc rbx
++    cmp r14,10
++    jb .cloop
++    mov rax,r13
++    and eax,1023
++    movzx edx,word [rdi+rax*2+1408]
++    test edx,edx
++    jz .cloop                      ; code long : ensure32 + canonique
++    mov ecx,edx
++    and ecx,15
++    shr edx,4
++    shr r13,cl
++    sub r14,rcx
++    cmp edx,256
++    jae .clitdone                  ; match/EOB/invalide
++    mov [rbx],dl
++    inc rbx
++    jmp .cloop
++.clitsingle:
+     cmp rbx,[rbp-376]
+     jae .cfail
+-    mov [rbx],al
++    mov [rbx],dl
+     inc rbx
+     jmp .cloop
+ .cblockend:
+@@ -2594,11 +2988,6 @@
+     pop rsi
+     pop rbx
+     jmp .fail
+-.cbudgetfail:
+-    mov rax,[rbp-32]
+-    mov byte [rax+INF_DETAIL],32  ; budget symboles depasse
+-    mov qword [rbp-464],1
+-    jmp .cfail
+ .blockend:
+     ; v30 : donnees brutes completes = image complete, meme sans
+     ; bloc final (sync-flush seul, Adler/IEND/ancillary tronque
+@@ -2678,6 +3067,7 @@
+ .failret:
+     xor eax,eax
+ .ret:
++    vzeroupper                     ; v43 : une fois, pas par match
+     mov r12,[rbp-384]
+     mov rbx,[rbp-392]
+     mov rdi,[rbp-400]
+@@ -2823,6 +3213,118 @@
+     vpxor xmm6,xmm6,xmm6           ; a = 0
+     vpxor xmm7,xmm7,xmm7           ; c = 0
+     vpcmpeqd xmm15,xmm15,xmm15     ; ones
++    ; v43 : Sub (1) et Paeth (4) par bloc speculatif de 4 pixels.
++    ; recon_spec = somme prefixe Sub du bloc + a0. Sub : exact.
++    ; Paeth : verifie en vectoriel (lanes word) que pred=a pour
++    ; chaque octet du bloc (pa<=pb et pa<=pc) ; si oui recon_spec
++    ; est le vrai recon, sinon repli boucle par pixel existante
++    ; sur ces 4 pixels. Photo libpng : pred=a 77% des octets,
++    ; blocs de 4 tout-a ~57% mesures. Average (3) inchange.
++    mov qword [rbp-264],0          ; drapeau repli (tous filtres)
++    cmp r10,3
++    je .unfpxloop
++    xor r14d,r14d                  ; a0 pixel precedent
++    xor r15d,r15d                  ; b du pixel precedent
++    mov [rbp-376],r11              ; limite par-pixel d'origine
++    lea r11,[pngSpecTab3]          ; tables shift/shift2/a0pat
++    cmp rdx,3
++    je .unfspectab
++    lea r11,[pngSpecTab4]
++.unfspectab:
++    mov [rbp-352],r11              ; pour retour de repli
++.unfspecloop:
++    lea rax,[rcx+16]
++    cmp rax,[rbp-216]
++    ja .unfspecdone                ; load xmm sortirait de la ligne
++    vmovdqu xmm0,[r8+rcx]          ; filt bloc
++    test r9,r9
++    jz .unfspecb0
++    vmovdqu xmm1,[r9+rcx]          ; b bloc
++    jmp .unfspecprefix
++.unfspecb0:
++    vpxor xmm1,xmm1,xmm1
++.unfspecprefix:
++    vmovdqa xmm2,xmm0
++    vpshufb xmm3,xmm2,[r11]
++    vpaddb xmm2,xmm2,xmm3          ; prefixe pas bpp
++    vpshufb xmm3,xmm2,[r11+16]
++    vpaddb xmm2,xmm2,xmm3          ; prefixe pas 2bpp : 4 pixels
++    vmovd xmm4,r14d                ; a0
++    vpshufb xmm4,xmm4,[r11+32]     ; a0 repete par pixel
++    vpaddb xmm2,xmm2,xmm4          ; recon_spec
++    cmp r10,1
++    je .unfspecstore               ; Sub : exact sans verification
++    ; a_vec = recon_spec decale bpp, a0 en premier pixel
++    vpshufb xmm3,xmm2,[r11]
++    vmovd xmm4,r14d
++    vpor xmm3,xmm3,xmm4            ; a_vec
++    vpshufb xmm4,xmm1,[r11]
++    vmovd xmm5,r15d
++    vpor xmm4,xmm4,xmm5            ; c_vec
++    vpmovzxbw ymm6,xmm3            ; a words
++    vpmovzxbw ymm7,xmm1            ; b words
++    vpmovzxbw ymm8,xmm4            ; c words
++    vpsubw ymm9,ymm7,ymm8          ; db=b-c
++    vpsubw ymm10,ymm6,ymm8         ; da=a-c
++    vpaddw ymm11,ymm10,ymm9
++    vpabsw ymm11,ymm11             ; pc=|da+db|
++    vpabsw ymm9,ymm9               ; pa=|db|
++    vpabsw ymm10,ymm10             ; pb=|da|
++    vpcmpgtw ymm12,ymm9,ymm10      ; pa>pb
++    vpcmpgtw ymm13,ymm9,ymm11      ; pa>pc
++    vpor ymm12,ymm12,ymm13
++    vpmovmskb eax,ymm12
++    cmp rdx,3
++    jne .unfspecchk
++    and eax,0x00FFFFFF             ; 12 octets valides sur 16
++.unfspecchk:
++    test eax,eax
++    jnz .unfspecfallback
++.unfspecstore:
++    cmp rdx,4
++    je .unfspecstore4
++    vmovq [r8+rcx],xmm2
++    vpextrd eax,xmm2,2
++    mov [r8+rcx+8],eax             ; 12 octets exacts
++    mov r14d,[r8+rcx+9]            ; dernier pixel recon
++    and r14d,0x00FFFFFF
++    test r9,r9
++    jz .unfspecadv3
++    mov r15d,[r9+rcx+9]
++    and r15d,0x00FFFFFF
++.unfspecadv3:
++    add rcx,12
++    jmp .unfspecloop
++.unfspecstore4:
++    vmovdqu [r8+rcx],xmm2
++    mov r14d,[r8+rcx+12]
++    test r9,r9
++    jz .unfspecadv4
++    mov r15d,[r9+rcx+12]
++.unfspecadv4:
++    add rcx,16
++    jmp .unfspecloop
++.unfspecfallback:
++    ; repli : boucle par pixel sur ce bloc, a/c depuis a0/prevb
++    vmovd xmm6,r14d
++    vpmovzxbd xmm6,xmm6            ; a
++    vmovd xmm7,r15d
++    vpmovzxbd xmm7,xmm7            ; c
++    vpcmpeqd xmm15,xmm15,xmm15
++    mov rax,rdx
++    shl rax,2
++    lea r11,[rcx+rax]              ; limite = fin du bloc
++    mov qword [rbp-264],1
++    jmp .unfpxloop
++.unfspecdone:
++    ; queue de ligne : boucle par pixel, a/c depuis a0/prevb
++    vmovd xmm6,r14d
++    vpmovzxbd xmm6,xmm6
++    vmovd xmm7,r15d
++    vpmovzxbd xmm7,xmm7
++    vpcmpeqd xmm15,xmm15,xmm15
++    mov r11,[rbp-376]
++    jmp .unfpxloop
+ .unfpxloop:
+     cmp rcx,r11
+     jae .unfpxtail
+@@ -2883,6 +3385,29 @@
+     add rcx,4
+     jmp .unfpxloop
+ .unfpxtail:
++    cmp qword [rbp-264],0
++    je .unfpxtail2
++    mov qword [rbp-264],0
++    ; a0/prevb = dernier pixel traite par le repli
++    mov rax,rcx
++    sub rax,rdx
++    mov r14d,[r8+rax]
++    cmp rdx,3
++    jne .unfspecfb4
++    and r14d,0x00FFFFFF
++.unfspecfb4:
++    test r9,r9
++    jz .unfspecfb6
++    mov rax,rcx
++    sub rax,rdx
++    mov r15d,[r9+rax]
++    cmp rdx,3
++    jne .unfspecfb6
++    and r15d,0x00FFFFFF
++.unfspecfb6:
++    mov r11,[rbp-352]              ; tables speculatives
++    jmp .unfspecloop
++.unfpxtail2:
+     cmp rcx,[rbp-216]
+     jae .unfdone
+     jmp .unfscalar_tail            ; r8,r9,rdx,r10,rcx deja poses

@@ -262,6 +262,8 @@ JpegDecodeBlockBaselineV42:
     push rbx
     sub rsp,88
     mov rbx,rcx
+    mov rax,[rbx+152]
+    mov [rbp-88],rax               ; v43 : table multi AC ou 0
     mov [rbp-48],rdx
     mov [rbp-56],r8
     mov [rbp-64],r10               ; table AC
@@ -351,7 +353,66 @@ JpegDecodeBlockBaselineV42:
 .tailnext:
     inc r9d
     ; ---- tail : k>kmax, aucun coefficient garde, saut pur
+    ; v43 : table multi 12 bits (jpeg-perf-v43.inc) si presente.
+    ; Entree prise seulement si k+dk<=64, sinon repli single sans
+    ; bit consomme (semantique echec/ZRL/EOB v42 exacte), et repli
+    ; si k+dk=64 avec EOB (v42 termine a k=64 sans consommer l'EOB).
+    ; Boucles separees : aucun test du pointeur multi par symbole
+    ; (denom 2 sans multi ne doit pas regresser).
 .tail:
+    cmp r9d,64
+    jae .idct
+    mov r10,[rbp-88]
+    test r10,r10
+    jz .tailsingle_loop
+.tailmulti:
+    cmp r9d,64
+    jae .idct
+    JPGR42_ENSURE32
+    mov rax,r14
+    shr rax,52                     ; 12 prochains bits
+    movzx eax,word [r10+rax*2]
+    test eax,eax
+    jz .tailsingle_once            ; repli (code long/invalide)
+    mov edx,eax
+    shr edx,5
+    and edx,63                     ; dk total
+    lea r8d,[r9+rdx]
+    cmp r8d,64
+    ja .tailsingle_once            ; repli exact pres du bord
+    jne .multitake
+    test eax,0x1000                ; statut EOB (bit 12) ?
+    jnz .tailsingle_once           ; k+dk=64 + EOB : voir ci-dessus
+.multitake:
+    mov ecx,eax
+    and ecx,31                     ; bits a consommer (<=25)
+    shl r14,cl
+    sub r15,rcx
+    mov r9d,r8d
+    shr eax,11
+    cmp eax,2
+    je .idct                       ; EOB dans la sequence
+    jmp .tailmulti
+.tailsingle_once:
+    JPGR42_HUFF_RECV
+    test eax,eax
+    jz .idct                       ; EOB (symbole 0, cas frequent)
+    cmp rax,-1
+    je .fail
+    shr eax,4                      ; run (taille deja consommee)
+    test r10,r10
+    jnz .tailval_once
+    cmp eax,15
+    jne .idct                      ; EOB
+    add r9d,16
+    jmp .tail
+.tailval_once:
+    add r9d,eax
+    cmp r9d,64
+    jae .fail
+    inc r9d
+    jmp .tail
+.tailsingle_loop:
     cmp r9d,64
     jae .idct
     JPGR42_HUFF_RECV
@@ -969,6 +1030,7 @@ JpegDecodeScanV42:
     mov rax,[rax+INF_WORKPTR]
     mov [rbp-280],rax              ; work
     mov qword [rbp-272],0          ; unites par MCU
+    mov qword [rbp-288],0          ; v43 : masque tables multi construites
     xor r10d,r10d
 .cacheloop:
     cmp r10,[r12-160]
@@ -1002,6 +1064,43 @@ JpegDecodeScanV42:
     lea rcx,[rdx+rcx+JPG_QUANT]
     lea rdx,[rbp-256]
     mov [rdx+r10*8],rcx
+    ; v43 : table multi AC (baseline, denom>=4, >=512 MCU seulement ;
+    ; sinon comp+152=0 et boucle tail v42 inchangee)
+    lea rcx,[rbp-160]
+    mov rax,[rcx+r10*8]            ; composant
+    mov qword [rax+152],0
+    cmp qword [r12-96],0           ; progressif ?
+    jne .nomulti
+    cmp qword [r12-128],4          ; denominateur >= 4 ?
+    jb .nomulti
+    mov rax,[r12-320]
+    imul rax,[r12-328]             ; MCU total
+    cmp rax,512
+    jb .nomulti
+    lea rcx,[rbp-160]
+    mov rax,[rcx+r10*8]
+    mov rcx,[rax+40]               ; index table AC 0..3
+    mov rax,rcx
+    shl rax,13                     ; slot * 8192
+    add rax,[rbp-280]              ; work
+    add rax,JPG_MULTI
+    lea rdx,[rbp-160]
+    mov rdx,[rdx+r10*8]
+    mov [rdx+152],rax              ; comp+152 = table multi
+    mov rax,1
+    shl rax,cl                     ; bit slot (rcx=index AC)
+    test [rbp-288],rax
+    jnz .nomulti                   ; deja construite (Cb/Cr partages)
+    or [rbp-288],rax
+    mov [rbp-40],r10
+    lea rcx,[rbp-224]
+    mov rcx,[rcx+r10*8]            ; table AC
+    lea rdx,[rbp-160]
+    mov rdx,[rdx+r10*8]
+    mov rdx,[rdx+152]              ; dest multi
+    call JpegBuildMulti43
+    mov r10,[rbp-40]
+.nomulti:
     inc r10
     jmp .cacheloop
 .cachedone:
