@@ -3,7 +3,7 @@
 
 Chaque cas : harness_guard mode 0 (overflow) et 1 (underflow), buffers
 in/out/work/info colles a des pages PROT_NONE, capacites genereuses
-(out=thumb^2*4, work=17*thumb^2+5,9 Mio) puis, si rc=1, capacites
+(out=thumb^2*4, work=40*thumb^2+9,2 Mio) puis, si rc=1, capacites
 EXACTES (outW*outH*4 et workNeeded, comme GrowBuffer cote Windows)
 dans les deux modes. Pile limitee a 1 Mio (defaut thread Windows),
 timeout par execution. Tout signal/timeout/registres casses est
@@ -57,7 +57,7 @@ def check_case(case):
         data = data.encode()
     thumb_c = min(max(thumb, 1), 1024)
     outcap = thumb_c * thumb_c * 4
-    workcap = 17 * thumb_c * thumb_c + 5900000
+    workcap = 40 * thumb_c * thumb_c + 9200000
     with tempfile.NamedTemporaryFile(suffix=".svg", delete=False) as f:
         f.write(data)
         path = f.name
@@ -276,6 +276,82 @@ def targeted():
             '<rect width="10000" height="1" fill="red"/></svg>', thumb)
         add(f"thumb{thumb}_haut", '<svg viewBox="0 0 1 10000">'
             '<rect width="1" height="10000" fill="red"/></svg>', thumb)
+    # gradients / clip / filtre hostiles
+    add("grad_href_self", '<svg viewBox="0 0 100 100"><defs>'
+        '<linearGradient id="g" href="#g"><stop offset="0" '
+        'stop-color="red"/></linearGradient></defs>'
+        '<rect width="100" height="100" fill="url(#g)"/></svg>')
+    add("grad_href_cycle", '<svg viewBox="0 0 100 100"><defs>'
+        '<linearGradient id="a" href="#b"/><linearGradient id="b" '
+        'href="#a"/></defs><rect width="100" height="100" '
+        'fill="url(#a)"/></svg>')
+    add("grad_href_chaine_50", '<svg viewBox="0 0 100 100"><defs>' +
+        "".join(f'<linearGradient id="g{i}" href="#g{i+1}"/>'
+                for i in range(50)) +
+        '<linearGradient id="g50"><stop offset="0" stop-color="red"/>'
+        '<stop offset="1" stop-color="blue"/></linearGradient></defs>'
+        '<rect width="100" height="100" fill="url(#g0)"/></svg>')
+    for n in [255, 256, 257, 1000]:
+        stops = "".join(f'<stop offset="{i / n}" stop-color="red"/>'
+                        for i in range(n))
+        add(f"grad_stops_{n}", f'<svg viewBox="0 0 100 100"><defs>'
+            f'<linearGradient id="g">{stops}</linearGradient></defs>'
+            '<rect width="100" height="100" fill="url(#g)"/></svg>')
+    for v in EXTREMES:
+        add(f"grad_geom_{v}", f'<svg viewBox="0 0 100 100"><defs>'
+            f'<linearGradient id="g" gradientUnits="userSpaceOnUse" '
+            f'x1="{v}" y1="{v}" x2="{v}" y2="{v}" '
+            f'gradientTransform="scale({v})">'
+            f'<stop offset="{v}" stop-color="red" stop-opacity="{v}"/>'
+            '<stop offset="1" stop-color="blue"/></linearGradient></defs>'
+            '<rect width="100" height="100" fill="url(#g)" '
+            'stroke="url(#g)"/></svg>')
+        add(f"filter_sigma_{v}", f'<svg viewBox="0 0 100 100"><defs>'
+            f'<filter id="f" x="{v}" y="{v}" width="{v}" height="{v}">'
+            f'<feGaussianBlur stdDeviation="{v} {v}"/></filter></defs>'
+            '<rect x="25" y="25" width="50" height="50" fill="red" '
+            'filter="url(#f)"/></svg>')
+        add(f"clip_geom_{v}", f'<svg viewBox="0 0 100 100"><defs>'
+            f'<clipPath id="c" transform="scale({v})">'
+            f'<circle cx="{v}" cy="{v}" r="{v}"/></clipPath></defs>'
+            '<rect width="100" height="100" fill="red" '
+            'clip-path="url(#c)"/></svg>')
+    add("grad_singulier", '<svg viewBox="0 0 100 100"><defs>'
+        '<linearGradient id="g" gradientTransform="matrix(0 0 0 0 0 0)">'
+        '<stop offset="0" stop-color="red"/><stop offset="1" '
+        'stop-color="blue"/></linearGradient></defs>'
+        '<rect width="100" height="100" fill="url(#g)"/></svg>')
+    add("clip_profond_20", '<svg viewBox="0 0 100 100"><defs>'
+        '<clipPath id="c"><rect width="90" height="90"/></clipPath></defs>' +
+        '<g clip-path="url(#c)">' * 20 +
+        '<rect width="100" height="100" fill="red"/>' + "</g>" * 20 +
+        '</svg>')
+    add("clip_enfant_filter", '<svg viewBox="0 0 100 100"><defs>'
+        '<filter id="f"><feGaussianBlur stdDeviation="2"/></filter>'
+        '<clipPath id="c"><rect width="50" height="50" '
+        'filter="url(#f)"/></clipPath></defs>'
+        '<rect width="100" height="100" fill="red" '
+        'clip-path="url(#c)"/></svg>')
+    add("filter_imbrique", '<svg viewBox="0 0 100 100"><defs>'
+        '<filter id="f"><feGaussianBlur stdDeviation="2"/></filter></defs>'
+        '<g filter="url(#f)"><rect width="100" height="100" fill="red" '
+        'filter="url(#f)"/></g></svg>')
+    add("filter_chaine_100", '<svg viewBox="0 0 100 100"><defs>'
+        '<filter id="f">' +
+        '<feGaussianBlur stdDeviation="1"/>' * 100 +
+        '</filter></defs><rect x="25" y="25" width="50" height="50" '
+        'fill="red" filter="url(#f)"/></svg>')
+    add("refs_absentes", '<svg viewBox="0 0 100 100">'
+        '<rect width="100" height="100" fill="url(#x) blue" '
+        'stroke="url(#y)" clip-path="url(#z)" filter="url(#w)"/></svg>')
+    for thumb in [1, 3, 16, 256, 1024]:
+        add(f"fx_thumb{thumb}", '<svg viewBox="0 0 100 100"><defs>'
+            '<linearGradient id="g"><stop offset="0" stop-color="red"/>'
+            '<stop offset="1" stop-color="blue"/></linearGradient>'
+            '<clipPath id="c"><circle cx="50" cy="50" r="40"/></clipPath>'
+            '<filter id="f"><feGaussianBlur stdDeviation="3"/></filter>'
+            '</defs><rect width="100" height="100" fill="url(#g)" '
+            'clip-path="url(#c)" filter="url(#f)"/></svg>', thumb)
     return cases
 
 

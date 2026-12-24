@@ -12,7 +12,7 @@ def main():
     drag = (ROOT / "dragdrop.inc").read_text()
     build = (ROOT / "build.bat").read_text()
     checks = {
-        "version v38": '%define APP_VERSION "v38"' in main_asm,
+        "version v39": '%define APP_VERSION "v39"' in main_asm,
         "include dragdrop": '%include "dragdrop.inc"' in main_asm,
         "OleInitialize": "call OleInitialize" in main_asm,
         "seuil avant drag": "call DragThresholdExceeded" in main_asm,
@@ -23,7 +23,7 @@ def main():
         "curseurs defaut": "DRAGDROP_S_USEDEFAULTCURSORS_ID" in drag,
         "fWide UTF-16": "mov dword [rax+16],1" in drag,
         "ole32 au link": "ole32.dll" in build,
-        "exe v38 build": "navigateur-vignettes-v38.exe" in build,
+        "exe v39 build": "navigateur-vignettes-v39.exe" in build,
     }
     for name, ok in checks.items():
         print(("OK  " if ok else "FAIL"), name)

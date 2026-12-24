@@ -1,4 +1,104 @@
-# Navigateur de vignettes — v38 (drag and drop OLE)
+# Navigateur de vignettes — v39 (IAF RLE, ANI/ICO/CUR, EPS/TIFF, GRA Pi, SVG gradient/clip/blur)
+
+Log : `navigateur-v39.log` (titre, log et exe en v39,
+`APP_VERSION` source unique). Trois chantiers, par fichier de Jerome
+du 2026-12-24, décodage 100 % natif maison, aucune librairie :
+
+## 1. IAF RLE, ANI/ICO/CUR, EPS/TIFF (`anieps.inc`)
+
+`anieps.inc` (1672 lignes, pur) + dispatch par signature dans
+`DecodeNativeAll`/`DecodeJpegEntry` (voies `I`/`X`), routes
+`formats.inc` inchangées.
+
+- **IT023.iaf 74×96, MDEV0204.iaf 400×240, tb0000.iaf 640×480**
+  (« The Maid's Story », raison=2 en v38) : **IAF variante RLE** —
+  même en-tête 12 octets que le LZSS Okumura (hiv007), mais
+  **bit 31 du dword posé** = taille décompressée
+  `dword & 0x7FFFFFFF`, charge utile en paires **(valeur,
+  compteur)**, somme exacte, contenu BMP 8bpp palette 256.
+  Bit 31 absent = LZSS historique inchangé. Refus detail=38.
+- **Coca-Cola_wait.ani 32×32** (RIFF/ACON, 12 frames CUR 32×32
+  4bpp) : **première frame** de `LIST fram`. **ICO/CUR** : plus
+  grande entrée, DIB hauteur doublée XOR+AND, 1/4/8/24/32bpp,
+  entrée PNG déléguée au décodeur PNG maison. Refus detail=36.
+- **mclogo.eps 607×240** (PS 726567 o, aperçu TIFF à 726599,
+  palette SPP=2 index+alpha) et **TIFF nu** : II/MM, strips,
+  compression 1/PackBits, planar 1, photometric 0/1/2/3, bps
+  1/4/8/16, alpha en dernier sample. LZW/JPEG/tuiles/planar 2/
+  orientation≠1 refusés detail=37 (raison=3, plus raison=2 pour
+  .tif). EPS sans aperçu TIFF : refus detail=37|1<<8.
+- Preuves relancées en v39 : `tests/test_iaf_ani_eps.py` TOUT OK —
+  référence Python indépendante pixel-exacte BGRA sur les
+  5 fichiers + synthétiques (ICO 1/4/8/24/32bpp+AND, PNG,
+  multi-entrées, CUR, ANI LIST INFO, TIFF MM RGB/gris1/palette4/
+  RGBA16/PackBits/multi-strips, EPS), retours 2/3 capacités,
+  **fuzz guard 965 cas** (mutations ciblées en-têtes + troncatures,
+  pages PROT_NONE) 0 crash/timeout.
+
+## 2. GRA Pi/JAST — fix débordement, 256 couleurs, .pi natif
+
+- **MARU1.GRA 32×25, SB_001.GRA 480×296, MS_CUR.GRA 128×32,
+  M_DAT.GRA 160×56, ST08.GRA 480×296** (+ SB_009.GRA 480×296
+  référence, identique à la preuve PNG historique) : signature
+  JAST à **offset variable** (commentaire terminé par 0x1A, en-tête
+  au premier 0x00 : hdr@19/27/29 selon fichier), palette
+  16 couleurs, flux Pi delta + move-to-front.
+- **Fix allocation 1 page (régression v32)** : l'appelant `.gra`
+  reprenait `rax` après `BudgetChargeEntry` (retour 1) et
+  n'allouait qu'une page ; débordement dès indices+table > 4096 o
+  (SB_001/ST08/SB_009 : 480×296). Allocation corrigée :
+  **total + couleurs² octets** (indices + table delta), commenté
+  dans `main.asm` (« NE PAS reprendre rax ici »).
+- **256 couleurs** : profondeur 8 (palette 768 o, delta 8 bits,
+  table 256×256), profondeurs 4/0xFF = 16 couleurs inchangées.
+  **`.pi` natif** : route `N` dans `formats.inc`, même `PiDecode`.
+- Preuves relancées en v39 : `tests/gra/test_gra_v39.py` TOUT OK —
+  asm == référence Python sur les 6 fichiers réels, synthétiques
+  delta-seul 21 cas (16/256 couleurs, 1×1..8192×1), en-têtes
+  profondeur 8/0xFF/4 + spécifique 0/3/5 o, 9 paramètres invalides
+  rejetés, fuzz flux 3000 cas + mutations/troncatures 402 cas
+  (canaris intacts), pages de garde PROT_NONE 306 cas.
+
+## 3. SVG linearGradient + clipPath + feGaussianBlur (`svg.inc`)
+
+- **TrixieForRil.svg** (Inkscape, 3500×3500 : 20 linearGradient
+  dont 3 référencés `userSpaceOnUse` avec héritage `href` des
+  stops et du `gradientTransform`, 23 clipPath dont 6 référencés,
+  1 filter `feGaussianBlur` stdDeviation 420,885 + clip sur la
+  même forme ; rc=4 detail=6 en v38) : **rc=1** à tous les thumbs
+  testés, moyenne vs librsvg 0,931/255 au thumb 256
+  (0,05 % de pixels diff>32, max 55), 1,080 au thumb 160,
+  1,815 au thumb 64.
+- Implémenté : linearGradient fill/stroke (objectBoundingBox et
+  userSpaceOnUse, gradientTransform, spread pad/reflect/repeat,
+  stops, héritage href, repli couleur, sans stops = none) ;
+  clipPath forme/groupe/use/svg/symbol/racine (union des enfants,
+  intersection imbriquée à l'échantillon 4×4, clip-rule,
+  transform, objectBoundingBox) ; feGaussianBlur chaîné (région,
+  filterUnits/primitiveUnits, héritage href, isolation +
+  composition, clip après filtre, transparent hors canvas).
+  Références clip/filter invalides ignorées.
+- Limites : pas de radialGradient/pattern/mask/markers/texte/
+  image/style/animation/dasharray ; autres primitives de filtre,
+  filtre imbriqué, clip/filter dans clipPath → detail 6 ; flou =
+  3 boîtes séparables axe-alignées ; gradient dégénéré = dernier
+  stop (spec SVG 1.1, librsvg diffère).
+- `workNeeded` = **39 o/px + ~9,1 Mio fixes** (100×50 =
+  9 259 520 o ; Trixie thumb 256 = 11 620 224 o). Vérifié côté
+  appelant : thumb clampé 64..256, donc sortie ≤ 256×256 et
+  workNeeded ≤ 11 620 224 o < buffer work initial 16 Mio
+  (pix initial 4 Mio > 256×256×4) — aucun grow en pratique ;
+  `GrowBuffer` suit de toute façon (arrondi 1 Mio, plafond
+  512 Mio, retour 3 → grow → réessai, voie V bornée à 2 essais
+  ce qui suffit : au plus un des deux buffers peut manquer).
+- Preuves relancées en v39 : corpus **96 cas** (15 nouveaux
+  gradient/clip/filter), `tests/svg/test_svg.py` TOUT PASSE
+  (59 comparés à la référence, pire diff moyenne 0,647/255,
+  fuzz intégré 600 cas 0 crash), `tests/svg/test_fx_librsvg.py`
+  TOUT PASSE (gradient/clip ≤ 0,59/255, flou ≤ 2,28, groupe
+  3,61). Fuzz agressif gradient/clip/filter de la campagne
+  d'origine : 2 928 + 3 228 cas, 0 échec (voir
+  `tests/svg/README-tests.md`).
 
 ## v38 — Glisser-déposer vers une autre application
 

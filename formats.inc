@@ -109,7 +109,7 @@ fmtTable:
     db "S"
     db "spf",0
     db "S"
-    ; Photo / web / general - TIFF
+    ; Photo / web / general - TIFF (sous-ensemble natif maison par signature : strips, palette/RGB/gris, PackBits)
     db "tif",0
     db "G"
     db "tiff",0
@@ -610,7 +610,7 @@ fmtTable:
     ; Vectoriel / dessin - AI Illustrator
     db "ai",0
     db "S"
-    ; Vectoriel / dessin - EPS
+    ; Vectoriel / dessin - EPS (apercu TIFF DOS natif maison par signature, anieps.inc)
     db "eps",0
     db "S"
     db "epsf",0
@@ -777,9 +777,9 @@ fmtTable:
     ; Retro / ordinateurs anciens - PC-98 MAG
     db "mag",0
     db "S"
-    ; Retro / ordinateurs anciens - PC-98 Pi
+    ; Retro / ordinateurs anciens - PC-98 Pi (decodeur natif PiDecode)
     db "pi",0
-    db "S"
+    db "N"
     ; Retro / ordinateurs anciens - FLI animation Autodesk
     db "fli",0
     db "S"
@@ -1144,13 +1144,13 @@ fmtTable:
     db "S"
     db "cineon",0
     db "S"
-    ; Icones / curseurs - ICO
+    ; Icones / curseurs - ICO (decodeur natif maison par signature, anieps.inc)
     db "ico",0
     db "G"
-    ; Icones / curseurs - CUR
+    ; Icones / curseurs - CUR (decodeur natif maison par signature)
     db "cur",0
     db "G"
-    ; Icones / curseurs - ANI curseur anime
+    ; Icones / curseurs - ANI curseur anime (1re frame, decodeur natif maison par signature)
     db "ani",0
     db "S"
     ; Icones / curseurs - ICNS macOS
@@ -1186,7 +1186,7 @@ fmtTable:
     ; Fax / archivage image - CBA comic image
     db "cba",0
     db "S"
-    ; Retro / jeu - IAF (BMP 8bpp compresse LZSS Okumura, decodeur natif v9)
+    ; Retro / jeu - IAF (BMP 8bpp, LZSS Okumura bit31=0 / RLE bit31=1, decodeur natif)
     db "iaf",0
     db "N"
     ; Retro / jeu - GRA Pi JAST (16 couleurs, decodeur natif v9)

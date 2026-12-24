@@ -14,6 +14,7 @@ hdr resb 64
 section .text
 global _start
 %include "decoders.inc"
+%include "anieps.inc"
 _start:
     mov rax,[rsp]
     cmp rax,5
@@ -78,6 +79,10 @@ _start:
     je .jpg
     cmp eax,'e'
     je .exif
+    cmp eax,'a'
+    je .anieps
+    cmp eax,'r'
+    je .iafrle
     jmp .fail
 .gif:
     call DecodeGifNative
@@ -91,6 +96,32 @@ _start:
 .exif:
     lea r8,[info]
     call ExifFindThumb
+    jmp .result
+.anieps:
+    call DecodeAniEpsNative
+    jmp .result
+.iafrle:
+    ; rdx=len fichier IAF complet : en-tete 12 o, sortie outbuf,
+    ; taille = dword+8 & 0x7FFFFFFF ; resultat 1/0, srcW=taille
+    cmp rdx,12
+    jb .iaffail
+    lea rcx,[inbuf]
+    mov eax,[rcx+8]
+    and eax,0x7FFFFFFF
+    lea rcx,[info]
+    mov [rcx],eax
+    mov [rcx+8],eax
+    mov dword [rcx+12],1
+    lea rcx,[inbuf]
+    mov r9d,[rcx+8]
+    and r9d,0x7FFFFFFF
+    lea rcx,[inbuf+12]
+    sub rdx,12
+    lea r8,[outbuf]
+    call IafRleExpand
+    jmp .result
+.iaffail:
+    xor eax,eax
 .result:
     mov [hdr],rax
     lea rax,[info]
@@ -129,10 +160,16 @@ _start:
     movzx eax,byte [r12]
     cmp eax,'e'
     je .close
+    cmp eax,'r'
+    jne .pixsz
+    mov rdx,[hdr+24]              ; mode r : octets bruts decompresses
+    jmp .pixwr
+.pixsz:
     mov rax,[hdr+24]
     imul rax,[hdr+40]
     shl rax,2
     mov rdx,rax
+.pixwr:
     mov rax,1
     mov rdi,rbx
     lea rsi,[outbuf]

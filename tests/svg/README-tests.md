@@ -46,3 +46,52 @@ r15 sauvegardé).
 workNeeded 100×50 = 7 916 608 octets (+2 097 152 de tampon de tri).
 Bench (harnais inclus, CPU partagé, non comparable) : 200 formes
 thumb 256 ≈ 4,37 ms/img, thumb 64 ≈ 1,37 ms/img.
+
+## Gradient linéaire / clipPath / feGaussianBlur (2026-12-24)
+
+Motivé par `~/workspace/user/files/TrixieForRil.svg` (Inkscape,
+3500×3500) : 20 linearGradient (3 référencés, `userSpaceOnUse`, stops
+et `gradientTransform` hérités par `href`), 23 clipPath (6 référencés,
+rects et ellipses transformés), 1 filter `feGaussianBlur`
+stdDeviation 420,885 + clip sur la même forme. Avant : rc=4 detail=6
+(placeholder raison 7). Après : rc=1 à tous les thumbs testés.
+
+Implémenté dans `svg.inc` : linearGradient fill/stroke
+(objectBoundingBox/userSpaceOnUse, gradientTransform, spread
+pad/reflect/repeat, stops, héritage href, repli couleur, sans stops =
+none) ; clipPath forme/groupe/use/svg/symbol/racine (union enfants,
+intersection imbriquée à l'échantillon 4×4, clip-rule, transform,
+objectBoundingBox) ; filter feGaussianBlur chaîné (région,
+filterUnits/primitiveUnits, héritage href, isolation + composition,
+clip après filtre, transparent hors canvas). Références clip/filter
+invalides ignorées, gradient invalide = repli ou detail 5 (vérifié
+contre librsvg). Limites : pas de radialGradient/pattern/mask/
+markers/texte/image/style/animation/dasharray ; autres primitives
+de filtre, filtre imbriqué, clip/filter dans clipPath → detail 6 ;
+flou = 3 boîtes séparables axe-alignées ; gradient dégénéré =
+dernier stop (spec, librsvg diffère).
+
+Corpus : 96 cas (15 nouveaux gradient/clip/filter, les 3 anciens
+`gradient_unsupported`/`filter_unsupported`/`clip_unsupported`
+devenus supportés ; `radial_unsupported`, `mask_unsupported`,
+`filter_primitive_unsupported` gardent rc=4).
+`python3 test_svg.py` : tout passe, 59 comparés à la référence
+Python (pire diff moyenne 0,647/255, pire fraction >32 0,0078,
+inchangés), workNeeded 100×50 = 9 259 520 octets (39 o/px +
+~9,1 Mio fixes), bench 200 formes thumb 256 ≈ 3,6 ms/img.
+
+Preuve vs librsvg : `python3 test_fx_librsvg.py` (ctypes
+librsvg-2/cairo, sauté proprement si absent) compare les cas
+gradient/clip/filter du corpus et TrixieForRil si présent.
+Résultats 2026-12-24 : gradient/clip moyenne ≤ 0,59/255 ; flou
+≤ 2,28 (noyau boîtes contre noyau librsvg ; filtre de groupe
+3,61, librsvg y élargit le sigma, l'ASM suit la spec) ;
+TrixieForRil thumb 256 : moyenne 0,931/255, 0,05 % de pixels
+diff>32, max 55, ~65 ms harnais inclus ; thumb 160 : 1,080 ;
+thumb 64 : 1,815.
+
+Fuzz agressif avec cas ciblés gradient/clip/filter (href cycliques,
+stops 255..1000, sigma/région/clip extrêmes 1e308/NaN, clip imbriqué
+×20, filtre imbriqué, références absentes, thumbs 1..1024) :
+2 928 + 3 228 cas (graines 12345 et 777), 0 échec, gardes
+overflow/underflow, capacités exactes, pile 1 Mio.
