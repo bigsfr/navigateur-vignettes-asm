@@ -1,5 +1,5 @@
 ; Table des formats IMAGE uniquement (v6) : extension, route
-; 340 formats image distincts, 428 extensions
+; 343 formats image distincts, 431 extensions
 ; N natif asm, G GDI+, S fournisseur vignettes Explorateur (placeholder si absent)
 ; Aucun format non-image, aucun repli icone. Variantes comptees une fois.
 fmtTable:
@@ -13,6 +13,9 @@ fmtTable:
     db "jfif",0
     db "G"
     db "pjpeg",0
+    db "G"
+    ; Photo / web / general - JPS JPEG stereo (vue gauche)
+    db "jps",0
     db "G"
     ; Photo / web / general - PNG
     db "png",0
@@ -151,6 +154,12 @@ fmtTable:
     db "N"
     ; Photo / web / general - PAM
     db "pam",0
+    db "N"
+    ; Photo / web / general - PNM Netpbm generique P1-P7
+    db "pnm",0
+    db "N"
+    ; Broderie - PES miniature PEC
+    db "pes",0
     db "N"
     ; Photo / web / general - XBM
     db "xbm",0

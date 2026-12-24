@@ -1,10 +1,10 @@
-# Navigateur de vignettes — v43 (perf JPEG/PNG + cache)
+# Navigateur de vignettes — v44 (perf JPEG/PNG + cache)
 
-Log : `navigateur-v43.log` (titre, log et exe en v43).
-Cache rendu **gelé à 42** : les entrées v41/v42/v43 sont
+Log : `navigateur-v44.log` (titre, log et exe en v44).
+Cache rendu **gelé à 42** : les entrées v41/v42/v44 sont
 acceptées, une nouvelle version ne vide plus le cache.
 
-**JPEG baseline** (`jpeg-perf-v43.inc`) : table
+**JPEG baseline** (`jpeg-perf-v44.inc`) : table
 multi-symbole 12 bits dans la boucle tail, dénominateur
 ≥4 et ≥512 MCU, repli v42 exact. Bit-identique.
 A/B VM thumb 160 : dénom 8 ratio **0,62–0,71**
