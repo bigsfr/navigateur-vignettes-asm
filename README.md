@@ -1,4 +1,29 @@
-# Navigateur de vignettes — v32 (budget dur tous décodeurs, en cours nom+phase)
+# Navigateur de vignettes — v33 (DWORD octets lus/écrits, crash v32 corrigé)
+
+**v33, d'après le log v32 : EXCEPTION C0000005 lecture, offset
+0x5682, fichier `Sanstitre-1_....webp`, rax=base du buffer fichier,
+rcx=0x3E00000.** Désassemblage : l'offset n'est pas dans le décodeur
+WebP mais dans `DecodeNativeAll.svgscan`, le scan de signature SVG
+(`cmp byte [rax+rcx],'<'`) avant tout routage WebP. Cause exacte :
+`OpenHeadReuse` relisait en **qword** le compteur d'octets lus que
+`ReadFile` écrit en **DWORD**, sans zéroter le slot de pile. Le haut
+de pile sale laissait une longueur de tête astronomique ; le scan
+cherchait `<` bien au-delà des 32 octets lus, jusqu'au bout de
+l'allocation du buffer (62 Mio), faute en lecture. Intermittent
+selon le contenu résiduel de la pile, d'où des plantages sur des
+fichiers sains de formats variés.
+
+Correctif : les 6 sites `ReadFile`/`WriteFile` dont le compteur est
+relu (cache load/store, lecture complète, `ReadHead`,
+`OpenHeadReuse`, `ReadRestReuse`) zéroent le slot avant l'appel et
+relisent en 32 bits ; bornes défensives (tête clampée à la demande,
+scan SVG borné dur à 32) ; retours BOOL stockés/testés en 32 bits ;
+lecture courte en lecture complète = échec. Preuves :
+`tests/test_dword_outparam_v33.py` (statique + simulation garde :
+ancienne logique SIGSEGV, nouvelle propre + fuzz WebP garde
+1 450 cas tronctions/bit-flips, 0 crash), classification WebP
+19/19, budget v32 0 échec.
+
 
 **v32, d'après le log v31 génération 24, dossier `profiles` : 72
 reconnus, 68 décodées, 1 échec PNG, 3 workers actifs indices 45/64/69

@@ -211,7 +211,7 @@
 BITS 64
 default rel
 
-%define APP_VERSION "v32" ; source unique : titre fenetre + log demarrage + nom d'exe
+%define APP_VERSION "v33" ; source unique : titre fenetre + log demarrage + nom d'exe
 %define MAXENT 16384
 %define ENTRY_SIZE 384
 %define E_STATE 0
@@ -346,7 +346,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur.log",0
 szLogOld db "navigateur.log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/SVG, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP-lossy/anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/SVG, DWORD octets lus/écrits zeroés avant ReadFile/WriteFile (crash v32 scan SVG offset 5682), bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP-lossy/anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -2011,6 +2011,7 @@ CacheLoad:
     mov rcx,[rbp-16]
     mov rdx,rax
     mov r8,[rbp-24]
+    mov qword [rbp-48],0        ; v33 ReadFile ecrit un DWORD : zeroer le qword
     lea r9,[rbp-48]
     mov qword [rsp+32],0
     call ReadFile
@@ -2145,13 +2146,14 @@ CacheStore:
     mov rcx,[rbp-64]
     mov rdx,[rbp-40]
     mov r8,rax
+    mov qword [rbp-72],0        ; v33 WriteFile ecrit un DWORD
     lea r9,[rbp-72]
     mov qword [rsp+32],0
     call WriteFile
-    mov [rbp-48],rax
+    mov [rbp-48],eax            ; v33 BOOL 32 bits, haut de rax indefini
     mov rcx,[rbp-64]
     call CloseHandle
-    cmp qword [rbp-48],0
+    cmp dword [rbp-48],0
     je .failwrite
     mov rax,[rbp-72]
     cmp rax,[rbp-80]
@@ -3078,14 +3080,18 @@ ReadWhole:
     mov rcx,[rbp-24]
     mov rdx,rax
     mov r8,[rbp-32]
+    mov qword [rbp-48],0        ; v33 DWORD octets lus, jamais relu en qword sale
     lea r9,[rbp-48]
     mov qword [rsp+32],0
     call ReadFile
-    mov [rbp-56],rax
+    mov [rbp-56],eax            ; v33 BOOL 32 bits
     mov rcx,[rbp-24]
     call CloseHandle
-    cmp qword [rbp-56],0
+    cmp dword [rbp-56],0
     je .freefail
+    mov rax,[rbp-48]
+    cmp rax,[rbp-32]
+    jne .freefail               ; v33 lecture courte = echec, pas de buffer partiel
     mov rax,[rbp-40]
     leave
     ret
@@ -5142,16 +5148,21 @@ ReadHead:
     mov rcx,rax
     mov rdx,[rbp-16]
     mov r8,[rbp-24]
+    mov qword [rbp-48],0        ; v33 DWORD octets lus
     lea r9,[rbp-48]
     mov qword [rsp+32],0
     call ReadFile
-    mov [rbp-56],rax
+    mov [rbp-56],eax            ; v33 BOOL 32 bits
     mov rcx,[rbp-40]
     call CloseHandle
-    cmp qword [rbp-56],0
+    cmp dword [rbp-56],0
     je .fail
     mov rax,[rbp-32]
-    mov rcx,[rbp-48]
+    mov ecx,[rbp-48]            ; v33 32 bits seulement, zero-etendu
+    cmp rcx,[rbp-24]
+    jbe .headclamp
+    mov rcx,[rbp-24]            ; borne defensive : jamais plus que demande
+.headclamp:
     mov [rax],rcx
     mov eax,1
     leave
@@ -5365,12 +5376,17 @@ OpenHeadReuse:
     mov rcx,[rbp-48]
     mov rdx,[rbp-64]
     mov r8,rax
-    lea r9,[rbp-80]
-    mov qword [rsp+32],0
-    call ReadFile
+    mov qword [rbp-80],0        ; v33 CRASH v32 : ReadFile ecrit un DWORD,
+    lea r9,[rbp-80]             ; relu en qword le haut de pile sale donnait
+    mov qword [rsp+32],0        ; une longueur de tete astronomique, le scan
+    call ReadFile               ; SVG lisait hors allocation (offset 5682)
     test eax,eax
     jz .closefail
-    mov rax,[rbp-80]
+    mov eax,[rbp-80]            ; 32 bits, zero-etendu
+    cmp rax,[rbp-72]
+    jbe .headclamp
+    mov rax,[rbp-72]            ; borne defensive : jamais plus que demande
+.headclamp:
     mov rcx,[rbp-40]
     mov [rcx],rax
     mov rax,[rbp-56]
@@ -5419,14 +5435,15 @@ ReadRestReuse:
     add rdx,rax
     mov r8,[rbp-24]
     sub r8,rax
+    mov qword [rbp-48],0        ; v33 DWORD octets lus
     lea r9,[rbp-48]
     mov qword [rsp+32],0
     call ReadFile
     test eax,eax
     jz .fail
-    cmp qword [rbp-48],0
+    cmp dword [rbp-48],0
     je .fail
-    mov rax,[rbp-48]
+    mov eax,[rbp-48]            ; 32 bits, zero-etendu
     add [rbp-32],rax
     jmp .loop
 .done:
@@ -5751,6 +5768,9 @@ DecodeNativeAll:
     jnz .svg
     mov rax,[rbp-16]
     xor ecx,ecx
+    cmp qword [rbp-24],32       ; v33 borne dure tete 32 o, quoi qu'il arrive
+    jbe .svgscan
+    mov qword [rbp-24],32
 .svgscan:
     cmp rcx,[rbp-24]
     jae .notsvg
