@@ -3571,6 +3571,11 @@ Vp8Convert:
     ret
 
 ; Vp8Alpha : applique ALPH si present. Echec -> alpha opaque, detail 35.
+; En-tete ALPH : bits 0-1 compression, 2-3 filtre, 4-5 pretraitement,
+; 6-7 reserves. Conformite RFC 9649 : les bits reserves sont ignores
+; par les lecteurs (libwebp a retire son rejet en dec. 2026) ; on ne
+; lit donc que compression et filtre, jamais les bits 4-7. Prouve par
+; tests/test_webp_alph_reserved.py (BGRA identique bits a 1).
 Vp8Alpha:
     push r12
     push r13

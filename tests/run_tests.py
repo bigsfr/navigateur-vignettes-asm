@@ -29,7 +29,8 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT = ["tests/test_securite.py", "tests/test_capture_molette_v44.py",
-           "tests/test_drag_v38.py", "tests/test_pixel_v40.py"]
+           "tests/test_drag_v38.py", "tests/test_pixel_v40.py",
+           "tests/test_webp_alph_reserved.py"]
 
 def run_one(rel):
     print(f"\n=== {rel}")
