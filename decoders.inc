@@ -579,6 +579,7 @@ DecodeGifNative:
     jb .nextpx
     cmp qword [rbp-80],0
     je .nextpx
+.passnext:
     inc qword [rbp-248]
     mov rax,[rbp-248]
     cmp rax,1
@@ -591,14 +592,22 @@ DecodeGifNative:
 .pass1:
     mov qword [rbp-240],4
     mov qword [rbp-256],8
-    jmp .nextpx
+    jmp .passcheck
 .pass2:
     mov qword [rbp-240],2
     mov qword [rbp-256],4
-    jmp .nextpx
+    jmp .passcheck
 .pass3:
     mov qword [rbp-240],1
     mov qword [rbp-256],2
+.passcheck:
+    ; petite hauteur : une passe demarrant a y>=hauteur n'a aucune
+    ; rangee dans le flux, la sauter (sinon rangee hors image qui
+    ; consomme des pixels et decale toutes les rangees suivantes)
+    mov rax,[rbp-240]
+    cmp rax,[rbp-72]
+    jb .nextpx
+    jmp .passnext
 .nextpx:
     mov rax,[rbp-280]
     jmp .emitloop

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Post-v30 : voyant, affichage en cours w0-w3, watchdog BLOQUE, fermeture.
+"""Voyant, affichage en cours w0-w3, watchdog BLOQUE, fermeture.
 
 Revue statique de main.asm + simulation des machines a etats avec les
 constantes extraites de main.asm (pas de valeurs recopiees) + NASM win64.
+APP_VERSION est lu dynamiquement dans main.asm (aucune version codee
+en dur ici) et le nom d'exe de build.bat doit lui etre synchronise.
 Lancer : python3 tests/test_watchdog_voyant.py
 """
 import pathlib
@@ -13,6 +15,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASM = (ROOT / "main.asm").read_text()
+BUILD = (ROOT / "build.bat").read_text()
 CHECKS = 0
 
 
@@ -44,7 +47,30 @@ check(BLOCKED_AFTER == 10000, "seuil blocage 10 s")
 check(REMINDER == 60000, "rappel blocage 60 s")
 check(BLINK_MS == 3000, "fenetre progres voyant 3 s")
 check(0 < CLOSE_GRACE <= CLOSE_WD <= 1000, "attentes fermeture bornees <= 1 s")
-check('%define APP_VERSION "v30"' in ASM, "version non bumpee (v30)")
+# Version dynamique : source unique APP_VERSION dans main.asm, aucune
+# version codee en dur dans ce test. Seules des coherences sont exigees :
+# titre/log construits depuis APP_VERSION, et exe de build.bat synchronise.
+versions = re.findall(r'^%define APP_VERSION "(v\d+)"', ASM, re.M)
+check(len(versions) == 1, f"APP_VERSION defini une seule fois : {versions}")
+APP_VERSION = versions[0]
+EXE = f"navigateur-vignettes-{APP_VERSION}.exe"
+check('szTitle db "Navigateur de vignettes ",APP_VERSION' in ASM,
+      "titre construit depuis APP_VERSION")
+check('szLogName db "navigateur-",APP_VERSION,".log"' in ASM,
+      "nom de log construit depuis APP_VERSION")
+build_exes = set(re.findall(r"navigateur-vignettes-(v\d+)\.exe", BUILD))
+check(build_exes == {APP_VERSION},
+      f"build.bat synchronise avec APP_VERSION {APP_VERSION} : {build_exes}")
+check(f"ren main.exe {EXE}" in BUILD, f"build.bat produit {EXE}")
+check(re.search(r"^del /q .*main\.obj .*main\.exe .*" + re.escape(EXE),
+                BUILD, re.M) is not None,
+      "build.bat supprime main.obj/main.exe/exe avant le build")
+check("where nasm" in BUILD.lower() and "where golink" in BUILD.lower(),
+      "build.bat controle nasm/golink dans le PATH (where)")
+golink_lines = [l for l in BUILD.splitlines()
+                if l.strip().lower().startswith("golink ")]
+check(len(golink_lines) == 1 and "ole32.dll" in golink_lines[0],
+      f"ole32.dll conserve dans la ligne golink : {golink_lines}")
 check(not re.search(r"(call|extern[^\n]*) TerminateThread", ASM), "aucun appel TerminateThread")
 
 # --- 2. mapping snapshot -> en cours, les 4 workers -------------------
@@ -53,6 +79,10 @@ check("lea rcx,[rbp-64]" in ASM and "mov [rcx+r10*8],rax" in ASM, "idx base -64"
 check("lea rcx,[rbp-96]" in ASM, "duree base -96")
 current = block(".current:", ".blockedcheck:")
 current = current[current.index("lea rcx,[szFmtCurrent]"):]
+# Borner au seul appel LogFmt12 : la boucle nom+phase par worker qui
+# suit lit d'autres locaux (mov rax,[rbp-168]...) et fausserait la
+# liste des offsets idx/duree w0..w3 relevee ci-dessous.
+current = current[:current.index("call LogFmt12")]
 offsets = [int(x) for x in re.findall(r"mov rax,\[rbp-(\d+)\]", current)]
 check(offsets == [64, 96, 56, 88, 48, 80, 40, 72],
       f"offsets en cours w0..w3 idx/duree : {offsets}")
@@ -196,10 +226,12 @@ with tempfile.TemporaryDirectory() as td:
     check(r.returncode == 0, f"NASM win64 : {r.stderr}")
     check(obj.stat().st_size > 100000, "objet produit")
     warns = [l for l in r.stderr.splitlines() if "warning" in l]
-    print(f"nasm win64 OK, {len(warns)} warnings (preexistants v30 : "
-          "INVALID_HANDLE_VALUE / CW_USEDEFAULT)")
+    print(f"nasm win64 OK, {len(warns)} warnings")
+    for w in warns:
+        print(f"  {w}")
 
-print(f"OK {CHECKS} checks : voyant 4 etats, mapping w0-w3, "
+print(f"OK {CHECKS} checks ({APP_VERSION}, exe {EXE} synchronise "
+      f"build.bat) : voyant 4 etats, mapping w0-w3, "
       f"BLOQUE 1 declaration + rappel {REMINDER//1000} s "
       f"({per_min:.1f} lignes/min apres declaration, 2 workers), "
       f"fermeture bornee {CLOSE_WD}/{CLOSE_GRACE} ms + ExitProcess")

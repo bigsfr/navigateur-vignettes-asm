@@ -25,6 +25,71 @@ photo 1920×1080 RGB 0,68, RGBA 0,73, 4032×3024 0,66.
 Projection : 585 → ~390–430 ms/PNG/thread, ~8,5–9/s.
 Détail : `RAPPORT-PNG-PERF-V45.md`.
 
+## Compilation (Windows, NASM + GoLink)
+
+Prérequis : **NASM** et **GoLink** installés et présents dans le
+`PATH`. Vérification dans un terminal Windows, depuis le dossier
+du projet :
+
+```bat
+where nasm
+where golink
+```
+
+Si l'une des deux commandes ne répond pas : installer l'outil
+manquant, ajouter son dossier au `PATH`, rouvrir le terminal,
+puis revérifier. Aucune librairie de décodage à installer :
+décodage 100 % natif maison, seules les DLL système Windows
+sont liées (voir la ligne `golink` ci-dessous).
+
+Compilation :
+
+```bat
+build.bat
+```
+
+Produit **`navigateur-vignettes-v45.exe`** dans le dossier du
+projet (version synchronisée avec `APP_VERSION "v45"` dans
+`main.asm`, source unique du titre et du log
+`navigateur-v45.log`). `build.bat` contrôle d'abord
+`where nasm` / `where golink` et s'arrête avec un message clair
+si l'un des deux est absent du `PATH` ; il supprime ensuite
+`main.obj`, `main.exe` et `navigateur-vignettes-v45.exe` avant
+de compiler, pour qu'un ancien exe ne soit jamais pris pour le
+résultat d'un build en échec (si l'exe v45 est encore là après
+suppression, par exemple parce qu'il est en cours d'exécution,
+le script s'arrête : fermer le navigateur, puis relancer).
+Commandes exécutées par `build.bat` :
+
+```bat
+nasm -f win64 main.asm -o main.obj
+golink /entry WinMain main.obj kernel32.dll user32.dll gdi32.dll shell32.dll comctl32.dll ole32.dll
+ren main.exe navigateur-vignettes-v45.exe
+```
+
+`ole32.dll` ne sert qu'au glisser-déposer source OLE
+(`OleInitialize`/`DoDragDrop`), `shell32.dll` qu'à
+`ShellExecute` (double-clic) : aucun des deux ne décode, et il
+n'y a pas de `gdiplus.dll`.
+
+### Harnais Linux (preuves, pas l'exe Windows)
+
+Les tests sous `tests/` tournent sous Linux avec Python 3 et
+NASM : selon le test, revue statique de `main.asm`, simulation,
+assemblage NASM win64, ou harnais ELF exécutant les mêmes
+sources assembleur que l'exe. Exemple :
+
+```sh
+python3 tests/test_watchdog_voyant.py
+```
+
+Ce test lit `APP_VERSION` dynamiquement dans `main.asm` et
+vérifie que le nom d'exe de `build.bat` lui est synchronisé :
+à chaque bump de version, mettre à jour `APP_VERSION`, le nom
+d'exe dans `build.bat` et cette section — pas le test. Le
+harnais Linux ne remplace pas l'exécution Windows réelle :
+le test sur le PC de Jerome reste la preuve finale.
+
 ---
 # Navigateur de vignettes — v44 (perf JPEG/PNG + cache)
 
@@ -1173,7 +1238,8 @@ dans le log, constante d'expansion d'arbre TVN_ITEMEXPANDINGA = -405.
   prioritaire visible d'abord.
 
 ## Compilation
-`build.bat` (NASM + GoLink), ou lien mingw/MSVC documenté en tête de main.asm.
+Voir « Compilation (Windows, NASM + GoLink) » en tête de ce
+README, dans la section de la version courante.
 
 
 ## v7 — défilement et anti-clignotement
