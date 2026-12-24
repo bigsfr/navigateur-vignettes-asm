@@ -1,7 +1,12 @@
-; Table des formats IMAGE uniquement (v6) : extension, route
-; 343 formats image distincts, 431 extensions
-; N natif asm, G GDI+, S fournisseur vignettes Explorateur (placeholder si absent)
+; Table des formats IMAGE uniquement : extension, route (lettre historique,
+; le dispatch reel se fait par signature dans main.asm/decoders*.inc).
+; 342 formats image distincts, 430 extensions reconnues (revue secu :
+; .scr retire, voir ci-dessous). Reconnu != decode : les formats sans
+; decodeur maison donnent un placeholder raison=7 (voir README).
 ; Aucun format non-image, aucun repli icone. Variantes comptees une fois.
+; SECURITE : ne jamais ajouter d'extension executable/script ici
+; (.scr/.exe/.bat/... liste complete dans securite.inc) : le double-clic
+; ouvre le fichier via ShellExecute, un .scr Windows est un executable.
 fmtTable:
     ; Photo / web / general - JPEG
     db "jpg",0
@@ -735,9 +740,11 @@ fmtTable:
     db "S"
     db "sps",0
     db "S"
-    ; Retro / ordinateurs anciens - ZX Spectrum SCR
-    db "scr",0
-    db "S"
+    ; Retro / ordinateurs anciens - ZX Spectrum SCR : RETIRE (revue
+    ; secu). Sous Windows .scr = ecran de veille = executable PE ;
+    ; le lister exposait a l'execution au double-clic (ShellExecute).
+    ; Le format ZX Spectrum n'avait pas de decodeur (placeholder) :
+    ; aucun pixel perdu. Garde supplementaire : securite.inc.
     ; Retro / ordinateurs anciens - C64 Koala
     db "koa",0
     db "S"

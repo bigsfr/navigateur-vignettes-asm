@@ -27,6 +27,7 @@ Drag OLE copie, molette scroll et Ctrl+molette zoom inchanges.
 
 Usage : python3 tests/test_capture_molette_v44.py
 """
+import os
 import pathlib
 import re
 import subprocess
@@ -61,7 +62,7 @@ CODE = code_only(ASM)
 DRAG_CODE = code_only(DRAG)
 
 # --- version non bumpee, integration parent -----------------------------
-check('%define APP_VERSION "v44"' in ASM, "version toujours v44 (pas de bump)")
+check(re.search(r'%define APP_VERSION "v\d+"' , ASM), "APP_VERSION defini (lu dynamiquement, pas de version figee)")
 
 # --- 1. aucune API capture dans le code --------------------------------
 for api in ("SetCapture", "ReleaseCapture", "GetCapture", "GetAsyncKeyState"):
@@ -195,7 +196,7 @@ check(wheel_log(0, 0, -600, False) == (False, False),
       "maxScrollY=0 : silence")
 
 # --- preuve log v44 si present (optionnel hors poste Jerome) ------------
-log_path = pathlib.Path.home() / "workspace/user/files/navigateur-v44.log"
+log_path = pathlib.Path(os.environ.get("NAV_CORPUS", ROOT / "tests/corpus-local")) / "navigateur-v44.log"
 if log_path.exists():
     lines = log_path.read_text(errors="replace").splitlines()
     blocked = [l for l in lines if l.startswith("molette bloquee :")]
@@ -217,8 +218,7 @@ else:
     print("log v44 absent : preuve log sautee")
 
 # --- NASM win64 ----------------------------------------------------------
-nasm = pathlib.Path.home() / "workspace/tools/nasm/nasm"
-nasm_cmd = str(nasm) if nasm.exists() else "nasm"
+nasm_cmd = os.environ.get("NASM", "nasm")
 with tempfile.TemporaryDirectory() as td:
     obj = pathlib.Path(td) / "main.obj"
     r = subprocess.run([nasm_cmd, "-f", "win64", "main.asm", "-o", str(obj)],

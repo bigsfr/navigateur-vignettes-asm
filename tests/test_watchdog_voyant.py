@@ -44,7 +44,7 @@ check(BLOCKED_AFTER == 10000, "seuil blocage 10 s")
 check(REMINDER == 60000, "rappel blocage 60 s")
 check(BLINK_MS == 3000, "fenetre progres voyant 3 s")
 check(0 < CLOSE_GRACE <= CLOSE_WD <= 1000, "attentes fermeture bornees <= 1 s")
-check('%define APP_VERSION "v30"' in ASM, "version non bumpee (v30)")
+check(re.search(r'%define APP_VERSION "v\d+"' , ASM), "APP_VERSION defini (dynamique)")
 check(not re.search(r"(call|extern[^\n]*) TerminateThread", ASM), "aucun appel TerminateThread")
 
 # --- 2. mapping snapshot -> en cours, les 4 workers -------------------

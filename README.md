@@ -1,3 +1,118 @@
+# Navigateur de vignettes — assembleur x64 (v45 + revue sécurité)
+
+Navigateur de vignettes d'images pour Windows, écrit **100 % en
+assembleur x64 NASM, optimisé Haswell** (AVX2/BMI2/CRC32 exigés,
+aucun mode de compatibilité), **sans aucune librairie de
+décodage** : tous les décodeurs sont maison. Aucun GDI+, aucun
+fournisseur de vignettes de l'Explorateur, aucune icône de repli :
+un format sans décodeur affiche un placeholder honnête.
+
+> Cette copie intègre la **revue externe sécurité** sur la base
+> v45 (voir `RAPPORT-REVUE-SECU.md`) : `.scr` retiré de la table
+> des formats, double-clic bloqué pour les extensions
+> exécutables/scripts, `build.bat` durci, tests portables,
+> `LICENSE` (MIT, à confirmer par Jerome) et `.gitignore`.
+
+## Usage
+
+1. Lancer `navigateur-vignettes-v45.exe` (voir Compilation).
+2. Choisir un dossier dans l'arbre à gauche : les vignettes du
+   dossier s'affichent en grille, **non récursif**, sans tri.
+3. Molette : défilement ; **Ctrl+molette : zoom** des vignettes.
+4. Glisser une vignette vers l'Explorateur : **copie** du fichier
+   (drag and drop OLE maison, `CF_HDROP`, copie uniquement).
+5. Double-clic : ouvre le fichier dans l'application associée
+   Windows — **sauf** extensions exécutables/scripts, refusées et
+   journalisées (voir Sécurité).
+6. Journal : `navigateur-v45.log` à côté de l'exe (rotation à
+   8 Mio vers `.log.old`) ; cache disque borné dans
+   `cache-vignettes\`.
+
+## Formats : reconnus ≠ décodés
+
+- **Reconnus** (listés dans la grille) : **342 formats, 430
+  extensions** (`formats.inc`).
+- **Décodés en natif maison** (pixels réels) : JPEG, PNG, GIF,
+  BMP, TGA, PPM/PNM et famille Netpbm, QOI, IAF, GRA/Pi, TI,
+  WebP lossless (VP8L) et lossy (VP8 intra), SVG, ANI/ICO/CUR,
+  EPS (aperçu TIFF DOS), TIFF, PCX, PSD/PDD/PSB, PSP, DXF,
+  XBM/XPM, WBMP, RAS, SGI, XWD, HDR, DDS, PCD, PES, MNG, PICT…
+- **Reconnus sans décodeur** (placeholder, raison 7 au journal) :
+  notamment AVIF (parse du conteneur seul, aucun pixel), JP2/JXL,
+  HEIC/HEIF, JPEG XR/LS et les formats rétro rares. Le bilan des
+  placeholders par raison/détail est journalisé à chaque dossier.
+
+## Sécurité
+
+- `.scr` a été **retiré** de `formats.inc` : sous Windows, un
+  `.scr` (écran de veille) est un exécutable PE ; le lister
+  exposait à l'exécuter au double-clic. Le format ZX Spectrum
+  du même nom n'avait pas de décodeur : aucun pixel perdu.
+- Défense en profondeur (`securite.inc`) : avant tout
+  `ShellExecute`, le double-clic refuse **104 extensions**
+  exécutables/scripts (`.scr .exe .com .bat .cmd .ps1 .msi .dll
+  .vbs .js .jse .wsf .wsh .hta .cpl .jar .lnk .reg .inf .scf
+  .url`, liste complète commentée dans le fichier), sur le
+  **dernier point** du nom, **insensible à la casse**, points/
+  espaces finaux et flux ADS ignorés comme Windows. Le refus est
+  journalisé, rien n'est lancé.
+- `.svg` reste ouvrable au double-clic (format image central) :
+  ouvrir un SVG non fiable dans un navigateur peut exécuter du
+  script — risque assumé et documenté.
+- Le programme est en **lecture seule** sur les images : le seul
+  glisser-déposer est une copie sortante.
+
+## Compilation (Windows)
+
+Prérequis : NASM et GoLink dans le `PATH` (ou variables
+d'environnement `NASM` / `GOLINK` pointant les exécutables).
+
+```bat
+build.bat
+```
+
+`build.bat` supprime l'ancien exe **avant** de compiler, vérifie
+chaque étape **y compris le renommage final**, n'affiche `OK`
+qu'en cas de succès complet et sort avec un **code non nul** en
+cas d'échec (un exe périmé ne peut pas passer pour le nouveau).
+
+## Cache et `RENDER_VERSION`
+
+Le cache disque est versionné par `RENDER_VERSION` (actuellement
+42). **Règle** : bumper `RENDER_VERSION` dès qu'un changement
+modifie les **pixels** produits pour un même fichier (décodeur
+corrigé/ajouté, redimensionnement, placeholder, orientation) ;
+ne pas bumper pour une perf bit-identique, la sécurité, le
+journal ou la documentation. La revue sécurité ne change aucun
+pixel : le cache 42 est conservé.
+
+## Tests (clone neuf)
+
+Une commande, sans chemin absolu ni corpus externe :
+
+```sh
+python3 tests/run_tests.py          # suite par défaut + assemblage NASM win64
+python3 tests/run_tests.py --all    # tous les tests (rapport OK/ECHEC)
+NASM=/chemin/nasm python3 tests/run_tests.py
+```
+
+Les tests de décodeurs qui exigent le corpus de référence de
+Jerome lisent `NAV_CORPUS=/dossier` (défaut relatif
+`tests/corpus-local`, absent d'un clone : ils échouent alors
+proprement et sont hors suite par défaut). Les assertions de
+version lisent `APP_VERSION`/`RENDER_VERSION` dynamiquement
+dans `main.asm`.
+
+## Licence
+
+MIT — voir `LICENSE`. **Choix à confirmer par Jerome** avant
+publication : le fichier est prêt, le changer (ou ne pas
+licencier) reste sa décision.
+
+---
+
+## Historique des versions
+
 # Navigateur de vignettes — v45 (capture molette + perf PNG)
 
 Log : `navigateur-v45.log` (titre, log et exe en v45).

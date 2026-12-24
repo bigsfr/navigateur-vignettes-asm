@@ -2,7 +2,7 @@
 """Preuves gradient/clip/filter : harnais ASM vs librsvg (ctypes/cairo).
 
 Compare les cas du corpus marques gradient_/clip_/filter_ (rc=1) et,
-si present, le fichier de Jerome ~/workspace/user/files/TrixieForRil.svg
+si present, le fichier de Jerome $NAV_CORPUS/TrixieForRil.svg
 (linearGradient href+gradientTransform herite, clipPath userSpaceOnUse,
 feGaussianBlur sigma 420.885, clip apres filtre).
 Sans librsvg : sortie 0 avec message (la reference Python ref_svg.py ne
@@ -151,7 +151,7 @@ def main():
             frac_max = 0.10
         compare(rsvg, case["name"], data, case["thumb"],
                 mean_max, frac_max, failures)
-    trixie = os.path.expanduser("~/workspace/user/files/TrixieForRil.svg")
+    trixie = os.path.join(os.environ.get("NAV_CORPUS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus-local")), "TrixieForRil.svg")
     if os.path.exists(trixie):
         data = open(trixie, "rb").read()
         for thumb in (256, 160, 64):

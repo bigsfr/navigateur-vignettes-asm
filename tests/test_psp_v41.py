@@ -36,7 +36,7 @@ import time
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CORPUS = os.path.expanduser("~/workspace/user/files/chat.psp")
+CORPUS = os.path.join(os.environ.get("NAV_CORPUS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus-local")), "chat.psp")
 TMP = "/tmp/psp-test-v41"
 FAILS = []
 CHECKS = [0]

@@ -2,7 +2,7 @@
 """Preuves v42 formats3 : TIFF LZW/predictor/JPEG, EPS texte, TGA/PSD/JPS,
 signatures JP2/JXL (plan seulement, aucun decodeur).
 
-Corpus Jerome (~/workspace/user/files) compare pixel a pixel (BGRA) a
+Corpus Jerome ($NAV_CORPUS) compare pixel a pixel (BGRA) a
 PIL : sample.tiff (LZW 320x200), sample-5.tiff (brut BE RGBA 640x960),
 blue-tiff-jpeg-comp.tif (JPEG comp7 YCbCr 512x512, JPEGTables 347 :
 compare au decodeur JPEG maison sur le flux tables+strip assemble,
@@ -28,7 +28,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILES = os.path.expanduser("~/workspace/user/files")
+FILES = os.environ.get("NAV_CORPUS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus-local"))
 TMP = "/tmp/formats3-test"
 FAILS = []
 

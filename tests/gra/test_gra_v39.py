@@ -31,7 +31,9 @@ from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.dirname(os.path.dirname(HERE))
-ROOT = os.path.expanduser('~/workspace')
+# Corpus externe optionnel : NAV_CORPUS pointe le dossier des
+# fichiers de reference (defaut relatif : tests/corpus-local).
+ROOT = os.environ.get('NAV_WORKSPACE', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'corpus-local'))
 FILES = ['MARU1.GRA', 'SB_001.GRA', 'MS_CUR.GRA', 'M_DAT.GRA',
          'ST08.GRA', 'SB_009.GRA']
 

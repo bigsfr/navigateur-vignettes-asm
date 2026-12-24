@@ -25,7 +25,7 @@ import sys
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILES = os.path.expanduser("~/workspace/user/files")
+FILES = os.environ.get("NAV_CORPUS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus-local"))
 TMP = "/tmp/pcxpsd-test"
 FAILS = []
 

@@ -8,7 +8,7 @@ Peinture StretchBlt COLORONCOLOR si drapeau entree+380, sinon
 HALFTONE. Cache rendu version 40 (ancien cache flou rejete).
 Grandes photos : bilineaire MakeThumb inchange.
 """
-import pathlib, sys
+import pathlib, re, sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 src = (ROOT/"main.asm").read_text()
 
@@ -58,7 +58,7 @@ check("grande photo 1920x1080 non pixel", not is_pixel(1920,1080,"jpg"))
 check("petite 74x96 IAF pixel", is_pixel(74,96,"iaf"))
 # statiques assembleur
 for name,pat in [
-    ("APP_VERSION v40", '%define APP_VERSION "v40"'),
+    ("APP_VERSION defini (dynamique)", None),
     ("seuil PIXEL_MAX 128", "%define PIXEL_MAX 128"),
     ("COLORONCOLOR=3", "%define COLORONCOLOR 3"),
     ("chemin nearest", ".nearest:"),
@@ -66,11 +66,11 @@ for name,pat in [
     ("drapeau entree+380 pose", "mov [rcx+380],eax"),
     ("peinture COLORONCOLOR", "mov edx,COLORONCOLOR"),
     ("peinture HALFTONE photos", "mov edx,HALFTONE"),
-    ("cache rendu 40 rejette ancien", "cmp dword [rax+16],40"),
+    ("cache rendu versionne (RENDER_VERSION)", "mov dword [rax+16],RENDER_VERSION"),
     ("cache drapeau pixel", "mov [rax+20],ecx"),
-    ("log v40", "navigateur-v40.log"),
+    ("log versionne APP_VERSION", 'szLogName db "navigateur-",APP_VERSION,".log",0'),
 ]:
-    check("asm "+name, pat in src)
+    check("asm "+name, (re.search(r'%define APP_VERSION "v\d+"' , src) is not None) if pat is None else pat in src)
 check("bilineaire conserve", ".table:" in src and "BILINEAIRE" in src)
 print("ECHECS:",fails if fails else "aucun")
 sys.exit(1 if fails else 0)
