@@ -1,3 +1,31 @@
+# Navigateur de vignettes — v45 (capture molette + perf PNG)
+
+Log : `navigateur-v45.log` (titre, log et exe en v45).
+Cache rendu **gelé à 42**, inchangé.
+
+**Capture molette corrigée à la source** : le watchdog v44
+libérait en boucle la capture système de la scrollbar/OLE
+(21 libérations dans le log v44, grappes à 16 ms) et cassait
+le tracking scrollbar. v45 : plus aucune API capture dans le
+code, watchdog supprimé, `SetCapture` au clic retiré (seuil
+drag 4 px intra-fenêtre, `TrackMouseEvent`/`WM_MOUSELEAVE`
+désarme le candidat), butées molette silencieuses (92 lignes
+« molette bloquee » du log v44 étaient des fins de scroll
+normales), anomalie hors butée journalisée 1 fois par épisode.
+
+**Perf PNG grandes images** : le log v44 montre du
+4096×4096 à 585 ms/PNG/thread (comfyui10, 6 vignettes/s) ;
+profilage type ComfyUI : inflate ~88 %. Inflate
+multi-symbole 10 bits (≤3 littéraux + match par entrée,
+activation brut ≥256 Kio, Kraft complet, longueur moyenne
+≤6 bits), Paeth/Sub Jacobi adaptatif. Bit-identique
+(134/134 + 16/16 corpus, fuzz 600/600, page de garde).
+A/B VM : ComfyUI 4096² ratio **0,66**, 1024² 0,70,
+photo 1920×1080 RGB 0,68, RGBA 0,73, 4032×3024 0,66.
+Projection : 585 → ~390–430 ms/PNG/thread, ~8,5–9/s.
+Détail : `RAPPORT-PNG-PERF-V45.md`.
+
+---
 # Navigateur de vignettes — v44 (perf JPEG/PNG + cache)
 
 Log : `navigateur-v44.log` (titre, log et exe en v44).

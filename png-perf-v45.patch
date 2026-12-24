@@ -1,0 +1,588 @@
+--- avant/decoders.inc	2026-12-24 16:08:38.274548694 +0000
++++ apres/decoders.inc	2026-12-24 16:11:52.708361363 +0000
+@@ -775,6 +775,7 @@
+ %define HUFF_DIST 4096
+ %define HUFF_CL 8192
+ %define PNG_RAW 65536
++%define PNG_MTAB 16384
+ 
+ ; HuffBuild(rcx=table, rdx=longueurs byte[], r8d=n) - pur, sans appel
+ HuffBuild:
+@@ -1488,6 +1489,8 @@
+     jae .ok
+     cmp rsi,4
+     jb .slow
++    cmp r14,32
++    ja .slow                       ; v45 : shift>32 perdrait des bits
+     mov rax,[r12-8]
+     mov eax,[rax+r15]
+     mov ecx,r14d
+@@ -1754,6 +1757,94 @@
+     db 6,0,1,2,3,4,5,6,0,1,2,3,4,5,6,0
+ section .text
+ 
++; PngMultiBuildOne(rcx=index 10 bits, r10=table multi, rdi=table lit)
++; Cadre PNG rbp (slots -336 bytes, -344 leninfo, -352 total match).
++; Preserve rbx,rsi,rdi,r10,r12-r15. Ecrase rax,rcx,rdx,r8,r9,r11.
++PngMultiBuildOne:
++    mov r11d,ecx
++    xor r8d,r8d                    ; total bits
++    xor r9d,r9d                    ; count litteraux
++    mov dword [rbp-336],0          ; bytes accumules
++.loop:
++    mov eax,r11d
++    mov ecx,r8d
++    shr eax,cl
++    and eax,1023
++    movzx eax,word [rdi+rax*2+1408]
++    test eax,eax
++    jz .done                       ; code >10 bits : arret
++    mov ecx,eax
++    and ecx,15                     ; len
++    lea edx,[r8+rcx]
++    cmp edx,10
++    ja .done
++    shr eax,4                      ; symbole
++    cmp eax,256
++    jb .lit
++    je .done                       ; EOB : repli
++    cmp eax,285
++    ja .done
++    cmp r9d,3
++    jae .done
++    sub eax,257
++    lea rdx,[pngLenInfo]
++    mov edx,[rdx+rax*4]            ; base|extra<<16
++    mov [rbp-344],edx
++    mov eax,edx
++    shr eax,16                     ; extra
++    lea edx,[r8+rcx]
++    add edx,eax
++    cmp edx,10
++    ja .done                       ; match+extra hors index
++    mov [rbp-352],rdx              ; total nouveau
++    lea ecx,[r8+rcx]               ; decalage extra
++    mov eax,r11d
++    shr eax,cl
++    mov ecx,[rbp-344]
++    shr ecx,16
++    mov edx,1
++    shl edx,cl
++    dec edx
++    and eax,edx                    ; valeur extra
++    mov edx,[rbp-344]
++    and edx,65535
++    add eax,edx                    ; longueur match
++    shl eax,7
++    or eax,64
++    mov edx,r9d
++    shl edx,4
++    or eax,edx
++    or eax,[rbp-352]               ; haut de l'entree
++    mov edx,eax
++    mov eax,[rbp-336]              ; bas : bytes
++    shl rdx,32
++    or rax,rdx
++    mov [r10+r11*8],rax
++    ret
++.lit:
++    cmp r9d,3
++    jae .done
++    push rcx
++    mov ecx,r9d
++    shl ecx,3
++    shl eax,cl
++    or [rbp-336],eax
++    pop rcx
++    inc r9d
++    add r8d,ecx
++    cmp r8d,10
++    jae .done
++    jmp .loop
++.done:
++    mov edx,r9d
++    shl edx,4
++    or edx,r8d                     ; haut : total|count<<4
++    mov eax,[rbp-336]
++    shl rdx,32
++    or rax,rdx
++    mov [r10+r11*8],rax
++    ret
++
+ ; DecodePngNative
+ DecodePngNative:
+     push rbp
+@@ -1790,6 +1881,8 @@
+     mov qword [rbp-440],0          ; budget blocs inflate (pose a IDAT)
+     mov qword [rbp-456],0          ; budget symboles (pose a IDAT)
+     mov qword [rbp-464],0          ; drapeau budget depasse
++    mov qword [rbp-472],0          ; table multi-symbole (0=off)
++    mov qword [rbp-480],0          ; multi actif ce bloc
+     cmp rdx,33554432               ; budget recuperation :
+     ja .recbudgetcap               ; min(8*taille fichier+4 Mio, 256 Mio)
+     mov rax,rdx
+@@ -2167,6 +2260,16 @@
+     mov rcx,[rcx+INF_WORKPTR]
+     add rcx,PNG_RAW
+     mov [rbp-152],rcx
++    ; v45 : table multi-symbole inflate @work+16384 (8 Kio qwords,
++    ; zone libre entre longueurs et brut), grandes images seulement
++    ; (brut>=256 Kio) pour ne pas penaliser les petites PNG.
++    cmp qword [rbp-160],262144
++    jb .mtaboff
++    mov rax,[rbp-32]
++    mov rax,[rax+INF_WORKPTR]
++    add rax,PNG_MTAB
++    mov [rbp-472],rax
++.mtaboff:
+     ; budgets inflate : blocs <= 8192+min(brut>>12,24576),
+     ; symboles <= brut+blocs+4096 (compteurs decrements)
+     mov rax,[rbp-160]
+@@ -2214,6 +2317,10 @@
+     js .budgetfail
+     mov rcx,[rbp-32]              ; budget central : HuffBuild/bloc
+     mov edx,16384
++    cmp qword [rbp-472],0
++    je .blkcharge
++    mov edx,32768                  ; + construction table multi
++.blkcharge:
+     call BudgetCharge
+     test eax,eax
+     jz .failret
+@@ -2303,6 +2410,7 @@
+     inc rcx
+     jmp .storedloop
+ .fixed:
++    mov qword [rbp-328],288        ; HLIT (score multi)
+     mov rcx,[rbp-32]
+     mov rcx,[rcx+INF_WORKPTR]
+     lea rdi,[rcx+12288]
+@@ -2487,6 +2595,58 @@
+     mov r8,[rbp-336]
+     call HuffBuild
+ .compressed:
++    ; v45 : construire la table multi-symbole 10 bits (1024 entrees)
++    ; seulement si les codes sont courts : longueur moyenne
++    ; ponderee Kraft E=sum(2^-len*len)/sum(2^-len) <= 6 bits
++    ; (filtre None/photo brut : E~7,6, multi perdant mesure).
++    mov qword [rbp-480],0          ; multi actif ce bloc ?
++    cmp qword [rbp-472],0
++    je .mtabskip
++    mov rdx,[rbp-32]
++    mov rdx,[rdx+INF_WORKPTR]
++    add rdx,12288                  ; longueurs litlen
++    xor r8,r8                      ; sumW
++    xor r9,r9                      ; sumWL
++    xor r11d,r11d
++.mtabscore:
++    cmp r11,[rbp-328]
++    jae .mtabscoredone
++    movzx eax,byte [rdx+r11]
++    test eax,eax
++    jz .mtabscorenext
++    cmp eax,15
++    ja .mtabscorenext
++    mov ecx,15
++    sub ecx,eax
++    mov r10d,1
++    shl r10d,cl
++    add r8,r10
++    imul r10,rax
++    add r9,r10
++.mtabscorenext:
++    inc r11
++    jmp .mtabscore
++.mtabscoredone:
++    cmp r8,32768
++    jne .mtabskip                  ; code incomplet/sur-souscrit :
++                                   ; index decale != peek reel, repli
++    lea rax,[r8+r8*2]
++    shl rax,1                      ; 6*sumW
++    cmp r9,rax
++    ja .mtabskip
++    mov rax,[rbp-472]
++    mov [rbp-480],rax
++    mov r10,[rbp-472]
++    mov rdi,[rbp-32]
++    mov rdi,[rdi+INF_WORKPTR]      ; table lit @+0
++    mov qword [rbp-360],0
++.mtabbuild:
++    mov rcx,[rbp-360]
++    call PngMultiBuildOne
++    inc qword [rbp-360]
++    cmp qword [rbp-360],1024
++    jb .mtabbuild
++.mtabskip:
+     ; v20 : boucle inflate en registres (voir PngRefillReg pour l'etat).
+     ; Lookahead 10 bits inline, aucun appel par symbole dans le cas
+     ; courant ; repli canonique bit a bit pour les codes >10 bits.
+@@ -2509,17 +2669,16 @@
+     mov rdi,[rdi+INF_WORKPTR]
+     add rdi,HUFF_LIT               ; table lit, dist a +4096
+ .cloop:
+-    ; v43 : ensure 32 bits. Un symbole lit (<=10) + 3 litteraux de
+-    ; batch, ou un match complet (extra<=5 + dist<=10 + extra<=13
+-    ; = 28) tiennent sans re-controle de refill. Budget symboles
+-    ; supprime : prouve redondant (chaque lit/match avance la sortie
+-    ; bornee par la taille brute exacte, EOB compte par bloc borne ;
+-    ; symboles <= brut+blocs+1 < budget brut+blocs+4096, detail 32
+-    ; inatteignable par cette voie, semantique inchangee).
++    ; v43/v45 : ensure 40 bits si multi actif (4 entrees <=40),
++    ; sinon ensure 32 d'origine (batch 4 litteraux). Un match
++    ; complet (extra<=5 + dist<=10 + extra<=13 = 28) tient aussi.
++    ; Budget symboles supprime, prouve redondant (v43).
++    cmp qword [rbp-480],0
++    jne .cloop40
+     cmp r14,32
+     jae .clitpeek
+     cmp rsi,4
+-    jb .clitrefill32
++    jb .clooprefillslow32
+     mov rax,[r12-8]
+     mov eax,[rax+r15]
+     mov ecx,r14d
+@@ -2529,12 +2688,46 @@
+     add r15,4
+     sub rsi,4
+     jmp .clitpeek
+-.clitrefill32:
++.clooprefillslow32:
+     mov ecx,32
+     call PngRefillReg
+     cmp r14,32
+     jae .clitpeek
+-    ; fin de flux : peek prudent (bits reels <32), voie lente
++    jmp .clitprudent
++.cloop40:
++    cmp r14,40
++    jae .cmultientry
++    cmp rsi,4
++    jb .clooprefillslow
++    cmp r14,32
++    ja .clooprefill24
++    mov rax,[r12-8]
++    mov eax,[rax+r15]
++    mov ecx,r14d
++    shl rax,cl
++    or r13,rax
++    add r14,32
++    add r15,4
++    sub rsi,4
++    jmp .cloop
++.clooprefill24:
++    mov rax,[r12-8]
++    mov eax,[rax+r15]
++    and eax,0x00FFFFFF
++    mov ecx,r14d
++    shl rax,cl
++    or r13,rax
++    add r14,24
++    add r15,3
++    sub rsi,3
++    jmp .cloop
++.clooprefillslow:
++    mov ecx,40
++    call PngRefillReg
++    cmp r14,40
++    jae .cmultientry
++.clitprudent:
++    ; fin de flux : peek prudent (bits reels <40), voie lente
+     mov rax,r13
+     and eax,1023
+     movzx edx,word [rdi+rax*2+1408]
+@@ -2555,6 +2748,138 @@
+     je .cfail
+     mov edx,eax
+     jmp .clitdone
++; v45 : decode multi-symbole, table 10 bits construite par bloc.
++; Entree qword : bas = bytes a stocker (byte0..2, overshoot zero),
++; haut = total(4b)|count(2b)<<4|match<<6|matchlen(9b)<<7.
++; Entree 0 = repli symbole unique (code long/EOB/match sans extra
++; tenant dans les 10 bits). Codes lit courts (PIL/ComfyUI : 2-5
++; bits dominants) => ~2,1 litteraux/entree mesures. Deroule x4 :
++; ensure40 + garde rbx+16<=fin une fois pour 4 entrees.
++.cmultientry:
++    cmp qword [rbp-480],0
++    je .clitpeek
++    lea rax,[rbx+16]
++    cmp rax,[rbp-376]
++    ja .clitpeek
++    mov r10,[rbp-480]
++    mov ecx,r13d
++    and ecx,1023
++    mov rax,[r10+rcx*8]
++    test rax,rax
++    jz .cmultifallback
++    mov [rbx],eax                  ; bytes, overshoot garde +16
++    shr rax,32
++    mov ecx,eax
++    and ecx,15
++    shr r13,cl
++    sub r14,rcx
++    shr eax,4
++    mov edx,eax
++    and edx,3
++    add rbx,rdx
++    test eax,4                     ; match (bit6>>4)
++    jnz .cmultimatch
++    mov ecx,r13d
++    and ecx,1023
++    mov rax,[r10+rcx*8]
++    test rax,rax
++    jz .cmultifallback
++    mov [rbx],eax                  ; bytes, overshoot garde +16
++    shr rax,32
++    mov ecx,eax
++    and ecx,15
++    shr r13,cl
++    sub r14,rcx
++    shr eax,4
++    mov edx,eax
++    and edx,3
++    add rbx,rdx
++    test eax,4                     ; match (bit6>>4)
++    jnz .cmultimatch
++    mov ecx,r13d
++    and ecx,1023
++    mov rax,[r10+rcx*8]
++    test rax,rax
++    jz .cmultifallback
++    mov [rbx],eax                  ; bytes, overshoot garde +16
++    shr rax,32
++    mov ecx,eax
++    and ecx,15
++    shr r13,cl
++    sub r14,rcx
++    shr eax,4
++    mov edx,eax
++    and edx,3
++    add rbx,rdx
++    test eax,4                     ; match (bit6>>4)
++    jnz .cmultimatch
++    mov ecx,r13d
++    and ecx,1023
++    mov rax,[r10+rcx*8]
++    test rax,rax
++    jz .cmultifallback
++    mov [rbx],eax                  ; bytes, overshoot garde +16
++    shr rax,32
++    mov ecx,eax
++    and ecx,15
++    shr r13,cl
++    sub r14,rcx
++    shr eax,4
++    mov edx,eax
++    and edx,3
++    add rbx,rdx
++    test eax,4                     ; match (bit6>>4)
++    jnz .cmultimatch
++    jmp .cloop
++.cmultifallback:
++    ; entree 0 : symbole unique, ensure32 d'abord (code long
++    ; 11-15 bits exige bitcnt>=15, jamais de bourrage zero)
++    cmp r14,32
++    jae .clitpeek
++    cmp rsi,4
++    jb .cmultifallbackrefill
++    mov rax,[r12-8]
++    mov eax,[rax+r15]
++    mov ecx,r14d
++    shl rax,cl
++    or r13,rax
++    add r14,32
++    add r15,4
++    sub rsi,4
++    jmp .clitpeek
++.cmultifallbackrefill:
++    mov ecx,32
++    call PngRefillReg
++    cmp r14,32
++    jae .clitpeek
++    jmp .clitprudent
++.cmultimatch:
++    mov r8d,eax
++    shr r8d,3
++    and r8d,511                    ; longueur du match
++    cmp r14,32
++    jae .cdistfast
++    cmp rsi,4
++    jb .cmultimatchrefill
++    mov [rbp-336],r8
++    mov rax,[r12-8]
++    mov eax,[rax+r15]
++    mov ecx,r14d
++    shl rax,cl
++    or r13,rax
++    add r14,32
++    add r15,4
++    sub rsi,4
++    mov r8,[rbp-336]
++    jmp .cdistfast
++.cmultimatchrefill:
++    mov [rbp-336],r8
++    mov ecx,32
++    call PngRefillReg
++    mov r8,[rbp-336]
++    cmp r14,32
++    jae .cdistfast
++    jmp .cdistpeek                 ; EOF : dist prudent, r8=len
+ .clitpeek:
+     mov rax,r13
+     and eax,1023
+@@ -2615,6 +2940,7 @@
+     add r8,rdx
+     shr r13,cl
+     sub r14,rcx
++.cdistfast:                        ; r8=len, bitcnt>=32 (dist+extra<=23)
+     mov rax,r13
+     and eax,1023
+     lea rcx,[rdi+4096]
+@@ -3232,6 +3558,7 @@
+     lea r11,[pngSpecTab4]
+ .unfspectab:
+     mov [rbp-352],r11              ; pour retour de repli
++    xor ebx,ebx                    ; v45 : serie d'echecs k=0
+ .unfspecloop:
+     lea rax,[rcx+16]
+     cmp rax,[rbp-216]
+@@ -3270,9 +3597,8 @@
+     vpabsw ymm11,ymm11             ; pc=|da+db|
+     vpabsw ymm9,ymm9               ; pa=|db|
+     vpabsw ymm10,ymm10             ; pb=|da|
+-    vpcmpgtw ymm12,ymm9,ymm10      ; pa>pb
+-    vpcmpgtw ymm13,ymm9,ymm11      ; pa>pc
+-    vpor ymm12,ymm12,ymm13
++    vpminsw ymm12,ymm10,ymm11      ; min(pb,pc)
++    vpcmpgtw ymm12,ymm9,ymm12      ; pa>min(pb,pc) = pred != a
+     vpmovmskb eax,ymm12
+     cmp rdx,3
+     jne .unfspecchk
+@@ -3286,8 +3612,9 @@
+     vmovq [r8+rcx],xmm2
+     vpextrd eax,xmm2,2
+     mov [r8+rcx+8],eax             ; 12 octets exacts
+-    mov r14d,[r8+rcx+9]            ; dernier pixel recon
+-    and r14d,0x00FFFFFF
++    shr eax,8
++    mov r14d,eax                   ; dernier pixel recon (registre)
++    xor ebx,ebx
+     test r9,r9
+     jz .unfspecadv3
+     mov r15d,[r9+rcx+9]
+@@ -3297,7 +3624,8 @@
+     jmp .unfspecloop
+ .unfspecstore4:
+     vmovdqu [r8+rcx],xmm2
+-    mov r14d,[r8+rcx+12]
++    vpextrd r14d,xmm2,3
++    xor ebx,ebx
+     test r9,r9
+     jz .unfspecadv4
+     mov r15d,[r9+rcx+12]
+@@ -3305,15 +3633,102 @@
+     add rcx,16
+     jmp .unfspecloop
+ .unfspecfallback:
+-    ; repli : boucle par pixel sur ce bloc, a/c depuis a0/prevb
++    ; v45 Jacobi : premier octet en echec (masque word, 2 bits/octet)
++    ; -> commettre les k pixels avant lui (spec exacts), 1 pixel
++    ; exact par la boucle existante, reprendre le speculatif.
++    ; Avant : repli 4 pixels exacts. Echecs k=0 repetes (pred=a
++    ; rare) : 32 pixels par-pixel puis re-essai speculatif.
++    tzcnt eax,eax
++    shr eax,1                      ; octet en echec
++    cmp rdx,4
++    je .unfjac4
++    imul eax,eax,11
++    shr eax,5                      ; k = octet/3 (octet<=11)
++    jmp .unfjac
++.unfjac4:
++    shr eax,2                      ; k = octet/4
++.unfjac:
++    test eax,eax
++    jnz .unfjaccommit
++    inc ebx
++    cmp ebx,3
++    jae .unfadapt
++    jmp .unfjacexact               ; k=0 : 1 pixel exact, a/c=a0/prevb
++.unfadapt:
++    xor ebx,ebx
++    mov rax,rdx
++    shl rax,5                      ; 32 pixels
++    add rax,rcx
++    cmp rax,[rbp-376]
++    jbe .unfadaptlim
++    mov rax,[rbp-376]
++.unfadaptlim:
++    mov r11,rax
++    jmp .unfjacexactsetup
++.unfjaccommit:
++    xor ebx,ebx
++    cmp rdx,4
++    je .unfjacstore4
++    cmp eax,1
++    je .unfjac3_1
++    cmp eax,2
++    je .unfjac3_2
++    vmovq [r8+rcx],xmm2            ; RGB k=3 : 9 octets exacts
++    vpextrd eax,xmm2,2
++    mov [r8+rcx+8],al
++    mov eax,3
++    jmp .unfjacadv
++.unfjac3_1:
++    vmovd eax,xmm2
++    mov [r8+rcx],ax
++    shr eax,16
++    mov [r8+rcx+2],al
++    mov eax,1
++    jmp .unfjacadv
++.unfjac3_2:
++    vmovd [r8+rcx],xmm2            ; RGB k=2 : 6 octets exacts
++    vpextrd eax,xmm2,1
++    mov [r8+rcx+4],ax
++    mov eax,2
++    jmp .unfjacadv
++.unfjacstore4:
++    cmp eax,1
++    je .unfjac4_1
++    cmp eax,2
++    je .unfjac4_2
++    vmovq [r8+rcx],xmm2            ; RGBA k=3 : 12 octets
++    vpextrd [r8+rcx+8],xmm2,2
++    mov eax,3
++    jmp .unfjacadv
++.unfjac4_1:
++    vmovd [r8+rcx],xmm2
++    mov eax,1
++    jmp .unfjacadv
++.unfjac4_2:
++    vmovq [r8+rcx],xmm2
++    mov eax,2
++.unfjacadv:
++    imul rax,rdx
++    add rcx,rax
++    mov rax,rcx
++    sub rax,rdx                    ; dernier pixel committe
++    mov r14d,[r8+rax]
++    test r9,r9
++    jz .unfjacmask
++    mov r15d,[r9+rax]
++.unfjacmask:
++    cmp rdx,3
++    jne .unfjacexact
++    and r14d,0x00FFFFFF
++    and r15d,0x00FFFFFF
++.unfjacexact:
++    lea r11,[rcx+rdx]              ; 1 pixel exact
++.unfjacexactsetup:
+     vmovd xmm6,r14d
+     vpmovzxbd xmm6,xmm6            ; a
+     vmovd xmm7,r15d
+     vpmovzxbd xmm7,xmm7            ; c
+     vpcmpeqd xmm15,xmm15,xmm15
+-    mov rax,rdx
+-    shl rax,2
+-    lea r11,[rcx+rax]              ; limite = fin du bloc
+     mov qword [rbp-264],1
+     jmp .unfpxloop
+ .unfspecdone:

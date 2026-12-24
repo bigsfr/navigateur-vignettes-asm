@@ -201,6 +201,38 @@
 ;    demandee par l'utilisateur. Retour brut de WinMain (entree
 ;    directe golink) ne terminait que le thread principal et
 ;    laissait watchdog/workers bloques garder le processus vivant.
+; Correctifs post-v44 (log Jerome v44 : 21 lignes "capture souris
+; coincee liberee par watchdog UI" en grappes jusqu'a 10, 92 lignes
+; "molette bloquee" ; sans bump de version, integration parent) :
+; 1. Le watchdog UI du timer grille 16 ms liberait la capture des que
+;    bouton relache + GetCapture==grille + dragCandidate==0, sans
+;    pouvoir distinguer NOTRE capture de celle du SYSTEME : la grille
+;    est WS_VSCROLL, le tracking scrollbar (thumb/fleches/piste) pose
+;    la capture sur la grille, et la boucle modale OLE aussi. Liberer
+;    cette capture casse le tracking en cours (scroll percu bloque) ;
+;    le systeme la repose, le timer la relibere 16 ms plus tard :
+;    grappes de lignes identiques. De plus la branche dragCandidate
+;    !=0 liberait sans meme verifier GetCapture (capture d'un autre
+;    controle du thread possible). Correctif a la source : plus
+;    AUCUNE capture souris par l'application (SetCapture retire du
+;    clic, ReleaseCapture/GetCapture/GetAsyncKeyState retires partout,
+;    watchdog capture supprime du timer). Le seuil drag 4 px est
+;    intra-fenetre : WM_MOUSEMOVE verifie deja MK_LBUTTON et desarme
+;    si relache ; WM_MOUSELEAVE (TrackMouseEvent arme au clic)
+;    desarme si le pointeur sort de la grille bouton enfonce, donc
+;    aucun candidat perime ne peut demarrer un drag au retour avec
+;    un autre appui. Desarmements : relache, sortie grille,
+;    WM_CAPTURECHANGED, perte de focus, double-clic, Echap, nouveau
+;    clic, changement de dossier (StartScan). Drag OLE copie, molette
+;    scroll et Ctrl+molette zoom inchanges.
+; 2. "molette bloquee" etait journalisee a chaque cran en butee
+;    (92/92 dans le log : scrollY=0 delta>0 ou scrollY=maxScrollY
+;    delta<0, dragCandidate=0) : fin de scroll normale, pas un
+;    blocage. Butées silencieuses desormais ; seule une molette sans
+;    effet HORS butee (pixels != 0, maxScrollY > 0, scrollY inchange
+;    alors qu'il reste de la course dans le sens demande) est
+;    journalisee, UNE fois par episode (wheelStuckLogged, rearme des
+;    que scrollY bouge : ApplyScroll ou clamp UpdateScroll).
 ; Convention interne : push rbp / mov rbp,rsp / sub rsp,N (N multiple de 16)
 ; => rsp%16==0 avant tout call. Registres sauves en slots locaux, jamais de
 ; push asymetrique. Aucun registre volatil relu apres un call.
@@ -211,7 +243,7 @@
 BITS 64
 default rel
 
-%define APP_VERSION "v44" ; source unique titre/log/exe
+%define APP_VERSION "v45" ; source unique titre/log/exe
 %define RENDER_VERSION 42 ; v43 pixels inchanges, cache conserve
 %define MAXENT 16384
 %define ENTRY_SIZE 384
@@ -246,6 +278,9 @@ default rel
 %define MK_LBUTTON 0x0001
 %define VK_ESCAPE 0x1B
 %define WM_MOUSEWHEEL 0x020A
+%define WM_MOUSELEAVE 0x02A3
+%define WM_KILLFOCUS 0x0008
+%define TME_LEAVE 0x00000002
 %define WM_VSCROLL 0x0115
 %define SB_VERT 1
 %define SIF_RANGE 0x0001
@@ -336,7 +371,7 @@ extern GetFileSizeEx, GetDIBits
 extern ShellExecuteA
 extern OleInitialize, DoDragDrop
 extern GlobalAlloc, GlobalLock, GlobalUnlock, GlobalFree
-extern MultiByteToWideChar, SetCapture, ReleaseCapture, GetCapture, GetAsyncKeyState
+extern MultiByteToWideChar, TrackMouseEvent
 extern QueryPerformanceCounter, QueryPerformanceFrequency
 extern CreateDirectoryA, DeleteFileA
 extern InitCommonControlsEx
@@ -355,7 +390,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur-",APP_VERSION,".log",0
 szLogOld db "navigateur-",APP_VERSION,".log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 343 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF/PCX/PSD-PDD-PSB/PSP/DXF, v44 molette watchdog UI (capture coincee liberee bouton relache, WM_CAPTURECHANGED desarme drag, molette bloquee journalisee) + extensions pnm/pes/jps (PNM Netpbm P1-P7, PES miniature PEC, JPS JPEG stereo vue gauche ; 343 formats, 431 extensions), v43 perf (JPEG baseline multi-symbole 12 bits tail denom>=4, PNG copie matchs large+inflate batch+Paeth speculatif, cache v41/v42 accepte rendu gele 42, workers clamp coeurs 1-4 BELOW_NORMAL priorite visible tous dossiers, cache RAM 2048/256Mio, store temporaire), v41 formats (BMP 1/4/8/16/24/32 RLE8/RLE4 bitfields bmpfix.inc detail39, IAF dword1=1 IT020S/IT023S + BMP internes 4bpp/RLE, PCX 1/2/4/8bpp + 24/32 pcxpsd.inc detail41, PSD/PDD/PSB composite brut/RLE/ZIP detail42, PSP couches/composite/miniature/JPEG psp.inc detail43, DXF ASCII/binaire LINE/CIRCLE/ARC/POLYLINE/TEXT dxf.inc detail40, SVG texte Noto + stroke-dasharray menu.svg), v42 perf JPEG (entropie combinee, baseline tail, progressif compact+masque PDEP, scan registres, bit-identique, progressif ratio 0,59-0,70) + formats1 Netpbm P1-P7/XBM/XPM/PICON/WBMP/RAS/SGI/XWD detail50 + formats2 HDR/DDS BC1-5/PCD/PES/MNG/PICT detail60 + TIFF LZW/predictor/JPEG-comp7 + EPS texte refus detail37/2 + JP2/JXL placeholder raison7 detail70/71 + dispatch v41 repare (PSD/PSP/PCX joignables) + bilan detail 0-79, v40 nearest-neighbor pixelise (seuil max(w,h)<=128 ou ext ani/ico/cur/gra/pi/iaf : upscale facteur entier, downscale nearest, peinture COLORONCOLOR, cache rendu 42 ; grandes photos bilineaire/HALFTONE inchangees), v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v44.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log versionne (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 343 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF/PCX/PSD-PDD-PSB/PSP/DXF, v45 capture molette corrigee a la source (plus aucune API capture : watchdog v44 supprime car il liberait la capture systeme scrollbar/OLE en boucle, SetCapture clic retire, TrackMouseEvent WM_MOUSELEAVE desarme drag, butees molette silencieuses, anomalie hors butee journalisee 1 fois par episode) + perf PNG grandes images (inflate multi-symbole 10 bits <=3 litteraux+match, Paeth/Sub Jacobi adaptatif, bit-identique, ComfyUI 4096 ratio 0,66, photo 1920 ratio 0,68) + v44 extensions pnm/pes/jps (343 formats, 431 extensions), v43 perf (JPEG baseline multi-symbole 12 bits tail denom>=4, PNG copie matchs large+inflate batch+Paeth speculatif, cache v41/v42 accepte rendu gele 42, workers clamp coeurs 1-4 BELOW_NORMAL priorite visible tous dossiers, cache RAM 2048/256Mio, store temporaire), v41 formats (BMP 1/4/8/16/24/32 RLE8/RLE4 bitfields bmpfix.inc detail39, IAF dword1=1 IT020S/IT023S + BMP internes 4bpp/RLE, PCX 1/2/4/8bpp + 24/32 pcxpsd.inc detail41, PSD/PDD/PSB composite brut/RLE/ZIP detail42, PSP couches/composite/miniature/JPEG psp.inc detail43, DXF ASCII/binaire LINE/CIRCLE/ARC/POLYLINE/TEXT dxf.inc detail40, SVG texte Noto + stroke-dasharray menu.svg), v42 perf JPEG (entropie combinee, baseline tail, progressif compact+masque PDEP, scan registres, bit-identique, progressif ratio 0,59-0,70) + formats1 Netpbm P1-P7/XBM/XPM/PICON/WBMP/RAS/SGI/XWD detail50 + formats2 HDR/DDS BC1-5/PCD/PES/MNG/PICT detail60 + TIFF LZW/predictor/JPEG-comp7 + EPS texte refus detail37/2 + JP2/JXL placeholder raison7 detail70/71 + dispatch v41 repare (PSD/PSP/PCX joignables) + bilan detail 0-79, v40 nearest-neighbor pixelise (seuil max(w,h)<=128 ou ext ani/ico/cur/gra/pi/iaf : upscale facteur entier, downscale nearest, peinture COLORONCOLOR, cache rendu 42 ; grandes photos bilineaire/HALFTONE inchangees), v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v45.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log versionne (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -398,8 +433,7 @@ szFmtBilanAutres db "autres=%u ",0
 szFmtBilanDistinct db "(extensions distinctes>=%u)",13,10,0
 szSansExt db "(sans)",0
 szFmtTarget db "perf objectif 200/s : budget decode+cache+store <= 20000 us/vignette/thread (4 threads), mesure=%u us",13,10,0
-szFmtWheelBlocked db "molette bloquee : delta=%d scrollY=%d maxScrollY=%d count=%d dragCandidate=%d (capture/focus liberes si bouton relache)",13,10,0
-szWheelCaptureFreed db "molette : capture souris coincee liberee par watchdog UI (bouton relache)",13,10,0
+szFmtWheelStuck db "molette sans effet hors butee (anomalie, 1 fois par episode) : delta=%d scrollY=%d maxScrollY=%d count=%d dragCandidate=%d",13,10,0
 szFmtPerfRoute db "perf us/vignette par voie : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u",13,10,0
 szFmtPerfRate db "perf debit par voie vignettes/s : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u (workers, hors peinture)",13,10,0
 szFmtPerf db "perf : %u vignettes decodees, %u ms, %u vignettes/s, cache RAM ~%u Mio, premier affichage %u ms",13,10,0
@@ -539,6 +573,7 @@ gridPageRows resd 1
 maxScrollY resd 1
 wheelRem resd 1
 zoomRem resd 1                  ; v38 reste Ctrl+molette (delta < 120)
+wheelStuckLogged resd 1         ; post-v44 anomalie molette deja journalisee (episode)
 backDC resq 1
 backBmp resq 1
 backOld resq 1
@@ -8807,6 +8842,7 @@ StartScan:
     sub rsp,128
     cmp dword [closing],0
     jne .done                   ; aucun nouveau scan pendant la fermeture
+    mov dword [dragCandidate],0 ; post-v44 changement de dossier : candidat drag de l'ancien dossier desarme
     ; post-v29 : bilan partiel de la generation interrompue avant
     ; d'incrementer generation (compteurs encore ceux de l'ancien
     ; dossier ; revendication perfLogged, aucun doublon si le perf
@@ -9190,10 +9226,12 @@ UpdateScroll:
     cmp dword [scrollY],eax
     jle .clamp2
     mov [scrollY],eax
+    mov dword [wheelStuckLogged],0 ; scroll a bouge : episode anomalie clos
 .clamp2:
     cmp dword [scrollY],0
     jge .si
     mov dword [scrollY],0
+    mov dword [wheelStuckLogged],0 ; scroll a bouge : episode anomalie clos
 .si:
     lea rdi,[rbp-128]
     mov dword [rdi],28
@@ -9276,6 +9314,7 @@ ApplyScroll:
     cmp eax,[scrollY]
     je .done
     mov [scrollY],eax
+    mov dword [wheelStuckLogged],0 ; scroll a bouge : episode anomalie clos
     mov [rbp-16],rax
     mov rcx,[hwndGrid]
     mov edx,SB_VERT
@@ -10188,7 +10227,11 @@ GridProc:
     cmp edx,WM_LBUTTONUP
     je .lup
     cmp edx,0x0215
-    je .capturechanged
+    je .disarmdrag              ; WM_CAPTURECHANGED (capture systeme/OLE, jamais la notre)
+    cmp edx,WM_MOUSELEAVE
+    je .disarmdrag
+    cmp edx,WM_KILLFOCUS
+    je .disarmdrag
     cmp edx,0x0203
     je .dbl
     cmp edx,WM_VSCROLL
@@ -10218,14 +10261,15 @@ GridProc:
 .mousemove:
     ; v38 drag : candidat arme au clic, seuil 4 px franchi bouton
     ; enfonce => DoDragDrop (boucle modale OLE). Sous le seuil, rien :
-    ; clic, selection et double-clic intacts.
+    ; clic, selection et double-clic intacts. Post-v44 : aucune
+    ; capture souris (seuil intra-fenetre) ; bouton relache vu ici ou
+    ; sortie de grille (WM_MOUSELEAVE) desarme le candidat.
     cmp dword [dragCandidate],0
     je .mmfocus
     mov rax,[rbp-24]
     test eax,MK_LBUTTON
     jnz .mmdragcheck
     mov dword [dragCandidate],0
-    call ReleaseCapture
     jmp .mmfocus
 .mmdragcheck:
     mov rax,[rbp-32]
@@ -10238,7 +10282,6 @@ GridProc:
     test eax,eax
     jz .mmfocus
     mov dword [dragCandidate],0
-    call ReleaseCapture
     mov rcx,[rbp-8]
     xor edx,edx
     xor r8d,r8d
@@ -10260,23 +10303,12 @@ GridProc:
     leave
     ret
 .gtimer:
-    ; v44 watchdog UI : capture coincee (clic/drag puis relache hors
-    ; fenetre) = molette morte. Bouton relache => on libere.
-    mov ecx,1
-    call GetAsyncKeyState
-    test eax,eax
-    js .gtwatchdone
-    cmp dword [dragCandidate],0
-    jne .gtfree
-    call GetCapture
-    cmp rax,[rbp-8]
-    jne .gtwatchdone
-.gtfree:
-    mov dword [dragCandidate],0
-    call ReleaseCapture
-    lea rcx,[szWheelCaptureFreed]
-    call LogLine
-.gtwatchdone:
+    ; Post-v44 : AUCUN watchdog capture ici. L'application ne pose
+    ; jamais de capture souris ; une capture sur la grille appartient
+    ; au systeme (tracking scrollbar WS_VSCROLL) ou a OLE, la liberer
+    ; depuis ce timer 16 ms cassait le scroll en cours en boucle
+    ; (log v44, grappes de "capture coincee liberee"). Le candidat
+    ; drag se desarme sur relache/sortie/focus/Echap/dossier.
     ; coalescence : zone sale unie toutes les 16 ms ; v24 drapeau
     ; needPaint (pose par les workers) consomme toutes les ~96 ms en
     ; invalidation COMPLETE : repeinture progressive garantie meme si
@@ -10476,12 +10508,32 @@ GridProc:
     call ApplyScroll
     mov eax,[scrollY]
     cmp rax,[rbp-72]
-    jne .wheeldone
+    jne .wheeldone              ; scroll a bouge (episode anomalie rearme dans ApplyScroll)
     cmp qword [rbp-64],0
-    je .wheeldone
+    je .wheeldone               ; delta haute resolution accumule, pas encore un pixel
     cmp dword [maxScrollY],0
-    je .wheeldone
-    lea rcx,[szFmtWheelBlocked]
+    je .wheeldone               ; tout tient dans la fenetre, rien a defiler
+    ; Post-v44 : butee normale silencieuse (log v44 : 92/92 des
+    ; "molette bloquee" etaient scrollY=0 delta>0 ou
+    ; scrollY=maxScrollY delta<0). Pixels demandes [rbp-64] > 0 =
+    ; vers le haut, < 0 = vers le bas.
+    cmp qword [rbp-64],0
+    jg .wboundup
+    mov eax,[scrollY]
+    cmp eax,[maxScrollY]
+    jae .wheeldone              ; deja en bas : fin de scroll normale
+    jmp .wheelstuck
+.wboundup:
+    cmp dword [scrollY],0
+    jle .wheeldone              ; deja en haut : fin de scroll normale
+.wheelstuck:
+    ; Sans effet alors qu'il reste de la course : anomalie reelle,
+    ; journalisee une seule fois par episode (rearmee quand scrollY
+    ; bouge, voir ApplyScroll/UpdateScroll).
+    cmp dword [wheelStuckLogged],0
+    jne .wheeldone
+    mov dword [wheelStuckLogged],1
+    lea rcx,[szFmtWheelStuck]
     mov rdx,[rbp-40]
     mov r8d,[scrollY]
     mov r9d,[maxScrollY]
@@ -10569,14 +10621,24 @@ GridProc:
     cmp eax,[count]
     jae .inv2
     mov [selIndex],eax
-    ; v38 : arme le candidat drag (seuil verifie au WM_MOUSEMOVE)
+    ; v38 : arme le candidat drag (seuil verifie au WM_MOUSEMOVE).
+    ; Post-v44 : pas de SetCapture (seuil 4 px intra-fenetre, la
+    ; capture sur la grille est celle du systeme pour la scrollbar).
+    ; TrackMouseEvent arme WM_MOUSELEAVE : sortie de grille bouton
+    ; enfonce = candidat desarme, aucun drag perime au retour.
     mov eax,[rbp-40]
     mov [dragStartX],eax
     mov eax,[rbp-48]
     mov [dragStartY],eax
     mov dword [dragCandidate],1
-    mov rcx,[rbp-8]
-    call SetCapture
+    lea rdi,[rbp-288]           ; TRACKMOUSEEVENT 24 octets, cadre 320
+    mov dword [rdi],24          ; cbSize
+    mov dword [rdi+4],TME_LEAVE
+    mov rax,[rbp-8]
+    mov [rdi+8],rax             ; hwndTrack = grille
+    mov dword [rdi+16],0        ; dwHoverTime
+    lea rcx,[rbp-288]
+    call TrackMouseEvent
 .inv2:
     mov rcx,[rbp-8]
     xor edx,edx
@@ -10585,7 +10647,10 @@ GridProc:
     xor eax,eax
     leave
     ret
-.capturechanged:
+.disarmdrag:
+    ; WM_CAPTURECHANGED / WM_MOUSELEAVE / WM_KILLFOCUS : candidat
+    ; drag desarme, rien d'autre (aucune capture a liberer, elle
+    ; n'est jamais la notre).
     mov dword [dragCandidate],0
     xor eax,eax
     leave
@@ -10593,11 +10658,11 @@ GridProc:
 .lup:
     ; relache sous le seuil : simple clic, candidat desarme
     mov dword [dragCandidate],0
-    call ReleaseCapture
     xor eax,eax
     leave
     ret
 .dbl:
+    mov dword [dragCandidate],0 ; double-clic : aucun drag sur le 2e appui
     cmp dword [scanQuiesce],0
     jne .inv
     mov eax,[selIndex]

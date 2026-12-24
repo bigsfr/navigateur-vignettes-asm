@@ -91,7 +91,7 @@ szDragOleFail db "drag : OleInitialize a echoue, drag and drop desactive pour la
 szDragBuildFail db "drag : ECHEC construction CF_HDROP, drag annule proprement",13,10,0
 
 section .bss
-dragCandidate resd 1            ; bouton enfonce sur une cellule, seuil pas franchi
+dragCandidate resd 1            ; bouton enfonce sur une cellule, seuil pas franchi (post-v44 sans capture souris)
 dragStartX resd 1
 dragStartY resd 1
 oleReady resd 1                 ; OleInitialize OK : drag autorise
@@ -698,7 +698,9 @@ BuildHDrop:
 
 ; --- Lancement du drag (thread UI uniquement) ----------------------------------
 ; StartDrag : fichier de selIndex, effet copie uniquement, boucle modale
-; DoDragDrop. Appele apres franchissement du seuil, capture relachee.
+; DoDragDrop. Appele apres franchissement du seuil intra-fenetre ;
+; l'application ne pose aucune capture souris (post-v44), OLE gere la
+; sienne pendant sa boucle modale.
 StartDrag:
     push rbp
     mov rbp,rsp
