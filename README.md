@@ -1,3 +1,15 @@
+# Navigateur de vignettes — v36 (fix corruption VP8 violet)
+
+**Cause prouvée** : au macrobloc skippé (`mb_no_skip_coeff=1`,
+encodeurs méthode 0/1/2), le reset des contextes d'entropie
+oubliait le contexte Y2 (index 8) ; le contexte périmé
+désynchronisait les tokens, chroma violette. Correctif une
+ligne dans `vp8.inc` (reset 0..8). Corpus élargi 275 fichiers
+libwebp (partitions 1/2/4/8, segments, qualités 0–100, méthodes
+0–6, dimensions non multiples de 16, alpha) : 49 corrompus
+MAE 11–82 avant, **max MAE 0,067 après**, fuzz 600 mutations
+0 crash/timeout.
+
 # Navigateur de vignettes — v35 (WebP lossy VP8 maison)
 
 **Décodeur VP8 keyframe intra complet, 100 % assembleur Haswell,

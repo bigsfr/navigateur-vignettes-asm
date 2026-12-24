@@ -2575,14 +2575,14 @@ DecodeVp8Native:
     mov rax,[rbp-420]
     cmp byte [rax+1],0
     je .noskipmb
-    ; reset ctx 0..7
+    ; reset ctx 0..8 (Y2 inclus, v36)
     mov rax,[rbp-348]
     mov rcx,[rbp-404]
     imul rcx,9
     add rax,rcx
     xor ecx,ecx
 .skipreset:
-    cmp ecx,8
+    cmp ecx,9
     jae .skipresetdone
     mov byte [rax+rcx],0
     lea rdx,[rbp-965]

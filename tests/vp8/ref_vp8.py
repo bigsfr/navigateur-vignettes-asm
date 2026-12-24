@@ -370,8 +370,8 @@ def decode_mb(f,td,mx,my,mb,above_ctx,left_ctx):
     predict_mb_plane(f.U,f.pw//2,mx*8,my*8,8,mb['uvmode'])
     predict_mb_plane(f.V,f.pw//2,mx*8,my*8,8,mb['uvmode'])
     if mb['skip']:
-        # reset contexts except Y2 preserved
-        for i in range(8): above_ctx[i]=0; left_ctx[i]=0
+        # reset contexts Y2 reset v36
+        for i in range(9): above_ctx[i]=0; left_ctx[i]=0
         if ymode==4:
             # B_PRED prediction still needed subblock by subblock (no residue)
             for j in range(16):
