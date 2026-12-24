@@ -44,7 +44,13 @@ check(BLOCKED_AFTER == 10000, "seuil blocage 10 s")
 check(REMINDER == 60000, "rappel blocage 60 s")
 check(BLINK_MS == 3000, "fenetre progres voyant 3 s")
 check(0 < CLOSE_GRACE <= CLOSE_WD <= 1000, "attentes fermeture bornees <= 1 s")
-check('%define APP_VERSION "v30"' in ASM, "version non bumpee (v30)")
+m = re.search(r'^%define APP_VERSION "([^"]+)"', ASM, re.M)
+check(m is not None, "APP_VERSION absent")
+APP_VERSION = m.group(1) if m else ""
+check(APP_VERSION == "v35", f"version attendue v35, trouvee {APP_VERSION}")
+BUILD_BAT = (ROOT / "build.bat").read_text()
+check(f"navigateur-vignettes-{APP_VERSION}.exe" in BUILD_BAT,
+      "build.bat desynchronise de APP_VERSION")
 check(not re.search(r"(call|extern[^\n]*) TerminateThread", ASM), "aucun appel TerminateThread")
 
 # --- 2. mapping snapshot -> en cours, les 4 workers -------------------
@@ -53,6 +59,7 @@ check("lea rcx,[rbp-64]" in ASM and "mov [rcx+r10*8],rax" in ASM, "idx base -64"
 check("lea rcx,[rbp-96]" in ASM, "duree base -96")
 current = block(".current:", ".blockedcheck:")
 current = current[current.index("lea rcx,[szFmtCurrent]"):]
+current = current[:current.index("call LogFmt12")]
 offsets = [int(x) for x in re.findall(r"mov rax,\[rbp-(\d+)\]", current)]
 check(offsets == [64, 96, 56, 88, 48, 80, 40, 72],
       f"offsets en cours w0..w3 idx/duree : {offsets}")
@@ -196,7 +203,7 @@ with tempfile.TemporaryDirectory() as td:
     check(r.returncode == 0, f"NASM win64 : {r.stderr}")
     check(obj.stat().st_size > 100000, "objet produit")
     warns = [l for l in r.stderr.splitlines() if "warning" in l]
-    print(f"nasm win64 OK, {len(warns)} warnings (preexistants v30 : "
+    print(f"nasm win64 OK, {len(warns)} warnings (attendus : "
           "INVALID_HANDLE_VALUE / CW_USEDEFAULT)")
 
 print(f"OK {CHECKS} checks : voyant 4 etats, mapping w0-w3, "

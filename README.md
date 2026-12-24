@@ -888,7 +888,20 @@ dans le log, constante d'expansion d'arbre TVN_ITEMEXPANDINGA = -405.
   prioritaire visible d'abord.
 
 ## Compilation
-`build.bat` (NASM + GoLink), ou lien mingw/MSVC documenté en tête de main.asm.
+Sous Windows, depuis la racine du dépôt, le chemin supporté est NASM
+plus GoLink. Vérifiez que `nasm` et `golink` sont dans `PATH`, puis
+exécutez `build.bat`. Le script assemble `main.asm`, lie les DLL
+Win64 nécessaires sans CRT, puis produit
+`navigateur-vignettes-v35.exe` dans la racine du dépôt.
+
+Pour les harnais Linux, exécutez les scripts depuis la racine du dépôt
+avec `python3` (NASM, GNU `ld`/`gcc`, Pillow et les outils cités par
+chaque sous-catalogue sont nécessaires) :
+`python3 tests/png/test_png.py`,
+`python3 tests/jpeg/test_jpeg_v30.py`,
+`python3 tests/avif/test_avif.py`, ou
+`python3 tests/svg/test_svg.py`. Les commandes détaillées et les corpus
+spécifiques sont documentés dans les `README-tests.md` sous `tests/`.
 
 
 ## v7 — défilement et anti-clignotement
@@ -1083,7 +1096,9 @@ fenêtre et dans la ligne de démarrage du log
 (`[navigateur-vignettes v13 build 2026-12-23] demarrage ...`), et
 synchronisé avec le nom de l'exécutable livré
 (`navigateur-vignettes-v13.exe`). Pour une future version, changer la
-constante et le nom d'exe suffit.
+constante suffit pour le titre et le log ; la commande de renommage du
+script `build.bat` doit aussi être mise à jour pour conserver le nom
+de l'exécutable livré synchronisé.
 Le reste inchangé : 340 formats image dont .iaf/.gra/.9xi natifs,
 images uniquement, aucun repli icône, arbre, non récursif, scroll,
 fluidité, colonnes recalculées au redimensionnement (v12).
