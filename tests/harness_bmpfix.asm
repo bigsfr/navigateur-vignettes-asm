@@ -10,6 +10,7 @@ default rel
 section .text
 global DecodeBmpRleNative
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "bmpfix.inc"
 %else
 section .bss
@@ -22,6 +23,7 @@ hdr resb 64
 section .text
 global _start
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "bmpfix.inc"
 _start:
     mov rax,[rsp]

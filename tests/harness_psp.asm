@@ -21,6 +21,7 @@ hdr resb 96
 section .text
 global DecodePspNative
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "psp.inc"
 %ifndef PSP_GUARD
 global _start

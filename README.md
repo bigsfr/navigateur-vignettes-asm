@@ -1,3 +1,42 @@
+# Navigateur de vignettes — v42 (perf JPEG + formats sample)
+
+Log : `navigateur-v42.log` (titre, log et exe en v42,
+`APP_VERSION` source unique). Cache rendu 42.
+
+**Perf JPEG** (`jpeg-perf-v42.inc`, patch intégré) :
+entropie combinée 25 bits, baseline boucle tail hors coin
+DCT, progressif coefficients compacts + masque 64 bits
+(PDEP/popcnt, raffinement en vrac hors coin), scan en
+registres, budget par MCU/ligne, skipscan AVX2.
+**Bit-identique** (hash BGRA, corpus 100/100, fuzz
+400/400). Mesures A/B entrelacées VM, thumb 160 :
+baseline ratio 0,91–0,99 (−1 à −9 %), **progressif
+0,59–0,70** (1024×768 q90 : 13,66→9,46 ms ; 2048×1536
+q98 4:4:4 : 9,86→5,82 ms). Thumb 320 progressif
+0,61–0,83. Dénominateur agressif mesuré, non activé
+(qualité). Détail : `RAPPORT-JPEG-PERF-V42.md`,
+`tests/test_jpeg_perf_v42.py`.
+
+**Nouveaux formats maison** (corpus sample Jerome) :
+`formats1.inc` Netpbm P1–P7 (PBM/PGM/PPM/PAM/PNM),
+XBM, XPM/PICON, WBMP, RAS, SGI, XWD (detail 50) ;
+`formats2.inc` HDR Radiance, DDS (masques, BC1–BC5,
+DX10 sauf BC7/BC6H refusés proprement), PCD Base,
+PES miniature PEC, MNG première image, PICT premier
+bitmap (detail 60) ; TIFF LZW + predictor 2 +
+JPEG compression 7 strip unique, EPS texte refus
+propre (detail 37, contexte 2). TGA/PSD/JPS vérifiés.
+**JP2/JXL : placeholder honnête** raison 7, detail
+70/71, plan chiffré `PLAN-JP2-JXL.md` (JP2 5–7k lignes,
+JXL 8–12k, non implémentés). Dispatch v41 réparé :
+PSD/PSP/PCX étaient injoignables par signature.
+Bilan detail étendu 0–79. Preuves :
+`tests/test_formats1_v42.py` (125 contrôles, fuzz
+1220), `test_formats2_v42.py` (96/96, fuzz 360),
+`test_formats3_v42.py` (TIFF/EPS, fuzz guard 692).
+
+---
+
 # Navigateur de vignettes — v41 (formats : PCX, PSD/PDD, PSP, DXF, BMP RLE, SVG texte)
 
 Log : `navigateur-v41.log` (titre, log et exe en v41,

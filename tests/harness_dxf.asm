@@ -22,6 +22,7 @@ default rel
 section .text
 global DecodeDxfNative
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "dxf.inc"
 %else
 section .bss
@@ -34,6 +35,7 @@ hdr resb 96
 section .text
 global _start
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "dxf.inc"
 _start:
     mov rax,[rsp]

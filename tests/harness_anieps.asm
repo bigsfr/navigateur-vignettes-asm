@@ -5,4 +5,5 @@ section .text
 global DecodeAniEpsNative
 global IafRleExpand
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "anieps.inc"

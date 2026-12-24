@@ -23,6 +23,7 @@ section .text
 global DecodePcxNative
 global DecodePsdNative
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "pcxpsd.inc"
 %else
 section .bss
@@ -35,6 +36,7 @@ hdr resb 80
 section .text
 global _start
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "pcxpsd.inc"
 _start:
     mov rax,[rsp]

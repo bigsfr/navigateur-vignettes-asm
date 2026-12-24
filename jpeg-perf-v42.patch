@@ -1,0 +1,168 @@
+--- a/decoders.inc
++++ b/decoders.inc
+@@ -3785,9 +3785,9 @@
+     mov [rbp-16],rdx
+     mov [rbp-24],r8
+     mov [rbp-32],r9
+-    mov rax,8
+-    xor edx,edx
+-    div qword [r12-128]
++    mov rax,[r12-128]
++    lea rcx,[jpgDenomToN]
++    mov eax,[rcx+rax*4]            ; v42 : n sans div par bloc
+     mov [rbp-40],rax               ; n
+     cmp rax,1
+     jne .n2check
+@@ -4643,7 +4643,12 @@
+     mov rax,[rcx+104]              ; planeBlocksX
+     imul rax,r8
+     add rax,rdx
+-    shl rax,7                      ; *64*2
++    push rcx                       ; v42 : stride compact coin garde
++    mov rcx,[r12-128]
++    lea rdx,[jpgDenomCoeffBytes]
++    mov ecx,[rdx+rcx*4]
++    imul rax,rcx
++    pop rcx
+     add rax,[rcx+96]
+     ret
+ 
+@@ -5924,7 +5929,26 @@
+     call BudgetCharge
+     test eax,eax
+     jz .fail24
+-.skipscan:
++.skipscan:                         ; v42 : recherche FF AVX2 32 o/iter
++    mov rax,[rbp-40]
++    mov rcx,[rbp-16]
++    sub rcx,rax
++    cmp rcx,32
++    jb .skipvecdone
++    mov rcx,[rbp-8]
++    vmovdqu ymm0,[rcx+rax]
++    vpcmpeqb ymm0,ymm0,[jpgFF32]
++    vpmovmskb eax,ymm0
++    test eax,eax
++    jnz .skipfound
++    add qword [rbp-40],32
++    jmp .skipscan
++.skipfound:
++    tzcnt eax,eax
++    add [rbp-40],rax
++.skipvecdone:
++    vzeroupper
++.skipscalar:
+     mov rax,[rbp-40]
+     cmp rax,[rbp-16]
+     jae .skipdone
+@@ -5952,7 +5976,7 @@
+ .skipdone:
+     jmp .markerloop
+ .sosnormal:
+-    call JpegDecodeScan
++    call JpegDecodeScanV42         ; v42 (jpeg-perf-v42.inc)
+     test eax,eax
+     jz .fail24                     ; entropie scan
+     mov qword [rbp-304],1
+@@ -6173,7 +6197,14 @@
+     je .sizeprogdone
+     mov rax,[rcx+104]
+     imul rax,[rcx+112]
+-    shl rax,7
++    mov rdx,[rbp-128]              ; v42 : coefficients compacts
++    lea r8,[jpgDenomCoeffBytes]
++    mov edx,[r8+rdx*4]
++    imul rax,rdx
++    add [rbp-376],rax
++    mov rax,[rcx+104]              ; v42 : plan masque non-nuls
++    imul rax,[rcx+112]
++    shl rax,3
+     add [rbp-376],rax
+ .sizeprogdone:
+     mov r10,[rbp-384]
+@@ -6200,6 +6231,7 @@
+     mov rcx,r10
+     call JpegCompPtr
+     mov [rbp-392],rax
++    mov qword [rax+144],0          ; v42 : masque absent par defaut
+     mov rcx,[rbp-376]
+     mov [rax+72],rcx
+     mov rax,[rax+80]
+@@ -6216,10 +6248,13 @@
+     mov [rcx+96],rax
+     mov rax,[rcx+104]
+     imul rax,[rcx+112]
+-    shl rax,7
++    mov rdx,[rbp-128]              ; v42 : coefficients compacts
++    lea r8,[jpgDenomCoeffBytes]
++    mov edx,[r8+rdx*4]
++    imul rax,rdx
+     mov [rbp-400],rax
+     cmp qword [rbp-128],8
+-    je .dczero
++    nop                            ; v42 : plan compact, zero complet
+     mov rdi,[rbp-376]
+     mov rcx,rax
+     xor eax,eax
+@@ -6239,6 +6274,20 @@
+     dec rcx
+     jmp .dczloop
+ .coeffzeroed:
++    mov rcx,[rbp-392]              ; v42 : plan masque apres coefficients
++    mov rax,[rbp-376]
++    add rax,[rbp-400]
++    mov [rcx+144],rax
++    mov rdi,rax
++    mov rax,[rcx+104]
++    imul rax,[rcx+112]
++    shl rax,3
++    mov [rbp-408],rax
++    mov rcx,rax
++    xor eax,eax
++    rep stosb
++    mov rax,[rbp-408]
++    add [rbp-400],rax
+     mov rax,[rbp-400]
+     add [rbp-376],rax
+ .assignnext:
+@@ -6343,7 +6392,7 @@
+     cmp eax,255
+     cmovg eax,edx
+     mov [rdi],al
+-    add rsi,128
++    add rsi,2                      ; v42 : stride compact denom 8
+     inc rdi
+     dec rcx
+     jmp .f1loop
+@@ -6397,9 +6446,9 @@
+     vmovdqu [rax+192],ymm0
+     vmovdqu [rax+224],ymm0
+     vzeroupper
+-    mov rax,8
+-    xor edx,edx
+-    div qword [rbp-128]
++    mov rax,[rbp-128]
++    lea rcx,[jpgDenomToN]
++    mov eax,[rcx+rax*4]            ; v42 : n sans div par bloc
+     mov [rbp-424],rax              ; n
+     mov rax,[rbp-376]
+     mov rax,[rax+24]
+@@ -6417,7 +6466,7 @@
+     cmp r11,[rbp-424]
+     jae .deqxdone
+     mov rax,r10
+-    shl rax,3
++    imul rax,[rbp-424]             ; v42 : slot compact y*n+x
+     add rax,r11
+     mov rcx,[rbp-400]
+     movsx eax,word [rcx+rax*2]
+--- a/main.asm
++++ b/main.asm
+@@ -6433,6 +6433,7 @@
+     ret
+ 
+ %include "decoders.inc"
++%include "jpeg-perf-v42.inc" ; v42 perf JPEG (apres decoders.inc)
+ %include "anieps.inc" ; IAF RLE + ANI/ICO/CUR + EPS DOS apercu TIFF + TIFF maison
+ %include "bmpfix.inc" ; v41 BMP 1/4/8/16/24/32 + RLE8/RLE4 + bitfields
+ %include "pcxpsd.inc" ; v41 PCX + PSD/PDD/PSB composite maison

@@ -10,6 +10,7 @@ global DecodeSvgNative
 global AvifParse
 global AvifIsAvif
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "webp.inc"
 %include "vp8.inc"
 %include "avif.inc"

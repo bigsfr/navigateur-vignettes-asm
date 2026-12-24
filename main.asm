@@ -211,7 +211,7 @@
 BITS 64
 default rel
 
-%define APP_VERSION "v41" ; source unique : titre fenetre + log demarrage + nom d'exe
+%define APP_VERSION "v42" ; source unique : titre fenetre + log demarrage + nom d'exe
 %define MAXENT 16384
 %define ENTRY_SIZE 384
 %define E_STATE 0
@@ -354,7 +354,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur-",APP_VERSION,".log",0
 szLogOld db "navigateur-",APP_VERSION,".log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF/PCX/PSD-PDD-PSB/PSP/DXF, v41 formats (BMP 1/4/8/16/24/32 RLE8/RLE4 bitfields bmpfix.inc detail39, IAF dword1=1 IT020S/IT023S + BMP internes 4bpp/RLE, PCX 1/2/4/8bpp + 24/32 pcxpsd.inc detail41, PSD/PDD/PSB composite brut/RLE/ZIP detail42, PSP couches/composite/miniature/JPEG psp.inc detail43, DXF ASCII/binaire LINE/CIRCLE/ARC/POLYLINE/TEXT dxf.inc detail40, SVG texte Noto + stroke-dasharray menu.svg), v40 nearest-neighbor pixelise (seuil max(w,h)<=128 ou ext ani/ico/cur/gra/pi/iaf : upscale facteur entier, downscale nearest, peinture COLORONCOLOR, cache rendu v41 ; grandes photos bilineaire/HALFTONE inchangees), v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v41.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log navigateur-v41.log (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF/PCX/PSD-PDD-PSB/PSP/DXF, v41 formats (BMP 1/4/8/16/24/32 RLE8/RLE4 bitfields bmpfix.inc detail39, IAF dword1=1 IT020S/IT023S + BMP internes 4bpp/RLE, PCX 1/2/4/8bpp + 24/32 pcxpsd.inc detail41, PSD/PDD/PSB composite brut/RLE/ZIP detail42, PSP couches/composite/miniature/JPEG psp.inc detail43, DXF ASCII/binaire LINE/CIRCLE/ARC/POLYLINE/TEXT dxf.inc detail40, SVG texte Noto + stroke-dasharray menu.svg), v42 perf JPEG (entropie combinee, baseline tail, progressif compact+masque PDEP, scan registres, bit-identique, progressif ratio 0,59-0,70) + formats1 Netpbm P1-P7/XBM/XPM/PICON/WBMP/RAS/SGI/XWD detail50 + formats2 HDR/DDS BC1-5/PCD/PES/MNG/PICT detail60 + TIFF LZW/predictor/JPEG-comp7 + EPS texte refus detail37/2 + JP2/JXL placeholder raison7 detail70/71 + dispatch v41 repare (PSD/PSP/PCX joignables) + bilan detail 0-79, v40 nearest-neighbor pixelise (seuil max(w,h)<=128 ou ext ani/ico/cur/gra/pi/iaf : upscale facteur entier, downscale nearest, peinture COLORONCOLOR, cache rendu v42 ; grandes photos bilineaire/HALFTONE inchangees), v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v42.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log versionne (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -362,7 +362,7 @@ szFmtTreeRoots db "arbre : controle cree, %u lecteurs racines inseres",13,10,0
 szFmtTreeErr db "arbre : ECHEC creation controle SysTreeView32 code=%u",13,10,0
 szFmtExpand db "arbre expansion : %s -> %u sous-dossiers",13,10,0
 szFmtStatus db "%u fichiers | %u vignettes pretes | %u echecs | scan %u ms | %u vignettes/s | dossier : %s",0
-szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir le log navigateur-v41.log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
+szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir le log navigateur-v42.log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
 szFmtAvif db "avif : %s %ux%u depth=%u chroma=%u (0 mono 1=420 2=422 3=444) item=%u octets obu=%u tuiles=%ux%u localisees=%u (phase1 parse maison, placeholder raison=7, pixels pas encore decodes)",13,10,0
 szFmtAvifErr db "avif : %s parse erreur=%u boite=%c%c%c%c pos=%u taille=%u fin=%u (placeholder raison=7, 3=bornes de boites)",13,10,0
 szFmtFail db "echec vignette (placeholder) : %s route=%c taille=%u raison=%u erreur=%u src=%ux%u sig=%08X detail=%u/0x%08X diag=%u/%u (raisons 1=ouverture 2=signature 3=decodeur 4=buffer 5=vignette 6=lecture 7=sans decodeur ; detail=sous-code|contexte<<8, sous-codes au bilan raison3)",13,10,0
@@ -385,7 +385,11 @@ szFmtBilanDetail2 db "bilan placeholders raison3 detail 16-23 : 16=%u 17=%u 18=%
 szFmtBilanDetail3 db "bilan placeholders raison3 detail 24-31 : 24=%u 25=%u 26=%u 27=%u 28=%u 29=%u 30=%u 31=%u (24 JPEG scan 25 JPEG finition 26 GIF/autre 27 WebP sans decodeur 28 WebP conteneur 29 WebP chunk tronque 30 WebP VP8L en-tete 31 WebP VP8L decode)",13,10,0
 szFmtBilanDetail4 db "bilan placeholders raison3 detail 32-39 : 32=%u 33=%u 34=%u 35=%u 36=%u 37=%u 38=%u 39=%u (32 PNG budget specifique 33 budget dur tous decodeurs 34 VP8 en-tete 35 VP8 alpha degrade 36 ANI/ICO/CUR 37 EPS/TIFF 38 IAF RLE 39 BMP)",13,10,0
 szFmtBilanDetail5 db "bilan placeholders raison3 detail 40-47 : 40=%u 41=%u 42=%u 43=%u 44=%u 45=%u 46=%u 47=%u (40 DXF 41 PCX 42 PSD/PDD 43 PSP)",13,10,0
-szBilanDetailFmts dq szFmtBilanDetail0,szFmtBilanDetail1,szFmtBilanDetail2,szFmtBilanDetail3,szFmtBilanDetail4,szFmtBilanDetail5
+szFmtBilanDetail6 db "bilan placeholders raison3 detail 48-55 : 48=%u 49=%u 50=%u 51=%u 52=%u 53=%u 54=%u 55=%u (50 formats1 Netpbm/XBM/XPM/WBMP/RAS/SGI/XWD)",13,10,0
+szFmtBilanDetail7 db "bilan placeholders raison3 detail 56-63 : 56=%u 57=%u 58=%u 59=%u 60=%u 61=%u 62=%u 63=%u (60 formats2 HDR/DDS/PCD/PES/MNG/PICT)",13,10,0
+szFmtBilanDetail8 db "bilan placeholders raison3 detail 64-71 : 64=%u 65=%u 66=%u 67=%u 68=%u 69=%u 70=%u 71=%u (70 JP2 sans decodeur 71 JXL sans decodeur)",13,10,0
+szFmtBilanDetail9 db "bilan placeholders raison3 detail 72-79 : 72=%u 73=%u 74=%u 75=%u 76=%u 77=%u 78=%u 79=%u",13,10,0
+szBilanDetailFmts dq szFmtBilanDetail0,szFmtBilanDetail1,szFmtBilanDetail2,szFmtBilanDetail3,szFmtBilanDetail4,szFmtBilanDetail5,szFmtBilanDetail6,szFmtBilanDetail7,szFmtBilanDetail8,szFmtBilanDetail9
 szBilanExtHead db "bilan placeholders par extension : ",0
 szFmtBilanExt db ".%s=%u ",0
 szFmtBilanExtSans db "%s=%u ",0
@@ -2037,7 +2041,7 @@ CacheLoad:
     mov rax,[rbp-64]
     cmp dword [rax],0x3831564E
     jne .fail
-    cmp dword [rax+16],41         ; v40 rendu nearest : cache v39 flou rejete
+    cmp dword [rax+16],42         ; v42 rendu (formats+JPEG perf) : cache v39 flou rejete
     jne .fail
     mov eax,[rax+4]
     mov [rbp-32],rax
@@ -2135,7 +2139,7 @@ CacheStore:
     mov [rax+8],ecx
     mov ecx,[thumbSize]
     mov [rax+12],ecx
-    mov dword [rax+16],41         ; v40 version de rendu (nearest pixel)
+    mov dword [rax+16],42         ; v42 version de rendu (nearest pixel)
     mov rcx,[rbp-8]
     mov ecx,[rcx+380]
     mov [rax+20],ecx              ; v40 drapeau pixel
@@ -5333,6 +5337,8 @@ DecodeViaDecoder:
     cmp qword [rbp-32],'W'
     je .nodecoder7
     cmp qword [rbp-32],'V'      ; v29 SVG non supporte -> raison 7
+    je .nodecoder7
+    cmp qword [rbp-32],'1'      ; v42 formats1/2 inconnu -> raison 7
     jne .refuse3
 .nodecoder7:
     mov rcx,[rbp-24]
@@ -5508,6 +5514,8 @@ IsJpegExt:
     je .yes
     cmp eax,'e'
     je .yes
+    cmp eax,'s'                 ; .jps JPEG stereo v42
+    je .yes
     jmp .no
 .jpeg:
     cmp qword [rbp-16],5
@@ -5576,6 +5584,106 @@ IsSvgExt:
     leave
     ret
 
+
+; v42 listes extensions formats1/2 + JP2/JXL (chaines zero, double zero final)
+szExtFormats db "pbm",0,"pgm",0,"ppm",0,"pam",0,"pnm",0,"xbm",0,"xpm",0
+    db "picon",0,"wbmp",0,"ras",0,"sgi",0,"rgb",0,"xwd",0
+    db "hdr",0,"dds",0,"pcd",0,"pes",0,"mng",0,"pict",0,"pct",0,0
+szExtJp2 db "jp2",0,"jpx",0,"j2k",0,"jpf",0,0
+szExtJxl db "jxl",0,0
+
+; IsExtIn(rcx=entree, rdx=liste) -> eax 1/0 (extension minuscules)
+IsExtIn:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    mov [rbp-16],rdx
+    lea rcx,[rcx+E_PATH]
+    mov [rbp-8],rcx
+    call lstrlenA
+    mov rcx,[rbp-8]
+    lea rdx,[rcx+rax]           ; fin
+    mov [rbp-24],rdx
+    ; dernier '.' apres dernier '\'
+    xor r8d,r8d                 ; ptr extension ou 0
+.scan:
+    cmp rcx,[rbp-24]
+    jae .scandone
+    cmp byte [rcx],'\'
+    je .slash
+    cmp byte [rcx],'.'
+    jne .next
+    lea r8,[rcx+1]
+    jmp .next
+.slash:
+    xor r8d,r8d
+.next:
+    inc rcx
+    jmp .scan
+.scandone:
+    test r8,r8
+    jz .no
+    cmp r8,[rbp-24]
+    jae .no
+    mov [rbp-32],r8
+    mov rax,[rbp-24]
+    sub rax,r8
+    mov [rbp-40],rax            ; longueur extension
+    mov rcx,[rbp-16]            ; candidat liste
+.cand:
+    cmp byte [rcx],0
+    je .no
+    mov [rbp-48],rcx
+    call lstrlenA
+    cmp rax,[rbp-40]
+    jne .candnext
+    xor edx,edx
+.cmp:
+    cmp rdx,[rbp-40]
+    jae .yes
+    mov rcx,[rbp-32]
+    movzx eax,byte [rcx+rdx]
+    or eax,0x20
+    mov rcx,[rbp-48]
+    cmp al,[rcx+rdx]
+    jne .candnext
+    inc rdx
+    jmp .cmp
+.candnext:
+    mov rcx,[rbp-48]
+    call lstrlenA
+    lea rcx,[rcx+rax+1]
+    jmp .cand
+.yes:
+    mov eax,1
+    leave
+    ret
+.no:
+    xor eax,eax
+    leave
+    ret
+
+; DecodeFormatsNative : wrapper formats1 puis formats2 (rc4 = inconnu,
+; on essaie l'autre ; rc 0/1/2/3 definitifs, budget partage via info)
+DecodeFormatsNative:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    call DecodeFormats1Native
+    cmp eax,4
+    jne .done
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-16]
+    mov r8,[rbp-24]
+    mov r9,[rbp-32]
+    call DecodeFormats2Native
+.done:
+    leave
+    ret
 
 ; IsDxfExt(rcx=entree) -> eax 1 si .dxf (v41, pas de signature fiable)
 IsDxfExt:
@@ -6149,11 +6257,12 @@ DecodeNativeAll:
     je .iconi
 .chkacon:
     cmp qword [rbp-24],12
-    jb .notanieps
+    jb .v41sig
     cmp dword [rax],0x46464952    ; "RIFF"
-    jne .notanieps
+    jne .v41sig
     cmp dword [rax+8],0x4E4F4341  ; "ACON" ANI
-    jne .notanieps
+    je .iconi
+    jmp .v41sig
 .iconi:
     lea rax,[DecodeAniEpsNative]
     mov [rbp-32],rax
@@ -6164,18 +6273,22 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'X'
     jmp .whole
-    ; v41 signatures PCX/PSD-PDD/PSP/DXF maison
+.v41sig:
+    ; v41 signatures PCX/PSD-PDD/PSP/DXF (chaine lineaire v42 :
+    ; avant, .notanieps sautait ce bloc, PSD/PSP/PCX injoignables)
     mov rax,[rbp-16]
     cmp dword [rax],0x53504238    ; "8BPS" PSD/PDD/PSB
     je .psdd
     cmp dword [rax],0x6E696150    ; "Pain" PSP
     je .pspp
+    cmp dword [rax],0x53502A25    ; "%!PS" EPS texte v42
+    je .epsx
     cmp byte [rax],0x0A           ; PCX manuf 10
-    jne .chkdxf
+    jne .v42sig
     cmp byte [rax+1],5
-    ja .chkdxf
+    ja .v42sig
     cmp byte [rax+2],1
-    ja .chkdxf
+    ja .v42sig
     lea rax,[DecodePcxNative]
     mov [rbp-32],rax
     mov qword [rbp-40],'C'
@@ -6190,7 +6303,61 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'p'
     jmp .whole
-.chkdxf:
+.v42sig:
+    ; v42 signatures formats1/2 + JP2/JXL placeholder raison7
+    mov rax,[rbp-16]
+    cmp dword [rax],0x20534444    ; "DDS "
+    je .formats
+    cmp dword [rax],0x474E4D8A    ; MNG 8A 4D 4E 47
+    je .formats
+    cmp dword [rax],0x95A66A59    ; RAS magic BE
+    je .formats
+    cmp word [rax],0xDA01         ; SGI 01 DA
+    je .formats
+    cmp dword [rax],0x53455023    ; "#PES"
+    je .formats
+    cmp word [rax],0x3F23         ; "#?" HDR Radiance
+    je .formats
+    cmp byte [rax],'P'
+    jne .v42ext
+    cmp byte [rax+1],'1'
+    jb .v42ext
+    cmp byte [rax+1],'7'
+    ja .v42ext
+    cmp byte [rax+2],' '
+    je .formats
+    cmp byte [rax+2],10
+    je .formats
+    cmp byte [rax+2],13
+    je .formats
+    cmp byte [rax+2],9
+    je .formats
+    cmp byte [rax+2],'#'
+    je .formats
+.v42ext:
+    mov rcx,[rbp-8]
+    lea rdx,[szExtFormats]
+    call IsExtIn
+    test eax,eax
+    jnz .formats
+    mov rcx,[rbp-8]
+    lea rdx,[szExtJp2]
+    call IsExtIn
+    test eax,eax
+    jnz .jp2nodecoder
+    mov rax,[rbp-16]
+    cmp dword [rax+4],0x2020506A  ; JP2 "jP  " box type +4
+    je .jp2nodecoder
+    cmp dword [rax],0x4FFF51FF    ; codestream JPEG2000 FF4F FF51
+    je .jp2nodecoder
+    mov rcx,[rbp-8]
+    lea rdx,[szExtJxl]
+    call IsExtIn
+    test eax,eax
+    jnz .jxlnodecoder
+    mov rax,[rbp-16]
+    cmp dword [rax+4],0x20504C4A  ; JXL conteneur "JXL " +4
+    je .jxlnodecoder
     mov rcx,[rbp-8]
     call IsDxfExt
     test eax,eax
@@ -6199,6 +6366,21 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'X'
     jmp .whole
+.formats:
+    lea rax,[DecodeFormatsNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'1'
+    jmp .whole
+.jp2nodecoder:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7
+    mov dword [rcx+368],70
+    jmp .closefail
+.jxlnodecoder:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7
+    mov dword [rcx+368],71
+    jmp .closefail
 .notanieps:
     mov rax,[rbp-16]
     ; v29 SVG : extension .svg forcee, ou signature XML (<...svg
@@ -6433,11 +6615,14 @@ DecodeNativeAll:
     ret
 
 %include "decoders.inc"
+%include "jpeg-perf-v42.inc" ; v42 perf JPEG (apres decoders.inc)
 %include "anieps.inc" ; IAF RLE + ANI/ICO/CUR + EPS DOS apercu TIFF + TIFF maison
 %include "bmpfix.inc" ; v41 BMP 1/4/8/16/24/32 + RLE8/RLE4 + bitfields
 %include "pcxpsd.inc" ; v41 PCX + PSD/PDD/PSB composite maison
 %include "psp.inc" ; v41 Paint Shop Pro maison
 %include "dxf.inc" ; v41 DXF ASCII/binaire rendu maison
+%include "formats1.inc" ; v42 Netpbm/XBM/XPM/PICON/WBMP/RAS/SGI/XWD maison
+%include "formats2.inc" ; v42 HDR/DDS/PCD/PES/MNG/PICT maison
 %include "webp.inc" ; v25 decodeur WebP lossless VP8L maison
 %include "vp8.inc" ; v35 decodeur WebP lossy VP8 intra maison
 %include "avif.inc" ; v26 AVIF phase1 : conteneur ISOBMFF + OBU AV1 maison
@@ -7445,7 +7630,7 @@ LogPlaceholderBilan:
 .zerodetail:
     xor ecx,ecx
 .zdloop:
-    cmp ecx,48
+    cmp ecx,80
     jae .zerotable
     lea rax,[rsp+128]
     mov qword [rax+rcx*8],0
@@ -7456,7 +7641,7 @@ LogPlaceholderBilan:
 .ztloop:
     cmp ecx,256
     jae .scaninit
-    lea rax,[rsp+512]
+    lea rax,[rsp+768]
     mov qword [rax+rcx*8],0
     inc ecx
     jmp .ztloop
@@ -7486,7 +7671,7 @@ LogPlaceholderBilan:
     mov rcx,[rbp-40]
     mov eax,[rcx+368]           ; detail, sous-code = octet bas
     and eax,255
-    cmp eax,47
+    cmp eax,79
     jbe .detailok
     xor eax,eax
 .detailok:
@@ -7555,7 +7740,7 @@ LogPlaceholderBilan:
     jae .overflow
     mov rax,[rbp-48]
     shl rax,5                   ; slot 32 o
-    lea rcx,[rsp+512]
+    lea rcx,[rsp+768]
     add rcx,rax
     mov [rbp-272],rcx           ; slot ptr
     cmp dword [rcx+16],0
@@ -7608,9 +7793,9 @@ LogPlaceholderBilan:
     lea rax,[rbp-176]
     cmp qword [rax+24],0        ; raison 3 > 0 ?
     je .extlog
-    mov qword [rbp-280],0       ; plage 0..5 (sous-codes 0-47)
+    mov qword [rbp-280],0       ; plage 0..9 (sous-codes 0-79)
 .detailloop:
-    cmp qword [rbp-280],6
+    cmp qword [rbp-280],10
     jae .extlog
     lea rax,[rsp+128]
     mov rcx,[rbp-280]
@@ -7663,7 +7848,7 @@ LogPlaceholderBilan:
     jae .bestdone
     mov rax,[rbp-48]
     shl rax,5
-    lea rcx,[rsp+512]
+    lea rcx,[rsp+768]
     add rcx,rax
     cmp dword [rcx+24],0
     jne .bestnext
@@ -7681,7 +7866,7 @@ LogPlaceholderBilan:
     je .autres
     mov rax,[rbp-88]
     shl rax,5
-    lea rcx,[rsp+512]
+    lea rcx,[rsp+768]
     add rcx,rax
     mov [rbp-272],rcx
     mov dword [rcx+24],1        ; emis
@@ -7709,7 +7894,7 @@ LogPlaceholderBilan:
     jae .autresdone
     mov rax,[rbp-48]
     shl rax,5
-    lea rcx,[rsp+512]
+    lea rcx,[rsp+768]
     add rcx,rax
     cmp dword [rcx+24],0
     jne .autresnext
@@ -11325,7 +11510,7 @@ WinMain:
     lea rcx,[logPath]
     lea rdx,[szLogName]
     call lstrcatA
-    ; v37 rotation : log > 8 Mio -> navigateur-v41.log.old (un seul, ecrase)
+    ; v37 rotation : log > 8 Mio -> navigateur-v42.log.old (un seul, ecrase)
     lea rcx,[logOldPath]
     lea rdx,[exeDir]
     mov r8,300

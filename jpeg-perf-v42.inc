@@ -6,24 +6,28 @@
 ;
 ; Principe : le decodage vignette (thumb 160) est domine par l'entropie
 ; (IDCT/couleur AVX2 v20 deja en place, mesures ablation dans le rapport).
-;  1. JPGR42_ENSURE32 + reception combinee : 32 bits garantis avant le
+;  1. JPGR42_ENSURE32 + reception combinee : 25 bits garantis avant le
 ;     symbole Huffman, code (<=10, lookahead) + bits de valeur (<=15)
 ;     consommes sans second controle de refill. Chemin lent (>10 bits,
 ;     ~1 % des symboles mesures) inchange via JpegHuffDecode.
 ;  2. Baseline : boucle "tail" des que k > kmax(denominateur) : plus de
 ;     lecture keep/zigzag/quant, plus d'extend/store, juste Huffman +
-;     saut des bits de valeur (le coin garde n x n est deja decode).
-;  3. Progressif : coefficients stockes en ordre zigzag (patch finish)
-;     + masque 64 bits des coefficients non nuls par bloc, maintenu par
-;     DC/AC-premier, stocke dans un plan dedie (composant+144, patch
-;     allocation). Le raffinement AC ne visite que les coefficients
-;     non nuls (tzcnt/blsr) au lieu de balayer k=Ss..Se par bloc
-;     (7,87 M iterations mesurees sur 2048x1536 progressif denom 4).
-;  4. JpegDecodeScanV42 : pointeurs composants en cache cadre, budget
-;     charge par MCU (entrelace) / par ligne (composant unique) au lieu
-;     d'un appel BudgetCharge par bloc et par scan, dispatch direct.
+;     saut des bits de valeur ; EOB rapide, IDCT n=1 inline (denom 8).
+;  3. Progressif : coefficients compacts du seul coin garde n x n
+;     (128/32/8/2 octets par bloc selon denominateur, patch allocation
+;     + finition) + masque 64 bits des coefficients non nuls par bloc
+;     (plan dedie, composant+144), maintenu par DC/AC-premier.
+;     Raffinement AC : seuls les non-nuls du coin sont visites un par
+;     un, les bits hors coin sont comptes en popcnt et consommes en
+;     vrac, positions de zeros par PDEP sur le masque (avant : balayage
+;     k=Ss..Se par bloc, 7,87 M iterations sur 2048x1536 denom 4).
+;  4. JpegDecodeScanV42 : flux entropie en registres pendant tout le
+;     scan, composants/tables/quant en cache cadre, budget charge par
+;     MCU (entrelace) / par ligne (composant unique) au lieu d'un appel
+;     BudgetCharge par bloc et par scan, dispatch direct.
 ;  5. Patchs associes : div par bloc supprimee (table jpgDenomToN),
-;     recherche de marqueur du scan saute (denom 8 progressif) en AVX2.
+;     recherche de marqueur du scan saute (denom 8 progressif) en AVX2,
+;     stride compact JpegCoeffPtr/finition.
 ; Semantique : memes coefficients, meme IDCT, meme couleur -> sortie
 ; bit-identique a v41 sur tout le corpus + fuzz (voir test). Seule
 ; difference observable : granularite du budget (detail 33) a l'MCU /
@@ -32,13 +36,15 @@
 ; decoders.inc. Flux entropie en r13=pos, r14=bitbuf, r15=bitcnt.
 ; ============================================================================
 
+%ifndef JPEG_PERF_V42_INCLUDED
+%define JPEG_PERF_V42_INCLUDED
 section .data
 align 32
 jpgFF32    times 32 db 0xFF
 ; denominateur (1,2,4,8) -> n IDCT ; index direct par denominateur
 jpgDenomToN dd 0,8,4,0,2,0,0,0,1
 ; denominateur -> plus grand k zigzag garde (coin n x n, n=8/denom)
-; denom 2 (n=4) : k<=13 ; denom 4 (n=2) : k<=4 ; denom 8 (n=1) : k=0
+; denom 2 (n=4) : k<=24 ; denom 4 (n=2) : k<=4 ; denom 8 (n=1) : k=0
 jpgDenomKmax dd 0,63,24,0,4,0,0,0,0
 ; octets coefficients compacts par bloc (coin n x n int16) par denom.
 jpgDenomCoeffBytes dd 0,128,32,0,8,0,0,0,2
@@ -54,13 +60,13 @@ align 8
 jpgSlotTables dq 0,jpgSlotD1,jpgSlotD2,0,jpgSlotD4,0,0,0,jpgSlotD8
 section .text
 
-; JPGR42_ENSURE32 : garantir >=32 bits, ecrase rax,rcx,rdx.
+; JPGR42_ENSURE32 : garantir >=25 bits, ecrase rax,rcx,rdx.
 ; Meme refill que JPGR_ENSURE (32 bits SWAR sans FF, sinon octet par
 ; octet, bourrage FF00, marqueur en attente [r12-64], pad bits 1 a EOF)
 ; mais seuil 32 : bitcnt<32 + 32 <= 63, jamais de debordement bitbuf.
 %macro JPGR42_ENSURE32 0
 %%loop:
-    cmp r15,32
+    cmp r15,25
     jae %%done
     cmp qword [r12-64],0
     jne %%pad
@@ -128,7 +134,7 @@ section .text
 ; JPGR42_HUFF_RECV : table r11 -> rax=symbole (ou -1), rdx=valeur brute
 ; des (symbole&15) bits suivants, r10=nombre de bits recus.
 ; Ecrase rcx. Preserve rbx,rsi,rdi,r8,r9,r11.
-; Rapide : 32 bits garantis, code<=10 + valeur<=15 <= 25, aucun refill
+; Rapide : 25 bits garantis, code<=10 + valeur<=15 <= 25, aucun refill
 ; entre code et valeur. Lent : JpegHuffDecode puis refill variable.
 ; NB : la valeur est recue avant les controles appelant (symbole>15,
 ; k hors bloc...) ; en cas d'echec aucun coefficient n'est stocke,
@@ -197,7 +203,7 @@ section .text
 %endmacro
 
 ; JPGR42_HUFF32 : table r11 -> rax=symbole (ou -1), r10d=0 rapide
-; (>=22 bits garantis apres le code : bit signe / EOB-run sans refill)
+; (>=15 bits garantis apres le code : bit signe / EOB-run sans refill)
 ; ou 1 lent (refill a faire par l'appelant). Ecrase rcx,rdx.
 %macro JPGR42_HUFF32 0
     JPGR42_ENSURE32
@@ -349,6 +355,8 @@ JpegDecodeBlockBaselineV42:
     cmp r9d,64
     jae .idct
     JPGR42_HUFF_RECV
+    test eax,eax
+    jz .idct                       ; EOB (symbole 0, cas frequent)
     cmp rax,-1
     je .fail
     shr eax,4                      ; run (taille deja consommee)
@@ -392,6 +400,26 @@ JpegDecodeBlockBaselineV42:
     inc r9d
     jmp .acfull
 .idct:
+    cmp qword [r12-128],8
+    jne .idctcall
+    movsxd rax,dword [rsi]         ; DC dequantise, n=1 inline
+    add rax,4
+    sar rax,3
+    add rax,128
+    xor ecx,ecx
+    cmp rax,0
+    cmovl rax,rcx
+    mov ecx,255
+    cmp rax,255
+    cmovg rax,rcx
+    mov rcx,[rbx+80]               ; planeW
+    imul rcx,[rbp-56]              ; by
+    add rcx,[rbp-48]               ; bx
+    add rcx,[rbx+72]               ; planePtr
+    mov [rcx],al
+    mov eax,1
+    jmp .out
+.idctcall:
     mov rcx,rbx
     mov rdx,[rbp-48]
     mov r8,[rbp-56]
@@ -484,6 +512,156 @@ JpegBlockDCV42:
     pop rbx
     pop rbp
     ret
+
+
+; --- macros raffinement inline (cadre rbp de JpegBlockACV42) ---
+; Registres : rbx=masque rsi=coeff r8=p1 r9=k r11=table rdi=rangeMask
+; flux r13/r14/r15. Locaux : -112 zeros -120 valeur -136 bits intervalle
+; -168 slots -184 bits vrac -192 kmax -200 fin intervalle.
+; JPGR42_REFINE_ONE : rcx=k non nul <=kmax, consomme 1 bit dans l'ordre.
+%macro JPGR42_REFINE_ONE 0
+    mov r10,rcx
+    JPGR_ENSURE 1
+    mov rax,r14
+    shl r14,1
+    dec r15
+    test rax,rax
+    jns %%done                     ; bit 0
+    mov rcx,[rbp-168]
+    movsx ecx,byte [rcx+r10]       ; slot compact ou -1 (k<=kmax, hors coin)
+    test ecx,ecx
+    js %%done
+    movsx eax,word [rsi+rcx*2]
+    test rax,r8
+    jnz %%done                     ; bit Al deja pose
+    test eax,eax
+    jns %%pos
+    sub rax,r8
+    jmp %%store
+%%pos:
+    add rax,r8
+%%store:
+    mov [rsi+rcx*2],ax
+%%done:
+%endmacro
+; JPGR42_REFINE_INTERVAL : non-nuls de [r9,[rbp-200]) dans [Ss..Se].
+; Prefixe k<=kmax un par un, reste compte en popcnt dans [rbp-184]
+; (consomme en vrac par l'appelant avant le prochain symbole Huffman :
+; l'ordre des bits est preserve, les gardes precedent les hors-coin).
+%macro JPGR42_REFINE_INTERVAL 0
+    cmp r9,63
+    ja %%done
+    mov rax,rbx
+    and rax,rdi
+    mov rcx,r9
+    mov rdx,-1
+    shl rdx,cl
+    and rax,rdx
+    cmp qword [rbp-200],64
+    jae %%nomask
+    mov rcx,[rbp-200]
+    mov rdx,1
+    shl rdx,cl
+    dec rdx
+    and rax,rdx
+%%nomask:
+    mov [rbp-136],rax
+%%loop:
+    mov rax,[rbp-136]
+    test rax,rax
+    jz %%bulk
+    tzcnt rcx,rax
+    cmp rcx,[rbp-192]
+    ja %%bulk
+    blsr rax,rax
+    mov [rbp-136],rax
+    JPGR42_REFINE_ONE
+    jmp %%loop
+%%bulk:
+    mov rax,[rbp-136]
+    popcnt rax,rax
+    add [rbp-184],rax
+%%done:
+%endmacro
+; JPGR42_ADVANCE_ZEROS : saute [rbp-112] nuls depuis r9 en raffinant
+; les non-nuls rencontres. Arrivee par PDEP sur le masque des zeros.
+; eax=1, r9 apres le dernier zero compte ; eax=0 si Se depasse.
+%macro JPGR42_ADVANCE_ZEROS 0
+    cmp qword [rbp-112],0
+    je %%ok
+    cmp r9,[r12-176]
+    ja %%over
+    mov rax,rbx
+    not rax
+    and rax,rdi
+    mov rcx,r9
+    mov rdx,-1
+    shl rdx,cl
+    and rax,rdx                    ; zeros >= r9 dans [Ss..Se]
+    popcnt rcx,rax
+    cmp rcx,[rbp-112]
+    jb %%overrun
+    mov rcx,[rbp-112]
+    mov rdx,1
+    shl rdx,cl
+    dec rdx
+    pdep rdx,rdx,rax
+    bsr rax,rdx
+    lea rax,[rax+1]
+    mov [rbp-200],rax
+    JPGR42_REFINE_INTERVAL
+    mov r9,[rbp-200]
+    jmp %%ok
+%%overrun:
+    mov rax,[r12-176]
+    inc rax
+    mov [rbp-200],rax
+    JPGR42_REFINE_INTERVAL
+    mov r9,[rbp-200]
+%%over:
+    xor eax,eax
+    jmp %%done
+%%ok:
+    mov eax,1
+%%done:
+%endmacro
+; JPGR42_FIND_LANDING : r9 jusqu'au prochain nul <=Se, raffine les
+; non-nuls. eax=1 si trouve, 0 si k>Se.
+%macro JPGR42_FIND_LANDING 0
+    cmp r9,[r12-176]
+    ja %%over
+    mov rax,rbx
+    not rax
+    and rax,rdi
+    mov rcx,r9
+    mov rdx,-1
+    shl rdx,cl
+    and rax,rdx
+    test rax,rax
+    jz %%none
+    tzcnt rax,rax
+    mov [rbp-200],rax
+    JPGR42_REFINE_INTERVAL
+    mov r9,[rbp-200]
+    mov eax,1
+    jmp %%done
+%%none:
+    mov rax,[r12-176]
+    inc rax
+    mov [rbp-200],rax
+    JPGR42_REFINE_INTERVAL
+    mov r9,[rbp-200]
+%%over:
+    xor eax,eax
+%%done:
+%endmacro
+; JPGR42_CONSUME_BULK_IF : consomme les bits vrac accumules.
+%macro JPGR42_CONSUME_BULK_IF 0
+    cmp qword [rbp-184],0
+    je %%skip
+    call .consume_bulk
+%%skip:
+%endmacro
 
 ; ---------------------------------------------------------------- AC prog.
 ; JpegBlockACV42(rcx=composant, rdx=bx, r8=by, r10=table AC) -> eax 1/0
@@ -623,7 +801,10 @@ JpegBlockACV42:
     cmp qword [r12-216],0
     je .rscan
     mov r9,[r12-168]
-    call .refine_range
+    mov rax,[r12-176]
+    inc rax
+    mov [rbp-200],rax
+    JPGR42_REFINE_INTERVAL
     dec qword [r12-216]
     jmp .rok
 .rscan:
@@ -653,7 +834,7 @@ JpegBlockACV42:
     je .reob
     mov r10,[rbp-160]
     cmp qword [rbp-152],0
-    je .reobfast                   ; >=22 bits garantis, run<=14
+    je .reobfast                   ; >=15 bits garantis, run<=14
     JPGR_ENSURE_VAR
 .reobfast:
     mov rax,r14
@@ -665,12 +846,16 @@ JpegBlockACV42:
     sub r15,r10
     add [r12-216],rax
 .reob:
-    call .refine_range             ; non-nuls restants k..Se
+    mov rax,[r12-176]
+    inc rax
+    mov [rbp-200],rax
+    JPGR42_REFINE_INTERVAL         ; non-nuls restants k..Se
     dec qword [r12-216]
     jmp .rok
 .rzrl:
     mov qword [rbp-112],16
-    call .advance_zeros
+    JPGR42_ADVANCE_ZEROS
+    JPGR42_CONSUME_BULK_IF
     jmp .rloop                     ; r9>Se termine via controle tete
 .rval:
     cmp eax,1
@@ -691,10 +876,10 @@ JpegBlockACV42:
     mov [rbp-120],rcx              ; nouvelle valeur +/-p1
     mov rax,[rbp-160]
     mov [rbp-112],rax              ; zeros a sauter
-    call .advance_zeros
+    JPGR42_ADVANCE_ZEROS
     test eax,eax
     jz .rok                        ; k>Se pendant le placement : ok
-    call .find_landing
+    JPGR42_FIND_LANDING
     test eax,eax
     jz .rok
     bts rbx,r9
@@ -706,8 +891,10 @@ JpegBlockACV42:
     mov [rsi+rcx*2],ax
 .rnostore:
     inc r9
+    JPGR42_CONSUME_BULK_IF
     jmp .rloop
 .rok:
+    JPGR42_CONSUME_BULK_IF
     mov rax,[rbp-80]
     mov [rax],rbx
     mov eax,1
@@ -725,35 +912,6 @@ JpegBlockACV42:
     pop rbp
     ret
 
-; Sous-routines raffinement (cadre rbp de JpegBlockACV42, pas de push rbp).
-; Preserve rbx(masque, sauf bts appelant), rsi, r8, r11, rdi ; flux maj.
-; .refine_one : rcx=k non nul, consomme 1 bit, maj coefficient si bit=1
-; et bit Al pas encore pose. Ecrase rax,rcx,rdx,r10 (=k en sortie).
-.refine_one:
-    mov r10,rcx
-    JPGR_ENSURE 1
-    mov rax,r14
-    shl r14,1
-    dec r15
-    test rax,rax
-    jns .ro_done                   ; bit 0
-    mov rcx,[rbp-168]
-    movsx ecx,byte [rcx+r10]       ; slot compact ou -1 (hors coin)
-    test ecx,ecx
-    js .ro_done                    ; bit consomme, plan non touche
-    movsx eax,word [rsi+rcx*2]
-    test rax,r8
-    jnz .ro_done                   ; bit Al deja pose
-    test eax,eax
-    jns .ro_pos
-    sub rax,r8
-    jmp .ro_store
-.ro_pos:
-    add rax,r8
-.ro_store:
-    mov [rsi+rcx*2],ax
-.ro_done:
-    ret
 ; .consume_bulk : consomme [rbp-184] bits de raffinement hors coin
 ; garde en vrac (leur valeur ne sert a aucun coefficient stocke).
 ; Ecrase rax,rcx,rdx. Preserve rbx,rsi,r8,r9,r11,rdi.
@@ -776,122 +934,6 @@ JpegBlockACV42:
     JPGR42_ENSURE32
     jmp .cb_loop
 .cb_done:
-    ret
-; .refine_interval : raffine les non-nuls de [r9, [rbp-200]) dans
-; [Ss..Se]. Prefixe k<=kmax un par un (bits dans l'ordre), reste
-; k>kmax compte en popcnt et consomme en vrac : aucun acces plan.
-; Ecrase rax,rcx,rdx,r10. Preserve rbx,rsi,r8,r9,r11,rdi.
-.refine_interval:
-    cmp r9,63
-    ja .ri_done
-    mov rax,rbx
-    and rax,rdi
-    mov rcx,r9
-    mov rdx,-1
-    shl rdx,cl
-    and rax,rdx                    ; non-nuls >= r9
-    cmp qword [rbp-200],64
-    jae .ri_nomask
-    mov rcx,[rbp-200]
-    mov rdx,1
-    shl rdx,cl
-    dec rdx
-    and rax,rdx                    ; non-nuls < fin
-.ri_nomask:
-    mov [rbp-136],rax
-.ri_loop:
-    mov rax,[rbp-136]
-    test rax,rax
-    jz .ri_bulk
-    tzcnt rcx,rax
-    cmp rcx,[rbp-192]
-    ja .ri_bulk                    ; reste hors coin : vrac
-    blsr rax,rax
-    mov [rbp-136],rax
-    call .refine_one
-    jmp .ri_loop
-.ri_bulk:
-    mov rax,[rbp-136]
-    popcnt rax,rax
-    add [rbp-184],rax
-    call .consume_bulk
-.ri_done:
-    ret
-; .refine_range : raffine les non-nuls de [r9..Se]
-.refine_range:
-    mov rax,[r12-176]
-    inc rax
-    mov [rbp-200],rax
-    jmp .refine_interval
-; .advance_zeros : saute [rbp-112] coefficients nuls a partir de r9,
-; raffinant les non-nuls rencontres (k<=Se). Position d'arrivee par
-; PDEP sur le masque des zeros (pas d'iteration par coefficient).
-; Sortie r9 apres le dernier zero compte, eax=1 ; eax=0 si Se depasse.
-.advance_zeros:
-    cmp qword [rbp-112],0
-    je .adv_ok0
-    cmp r9,[r12-176]
-    ja .adv_over
-    mov rax,rbx
-    not rax
-    and rax,rdi                    ; zeros dans [Ss..Se]
-    mov rcx,r9
-    mov rdx,-1
-    shl rdx,cl
-    and rax,rdx                    ; zeros >= r9
-    popcnt rcx,rax
-    cmp rcx,[rbp-112]
-    jb .adv_overrun
-    mov rcx,[rbp-112]
-    mov rdx,1
-    shl rdx,cl
-    dec rdx                        ; (1<<zeros)-1, zeros<=16
-    pdep rdx,rdx,rax               ; bits aux zerosLeft premiers zeros
-    bsr rax,rdx                    ; position du dernier zero compte
-    lea rax,[rax+1]                ; arrivee = apres ce zero
-    mov [rbp-200],rax
-    call .refine_interval          ; non-nuls [r9, arrivee)
-    mov r9,[rbp-200]
-.adv_ok0:
-    mov eax,1
-    ret
-.adv_overrun:
-    mov rax,[r12-176]
-    inc rax
-    mov [rbp-200],rax
-    call .refine_interval          ; non-nuls [r9..Se] (comme l'original)
-    mov r9,[rbp-200]
-.adv_over:
-    xor eax,eax
-    ret
-; .find_landing : avance r9 jusqu'au prochain coefficient nul (<=Se),
-; raffinant les non-nuls. eax=1 si position trouvee, 0 si k>Se.
-.find_landing:
-    cmp r9,[r12-176]
-    ja .fl_over
-    mov rax,rbx
-    not rax
-    and rax,rdi
-    mov rcx,r9
-    mov rdx,-1
-    shl rdx,cl
-    and rax,rdx                    ; zeros >= r9 dans [Ss..Se]
-    test rax,rax
-    jz .fl_none
-    tzcnt rax,rax                  ; position d'atterrissage
-    mov [rbp-200],rax
-    call .refine_interval          ; non-nuls [r9, atterrissage)
-    mov r9,[rbp-200]
-    mov eax,1
-    ret
-.fl_none:
-    mov rax,[r12-176]
-    inc rax
-    mov [rbp-200],rax
-    call .refine_interval
-    mov r9,[rbp-200]
-.fl_over:
-    xor eax,eax
     ret
 
 ; ---------------------------------------------------------------- scan
@@ -1144,3 +1186,5 @@ JpegDecodeScanV42:
     cmp qword [r12-168],0          ; Ss
     je JpegBlockDCV42
     jmp JpegBlockACV42
+
+%endif ; JPEG_PERF_V42_INCLUDED
