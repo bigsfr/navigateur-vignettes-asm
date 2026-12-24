@@ -1,4 +1,20 @@
-# Navigateur de vignettes — v37 (log versionné + rotation)
+# Navigateur de vignettes — v38 (drag and drop OLE)
+
+## v38 — Glisser-déposer vers une autre application
+
+Glisser une vignette sélectionnée vers l'Explorateur, un navigateur,
+un éditeur d'images, etc. : drag source OLE écrit à la main en
+assembleur (`dragdrop.inc`), format **CF_HDROP** (chemin UTF-16),
+effet **copie uniquement** (jamais de déplacement, lecture seule).
+Seuil de 4 px avant démarrage : clic simple, sélection et
+double-clic intacts. Échap annule pendant le glisser, curseurs OLE
+par défaut. Sélection simple existante => un fichier par drag.
+`ole32.dll` importé uniquement pour `OleInitialize`/`DoDragDrop`,
+jamais pour décoder. Log : `navigateur-v38.log`, lignes `drag :`.
+Preuves : `tests/test_drag_v38.py` (harnais ELF : seuil,
+QueryContinueDrag Échap/drop, format HDROP, duplication GetData,
+énumération de format, QueryInterface).
+
 
 ## v37 — Log versionné
 

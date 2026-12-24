@@ -211,7 +211,7 @@
 BITS 64
 default rel
 
-%define APP_VERSION "v37" ; source unique : titre fenetre + log demarrage + nom d'exe
+%define APP_VERSION "v38" ; source unique : titre fenetre + log demarrage + nom d'exe
 %define MAXENT 16384
 %define ENTRY_SIZE 384
 %define E_STATE 0
@@ -241,6 +241,9 @@ default rel
 %define WM_ERASEBKGND 0x0014
 %define WM_KEYDOWN 0x0100
 %define WM_MOUSEMOVE 0x0200
+%define WM_LBUTTONUP 0x0202
+%define MK_LBUTTON 0x0001
+%define VK_ESCAPE 0x1B
 %define WM_MOUSEWHEEL 0x020A
 %define WM_VSCROLL 0x0115
 %define SB_VERT 1
@@ -328,6 +331,9 @@ extern DrawTextA, GetObjectA, FrameRect
 extern SetStretchBltMode, SetBrushOrgEx, CreateBitmap, SetDIBits, GetSysColorBrush
 extern GetFileSizeEx, GetDIBits
 extern ShellExecuteA
+extern OleInitialize, DoDragDrop
+extern GlobalAlloc, GlobalLock, GlobalUnlock, GlobalFree
+extern MultiByteToWideChar, SetCapture, ReleaseCapture
 extern QueryPerformanceCounter, QueryPerformanceFrequency
 extern CreateDirectoryA, DeleteFileA
 extern InitCommonControlsEx
@@ -346,7 +352,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur-",APP_VERSION,".log",0
 szLogOld db "navigateur-",APP_VERSION,".log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG, v37 log navigateur-v37.log (version dans le nom, un fichier par version) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement), v37 log navigateur-v38.log (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -354,7 +360,7 @@ szFmtTreeRoots db "arbre : controle cree, %u lecteurs racines inseres",13,10,0
 szFmtTreeErr db "arbre : ECHEC creation controle SysTreeView32 code=%u",13,10,0
 szFmtExpand db "arbre expansion : %s -> %u sous-dossiers",13,10,0
 szFmtStatus db "%u fichiers | %u vignettes pretes | %u echecs | scan %u ms | %u vignettes/s | dossier : %s",0
-szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir le log navigateur-v37.log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
+szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir le log navigateur-v38.log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
 szFmtAvif db "avif : %s %ux%u depth=%u chroma=%u (0 mono 1=420 2=422 3=444) item=%u octets obu=%u tuiles=%ux%u localisees=%u (phase1 parse maison, placeholder raison=7, pixels pas encore decodes)",13,10,0
 szFmtAvifErr db "avif : %s parse erreur=%u boite=%c%c%c%c pos=%u taille=%u fin=%u (placeholder raison=7, 3=bornes de boites)",13,10,0
 szFmtFail db "echec vignette (placeholder) : %s route=%c taille=%u raison=%u erreur=%u src=%ux%u sig=%08X detail=%u/0x%08X diag=%u/%u (raisons 1=ouverture 2=signature 3=decodeur 4=buffer 5=vignette 6=lecture 7=sans decodeur ; detail=sous-code|contexte<<8, sous-codes au bilan raison3)",13,10,0
@@ -5997,6 +6003,7 @@ DecodeNativeAll:
 %include "vp8.inc" ; v35 decodeur WebP lossy VP8 intra maison
 %include "avif.inc" ; v26 AVIF phase1 : conteneur ISOBMFF + OBU AV1 maison
 %include "svg.inc" ; v29 decodeur SVG maison (formes/path/transforms, AA 4x4)
+%include "dragdrop.inc" ; v38 drag and drop OLE source CF_HDROP
 
 ; AvifLogPlaceholder(rcx=entree, rdx=buf fichier entier, r8=len)
 ; Parse AVIF maison, journalise une ligne, pose raison=7 + dimensions
@@ -9517,6 +9524,8 @@ GridProc:
     je .mousemove
     cmp edx,0x0201
     je .click
+    cmp edx,WM_LBUTTONUP
+    je .lup
     cmp edx,0x0203
     je .dbl
     cmp edx,WM_VSCROLL
@@ -9544,6 +9553,38 @@ GridProc:
     leave
     ret
 .mousemove:
+    ; v38 drag : candidat arme au clic, seuil 4 px franchi bouton
+    ; enfonce => DoDragDrop (boucle modale OLE). Sous le seuil, rien :
+    ; clic, selection et double-clic intacts.
+    cmp dword [dragCandidate],0
+    je .mmfocus
+    mov rax,[rbp-24]
+    test eax,MK_LBUTTON
+    jnz .mmdragcheck
+    mov dword [dragCandidate],0
+    call ReleaseCapture
+    jmp .mmfocus
+.mmdragcheck:
+    mov rax,[rbp-32]
+    movsx rcx,ax
+    shr rax,16
+    movsx rdx,ax
+    sub ecx,[dragStartX]
+    sub edx,[dragStartY]
+    call DragThresholdExceeded
+    test eax,eax
+    jz .mmfocus
+    mov dword [dragCandidate],0
+    call ReleaseCapture
+    mov rcx,[rbp-8]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    call StartDrag
+    xor eax,eax
+    leave
+    ret
+.mmfocus:
     ; WM_MOUSEWHEEL va a la fenetre qui a le focus : sans ca, l'arbre
     ; gardait le focus et la molette sur la grille ne scrollait jamais.
     call GetFocus
@@ -9779,6 +9820,7 @@ GridProc:
     leave
     ret
 .click:
+    mov dword [dragCandidate],0
     mov rcx,[rbp-8]
     call SetFocus
     mov rax,[rbp-32]
@@ -9819,11 +9861,26 @@ GridProc:
     cmp eax,[count]
     jae .inv2
     mov [selIndex],eax
+    ; v38 : arme le candidat drag (seuil verifie au WM_MOUSEMOVE)
+    mov eax,[rbp-40]
+    mov [dragStartX],eax
+    mov eax,[rbp-48]
+    mov [dragStartY],eax
+    mov dword [dragCandidate],1
+    mov rcx,[rbp-8]
+    call SetCapture
 .inv2:
     mov rcx,[rbp-8]
     xor edx,edx
     xor r8d,r8d
     call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.lup:
+    ; relache sous le seuil : simple clic, candidat desarme
+    mov dword [dragCandidate],0
+    call ReleaseCapture
     xor eax,eax
     leave
     ret
@@ -9932,6 +9989,10 @@ GridProc:
     leave
     ret
 .keydown:
+    cmp r8d,VK_ESCAPE
+    jne .keygo
+    mov dword [dragCandidate],0
+.keygo:
     mov rax,[rbp-24]
     mov [rbp-40],rax
     call UpdateScroll
@@ -10800,7 +10861,7 @@ WinMain:
     lea rcx,[logPath]
     lea rdx,[szLogName]
     call lstrcatA
-    ; v37 rotation : log > 8 Mio -> navigateur-v37.log.old (un seul, ecrase)
+    ; v37 rotation : log > 8 Mio -> navigateur-v38.log.old (un seul, ecrase)
     lea rcx,[logOldPath]
     lea rdx,[exeDir]
     mov r8,300
@@ -10846,6 +10907,18 @@ WinMain:
 .nolog:
     lea rcx,[szVersion]
     call LogLine
+    ; v38 : OLE pour le drag and drop source (thread UI). Echec =
+    ; drag desactive proprement, le reste fonctionne.
+    xor ecx,ecx
+    call OleInitialize
+    test eax,eax
+    js .olefail
+    mov dword [oleReady],1
+    jmp .oleok
+.olefail:
+    lea rcx,[szDragOleFail]
+    call LogLine
+.oleok:
     ; post-v29 : pile handler reservee pour le thread UI/peinture,
     ; index workers a -1, watchdog dedie demarre tot (avant tout scan)
     mov dword [rbp-1040],65536
