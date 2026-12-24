@@ -1,0 +1,40 @@
+# Sorties de build (build.bat / NASM / GoLink)
+*.exe
+*.obj
+*.o
+*.lib
+*.pdb
+*.ilk
+*.exp
+
+# Journaux et cache de l'application
+navigateur-*.log
+navigateur-*.log.old
+cache-vignettes/
+
+# Sauvegardes d'iterations locales
+*.bak
+*-sources.zip
+
+# Python (tests)
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Corpus et sorties generees des tests (regenerables, voir tests/)
+tests/work/
+tests/png/corpus/
+tests/png/corpus_captures/
+tests/png/corpus_captures_v30/
+tests/png/out.bin
+tests/png/out_caps.bgra
+tests/*/harness
+tests/*/harness_*
+!tests/*/harness*.asm
+!tests/*/harness*.c
+!tests/harness*.asm
+!tests/harness*.c
+
+# Divers
+.DS_Store
+Thumbs.db

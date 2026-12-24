@@ -30,11 +30,10 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILES = os.path.expanduser("~/workspace/user/files")
+FILES = os.environ.get("NAV_CORPUS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus-local"))
 TMP = "/tmp/formats1-test"
 FAILS = []
-NASM = shutil.which("nasm") or os.path.expanduser(
-    "~/workspace/tools/nasm/nasm")
+NASM = os.environ.get("NASM", "nasm")
 
 GUARD_C = r"""
 #define _GNU_SOURCE

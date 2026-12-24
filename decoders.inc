@@ -27,7 +27,8 @@
 ;       28 WebP conteneur, 29 WebP chunk tronque, 30 WebP VP8L
 ;       en-tete/dims, 31 WebP VP8L decode, 32 PNG budget depasse
 ;       (voir ci-dessous ; octet bas journalisable tel quel dans le
-;       log par fichier, contexte PNG conserve dans les octets hauts).
+;       log par fichier, contexte PNG conserve dans les octets hauts) ;
+;       70 JP2/J2K decodeur (etape<<8, jp2.inc), 71 JXL sans decodeur.
 ;       srcW/H poses des l'en-tete
 ;       (IHDR/SOF) meme si l'echec suit, pour designer le fichier.
 ; Retour eax : 1 ok, 0 echec/placeholder, 2 outCap insuffisant (srcW/H poses),
@@ -579,6 +580,7 @@ DecodeGifNative:
     jb .nextpx
     cmp qword [rbp-80],0
     je .nextpx
+.passnext:
     inc qword [rbp-248]
     mov rax,[rbp-248]
     cmp rax,1
@@ -591,14 +593,22 @@ DecodeGifNative:
 .pass1:
     mov qword [rbp-240],4
     mov qword [rbp-256],8
-    jmp .nextpx
+    jmp .passcheck
 .pass2:
     mov qword [rbp-240],2
     mov qword [rbp-256],4
-    jmp .nextpx
+    jmp .passcheck
 .pass3:
     mov qword [rbp-240],1
     mov qword [rbp-256],2
+.passcheck:
+    ; petite hauteur : une passe demarrant a y>=hauteur n'a aucune
+    ; rangee dans le flux, la sauter (sinon rangee hors image qui
+    ; consomme des pixels et decale toutes les rangees suivantes)
+    mov rax,[rbp-240]
+    cmp rax,[rbp-72]
+    jb .nextpx
+    jmp .passnext
 .nextpx:
     mov rax,[rbp-280]
     jmp .emitloop

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """v38 drag and drop OLE : harnais ELF (logique) + controles statiques."""
-import pathlib, subprocess, sys, tempfile
+import os, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-NASM = pathlib.Path.home() / "workspace/tools/nasm/nasm"
+NASM = os.environ.get("NASM", "nasm")
 
 def main():
     fails = []
@@ -12,7 +12,7 @@ def main():
     drag = (ROOT / "dragdrop.inc").read_text()
     build = (ROOT / "build.bat").read_text()
     checks = {
-        "version v39": '%define APP_VERSION "v39"' in main_asm,
+        "APP_VERSION defini (dynamique)": re.search(r'%define APP_VERSION "v\d+"' , main_asm) is not None,
         "include dragdrop": '%include "dragdrop.inc"' in main_asm,
         "OleInitialize": "call OleInitialize" in main_asm,
         "seuil avant drag": "call DragThresholdExceeded" in main_asm,
@@ -23,7 +23,7 @@ def main():
         "curseurs defaut": "DRAGDROP_S_USEDEFAULTCURSORS_ID" in drag,
         "fWide UTF-16": "mov dword [rax+16],1" in drag,
         "ole32 au link": "ole32.dll" in build,
-        "exe v39 build": "navigateur-vignettes-v39.exe" in build,
+        "exe versionne build (dynamique)": re.search(r"navigateur-vignettes-v\d+\.exe", build) is not None,
     }
     for name, ok in checks.items():
         print(("OK  " if ok else "FAIL"), name)

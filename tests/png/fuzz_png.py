@@ -16,7 +16,7 @@ import time, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HERE = os.path.dirname(os.path.abspath(__file__))
-NASM = os.path.expanduser("~/workspace/tools/nasm/nasm")
+NASM = os.environ.get("NASM","nasm")
 if not os.path.exists(NASM):
     NASM = "nasm"
 SIG = b"\x89PNG\r\n\x1a\n"

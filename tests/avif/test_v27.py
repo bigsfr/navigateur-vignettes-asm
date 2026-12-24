@@ -182,7 +182,7 @@ def shift_all_iloc(d, delta):
     return bytes(d)
 
 def build_harness():
-    nasm = os.path.expanduser("~/workspace/tools/nasm/nasm")
+    nasm = os.environ.get("NASM","nasm")
     subprocess.run([nasm, "-f", "elf64", "harness_avif.asm", "-o", "harness_avif.o"],
                    cwd=HERE, check=True)
     subprocess.run(["ld", "harness_avif.o", "-o", "harness_avif"], cwd=HERE, check=True)

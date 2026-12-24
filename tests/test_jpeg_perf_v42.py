@@ -17,7 +17,7 @@ import argparse, glob, math, os, random, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-NASM = os.path.expanduser("~/workspace/tools/nasm/nasm")
+NASM = os.environ.get("NASM","nasm")
 if not os.path.exists(NASM):
     NASM = "nasm"
 

@@ -1,3 +1,207 @@
+# Navigateur de vignettes — v46 (JP2/J2K maison + GIF entrelacé + revue sécurité)
+
+Navigateur de vignettes d'images pour Windows, écrit **100 % en
+assembleur x64 NASM, optimisé Haswell** (AVX2/BMI2/CRC32 exigés,
+aucun mode de compatibilité), **sans aucune librairie de
+décodage** : tous les décodeurs sont maison. Aucun GDI+, aucun
+fournisseur de vignettes de l'Explorateur, aucune icône de repli :
+un format sans décodeur affiche un placeholder honnête.
+
+Log : `navigateur-v46.log` (titre, log et exe en v46, source
+unique `APP_VERSION "v46"` dans `main.asm`).
+Cache rendu **`RENDER_VERSION` 43** (42 → 43 : pixels nouveaux,
+ancien cache rejeté à la lecture, fenêtre 43 seule).
+
+## Nouveautés v46
+
+- **Décodeur JP2/J2K maison** (`jp2.inc`, voie `2`, detail 70) :
+  conteneur JP2 et codestream brut, par extension
+  (`jp2/jpx/j2k/jpf/j2c/jpc`) ou signature (y compris JP2/J2K
+  déguisé en `.jpg`), 5/3 lossless bit-exact et 9/7 lossy,
+  tuiles multiples, progressions LRCP/RLCP/RPCL/PCRL/CPRL,
+  couches, précincts, SOP/EPH, PPM/PPT, MCT RCT/ICT,
+  quantification styles 0/1/2, 1 à 4 composants, profondeur
+  1 à 16 bits, sous-échantillonnage par réplication.
+  Échec = placeholder raison 3, detail `70 | étape<<8`
+  (1 boxes, 2 SIZ, 3 COD/QCD, 4 tuile/SOT, 5 tier-2,
+  6 MQ/EBCOT, 7 DWT, 8 MCT/couleur, 9 non supporté) ;
+  variante non supportée (palette, RGN, >4 composants…) =
+  retour 4, placeholder raison 7. JXL reste placeholder
+  raison 7 detail 71, AVIF reste parse sans pixels.
+  Validation : `tests/jp2/` — corpus 94 fichiers (lossless
+  exact, lossy MAE ≤ 0,007), `sample.jp2` exact,
+  `sample1.jp2` (2717×3701) MAE 0,0020 max 1, fuzz pages de
+  garde sans crash ; limites honnêtes (styles codeblock
+  bypass/reset/termall/vertically-causal implémentés mais non
+  couverts par un encodeur disponible, PLM sauté, POC
+  multi-segments réordonnant non prouvé) dans
+  `tests/jp2/README-tests.md`.
+- **GIF entrelacé petite hauteur corrigé** (PR #3) : les passes
+  démarrant à `y >= hauteur` sont sautées (h=2,3 inclus) ;
+  avant, une rangée hors image décalait toutes les suivantes.
+  `tests/test_gif_decode.py` pixel-exact.
+- **Revue sécurité** (PR #4, `RAPPORT-REVUE-SECU.md`) : `.scr`
+  retiré de la table des formats (343 → **342 formats**,
+  431 → **430 extensions** ; aucun pixel perdu, le ZX Spectrum
+  SCR n'avait pas de décodeur), double-clic bloqué pour
+  **104 extensions** exécutables/scripts (`securite.inc`,
+  dernier point, casse ignorée, points/espaces finaux et flux
+  ADS normalisés comme Windows ; refus journalisé,
+  `ShellExecute` non appelé), `build.bat` durci fail-loud,
+  tests portables clone-neuf, `.gitignore`, `LICENSE` MIT
+  (**choix à confirmer par Jerome**).
+- **Cache** : `RENDER_VERSION` 42 → **43** car les pixels
+  changent (JP2 nouveau, GIF corrigé) ; les entrées 41/42
+  sont rejetées, les vignettes sont redécodées une fois.
+
+## Usage
+
+1. Lancer `navigateur-vignettes-v46.exe` (voir Compilation).
+2. Choisir un dossier dans l'arbre à gauche : les vignettes du
+   dossier s'affichent en grille, **non récursif**, sans tri.
+3. Molette : défilement ; **Ctrl+molette : zoom** des vignettes.
+4. Glisser une vignette vers l'Explorateur : **copie** du fichier
+   (drag and drop OLE maison, `CF_HDROP`, copie uniquement).
+5. Double-clic : ouvre le fichier dans l'application associée
+   Windows — **sauf** extensions exécutables/scripts, refusées et
+   journalisées (voir Sécurité).
+6. Journal : `navigateur-v46.log` à côté de l'exe (rotation à
+   8 Mio vers `.log.old`) ; cache disque borné dans
+   `cache-vignettes\`.
+
+## Formats : reconnus ≠ décodés
+
+- **Reconnus** (listés dans la grille) : **342 formats, 430
+  extensions** (`formats.inc`).
+- **Décodés en natif maison** (pixels réels) : JPEG, PNG, GIF,
+  BMP, TGA, PPM/PNM et famille Netpbm, QOI, IAF, GRA/Pi, TI,
+  WebP lossless (VP8L) et lossy (VP8 intra), SVG, ANI/ICO/CUR,
+  EPS (aperçu TIFF DOS), TIFF, PCX, PSD/PDD/PSB, PSP, DXF,
+  **JP2/J2K**, XBM/XPM, WBMP, RAS, SGI, XWD, HDR, DDS, PCD,
+  PES, MNG, PICT…
+- **Reconnus sans décodeur** (placeholder, raison 7 au journal) :
+  notamment AVIF (parse du conteneur seul, aucun pixel), JXL,
+  HEIC/HEIF, JPEG XR/LS et les formats rétro rares. Le bilan des
+  placeholders par raison/détail est journalisé à chaque dossier.
+
+## Sécurité
+
+- `.scr` a été **retiré** de `formats.inc` : sous Windows, un
+  `.scr` (écran de veille) est un exécutable PE ; le lister
+  exposait à l'exécuter au double-clic. Le format ZX Spectrum
+  du même nom n'avait pas de décodeur : aucun pixel perdu.
+- Défense en profondeur (`securite.inc`) : avant tout
+  `ShellExecute`, le double-clic refuse **104 extensions**
+  exécutables/scripts (`.scr .exe .com .bat .cmd .ps1 .msi .dll
+  .vbs .js .jse .wsf .wsh .hta .cpl .jar .lnk .reg .inf .scf
+  .url`, liste complète commentée dans le fichier), sur le
+  **dernier point** du nom, **insensible à la casse**, points/
+  espaces finaux et flux ADS ignorés comme Windows. Le refus est
+  journalisé, rien n'est lancé.
+- `.svg` reste ouvrable au double-clic (format image central) :
+  ouvrir un SVG non fiable dans un navigateur peut exécuter du
+  script — risque assumé et documenté.
+- Le programme est en **lecture seule** sur les images : le seul
+  glisser-déposer est une copie sortante.
+
+## Compilation (Windows, NASM + GoLink)
+
+Prérequis : **NASM** et **GoLink** installés et présents dans le
+`PATH`. Vérification dans un terminal Windows, depuis le dossier
+du projet :
+
+```bat
+where nasm
+where golink
+```
+
+Si l'une des deux commandes ne répond pas : installer l'outil
+manquant, ajouter son dossier au `PATH`, rouvrir le terminal,
+puis revérifier. Aucune librairie de décodage à installer :
+décodage 100 % natif maison, seules les DLL système Windows
+sont liées (voir la ligne `golink` ci-dessous).
+
+Compilation :
+
+```bat
+build.bat
+```
+
+Produit **`navigateur-vignettes-v46.exe`** dans le dossier du
+projet (version synchronisée avec `APP_VERSION "v46"` dans
+`main.asm`, source unique du titre et du log
+`navigateur-v46.log`). `build.bat` contrôle d'abord
+`where nasm` / `where golink` et s'arrête avec un message clair
+si l'un des deux est absent du `PATH` ; il supprime ensuite
+`main.obj`, `main.exe` et `navigateur-vignettes-v46.exe` avant
+de compiler, pour qu'un ancien exe ne soit jamais pris pour le
+résultat d'un build en échec (si l'exe v46 est encore là après
+suppression, par exemple parce qu'il est en cours d'exécution,
+le script s'arrête : fermer le navigateur, puis relancer).
+Chaque étape est vérifiée **y compris le renommage final**,
+`OK` seulement après succès complet, **code de sortie non nul**
+en cas d'échec. Commandes exécutées par `build.bat` :
+
+```bat
+nasm -f win64 main.asm -o main.obj
+golink /entry WinMain main.obj kernel32.dll user32.dll gdi32.dll shell32.dll comctl32.dll ole32.dll
+ren main.exe navigateur-vignettes-v46.exe
+```
+
+`ole32.dll` ne sert qu'au glisser-déposer source OLE
+(`OleInitialize`/`DoDragDrop`), `shell32.dll` qu'à
+`ShellExecute` (double-clic, garde `securite.inc`) : aucun des
+deux ne décode, et il n'y a pas de `gdiplus.dll`.
+
+### Harnais Linux (preuves, pas l'exe Windows)
+
+Les tests sous `tests/` tournent sous Linux avec Python 3 et
+NASM : selon le test, revue statique de `main.asm`, simulation,
+assemblage NASM win64, ou harnais ELF exécutant les mêmes
+sources assembleur que l'exe. Le harnais Linux ne remplace pas
+l'exécution Windows réelle : le test sur le PC de Jerome reste
+la preuve finale.
+
+## Cache et `RENDER_VERSION`
+
+Le cache disque est versionné par `RENDER_VERSION`
+(actuellement **43**). **Règle** : bumper `RENDER_VERSION` dès
+qu'un changement modifie les **pixels** produits pour un même
+fichier (décodeur corrigé/ajouté, redimensionnement,
+placeholder, orientation) ; ne pas bumper pour une perf
+bit-identique, la sécurité, le journal ou la documentation.
+En v46 les pixels changent (JP2, GIF) : bump 42 → 43, fenêtre
+de lecture resserrée à 43 seule.
+
+## Tests (clone neuf)
+
+Une commande, sans chemin absolu ni corpus externe :
+
+```sh
+python3 tests/run_tests.py          # suite par défaut + assemblage NASM win64
+python3 tests/run_tests.py --all    # tous les tests (rapport OK/ECHEC)
+NASM=/chemin/nasm python3 tests/run_tests.py
+python3 tests/jp2/test_jp2.py --samples --fuzz 600   # JP2 corpus+échantillons+fuzz
+python3 tests/jp2/test_extra.py                      # JP2 cas transformés
+```
+
+Les tests de décodeurs qui exigent le corpus de référence de
+Jerome lisent `NAV_CORPUS=/dossier` (défaut relatif
+`tests/corpus-local`, absent d'un clone : ils échouent alors
+proprement et sont hors suite par défaut). Les assertions de
+version lisent `APP_VERSION`/`RENDER_VERSION` dynamiquement
+dans `main.asm`.
+
+## Licence
+
+MIT — voir `LICENSE`. **Choix à confirmer par Jerome** avant
+publication : le fichier est prêt, le changer (ou ne pas
+licencier) reste sa décision.
+
+---
+
+## Historique des versions
+
 # Navigateur de vignettes — v45 (capture molette + perf PNG)
 
 Log : `navigateur-v45.log` (titre, log et exe en v45).

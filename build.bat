@@ -1,23 +1,68 @@
 @echo off
-rem Navigateur de vignettes v45 - assembleur x64 Haswell uniquement
+rem Navigateur de vignettes v46 - assembleur x64 Haswell uniquement
 rem Decodage 100% natif maison : aucun gdiplus.dll.
-rem shell32 uniquement pour ShellExecute (double-clic), pas pour decoder.
+rem shell32 uniquement pour ShellExecute (double-clic, garde
+rem securite.inc anti-executable), pas pour decoder.
 rem ole32 uniquement pour le drag and drop source (OleInitialize,
 rem DoDragDrop), pas pour decoder : IDataObject/IDropSource maison,
 rem CF_HDROP, effet copie uniquement.
-rem v45 : nearest-neighbor pixelise (seuil 128, ani/ico/cur/gra/pi/iaf,
-rem upscale facteur entier, COLORONCOLOR peinture, cache rendu 42).
-rem v39 : IAF RLE bit31, ANI 1re frame, ICO/CUR, EPS DOS apercu TIFF,
-rem TIFF nu (anieps.inc) ; GRA Pi/JAST fix allocation 1 page (v32),
-rem 256 couleurs, .pi natif ; SVG linearGradient/clipPath/
-rem feGaussianBlur maison. Log navigateur-v45.log
-nasm -f win64 main.asm -o main.obj
+rem v46 : decodeur JP2/J2K maison (jp2.inc, voie 2, detail 70) +
+rem GIF entrelace petite hauteur corrige + revue secu (.scr retire,
+rem garde double-clic) + cache rendu 43. Log navigateur-v46.log
+rem
+rem Prerequis : NASM et GoLink dans le PATH (where nasm / where
+rem golink doivent repondre, voir README section Compilation), ou
+rem variables NASM/GOLINK pointant les executables :
+rem   set NASM=C:\outils\nasm.exe puis build.bat
+rem Chaque etape verifiee, aucun "OK" si une etape echoue (y
+rem compris ren), code de sortie non nul en cas d'echec, cible
+rem supprimee AVANT compilation pour ne jamais confondre un
+rem ancien exe avec le nouveau.
+setlocal
+cd /d "%~dp0"
+if not defined NASM set "NASM=nasm"
+if not defined GOLINK set "GOLINK=golink"
+set "TARGET=navigateur-vignettes-v46.exe"
+if "%NASM%"=="nasm" where nasm >nul 2>nul
+if errorlevel 1 goto :err_nasm
+if "%GOLINK%"=="golink" where golink >nul 2>nul
+if errorlevel 1 goto :err_golink
+rem Nettoyage avant build : aucun ancien objet/exe ne doit etre pris
+rem pour le resultat du build courant si celui-ci echoue.
+del /q "%TARGET%" 2>nul
+del /q main.exe main.obj 2>nul
+if exist "%TARGET%" goto :err_verrouille
+if exist main.exe goto :err_verrouille
+if exist main.obj goto :err_verrouille
+"%NASM%" -f win64 main.asm -o main.obj
 if errorlevel 1 goto :err
-golink /entry WinMain main.obj kernel32.dll user32.dll gdi32.dll shell32.dll comctl32.dll ole32.dll
+if not exist main.obj goto :err
+"%GOLINK%" /entry WinMain main.obj kernel32.dll user32.dll gdi32.dll shell32.dll comctl32.dll ole32.dll
 if errorlevel 1 goto :err
-ren main.exe navigateur-vignettes-v45.exe
-echo OK : navigateur-vignettes-v45.exe
-goto :fin
+if not exist main.exe goto :err
+ren main.exe "%TARGET%"
+if errorlevel 1 goto :errren
+if not exist "%TARGET%" goto :errren
+echo OK : %TARGET%
+endlocal
+exit /b 0
+:err_nasm
+echo ECHEC : nasm introuvable dans le PATH. Installer NASM, ajouter son dossier au PATH, rouvrir le terminal, puis relancer build.bat.
+endlocal
+exit /b 1
+:err_golink
+echo ECHEC : golink introuvable dans le PATH. Installer GoLink, ajouter son dossier au PATH, rouvrir le terminal, puis relancer build.bat.
+endlocal
+exit /b 1
+:err_verrouille
+echo ECHEC : ancien main.obj/main.exe/%TARGET% encore present apres del (en cours d'execution ?). Fermer le navigateur puis relancer build.bat. Aucun build lance.
+endlocal
+exit /b 1
+:errren
+echo ECHEC : renommage main.exe -^> %TARGET% impossible. Le build n'est PAS valide.
+endlocal
+exit /b 1
 :err
-echo ECHEC de compilation, voir messages ci-dessus.
-:fin
+echo ECHEC de compilation, voir messages ci-dessus. Aucun exe valide produit.
+endlocal
+exit /b 1

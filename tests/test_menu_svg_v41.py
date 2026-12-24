@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""menu.svg (~/workspace/user/files/menu.svg) + texte/dash v41.
+"""menu.svg ($NAV_CORPUS/menu.svg) + texte/dash v41.
 
 Contexte : menu.svg = graphe de menus (29 boites rect + etiquettes
 text/tspan font-size 12.7998 text-anchor middle style inline,
@@ -32,7 +32,7 @@ sys.path.insert(0, SVG)
 import test_fx_librsvg  # noqa: E402
 import test_svg  # noqa: E402
 
-MENU = os.path.expanduser("~/workspace/user/files/menu.svg")
+MENU = os.path.join(os.environ.get("NAV_CORPUS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus-local")), "menu.svg")
 FAILURES = []
 
 
