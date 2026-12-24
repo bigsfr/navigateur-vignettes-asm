@@ -48,6 +48,14 @@ px2=[(x,y,x^y) for y in range(256) for x in range(256)]
 check("ICO 256 pixel par extension", is_pixel(256,256,"ico"))
 tw,th=target(256,256); out2=nearest(px2,256,256,tw,th)
 check("ICO 256->160 nearest sans melange", (tw,th)==(160,160) and set(out2)<=set(px2))
+# Wide one-pixel-high sprites must use center-aligned samples across the
+# full source width, preserving every channel without interpolation.
+strip=[(x,x^0xA5,255-x,x) for x in range(256)]
+tw,th=target(256,1)
+sampled=nearest(strip,256,1,tw,th)
+expected=[strip[((2*x+1)*256)//(2*tw)] for x in range(tw)]
+check("sprite 256x1 cible 160x1", (tw,th)==(160,1))
+check("sprite 256x1 centres exacts et canaux preserves", sampled==expected)
 # GRA 480x296 pixel art downscale
 check("GRA 480x296 pixel par extension", is_pixel(480,296,"gra"))
 check("PI pixel par extension", is_pixel(480,296,"pi"))
@@ -58,7 +66,7 @@ check("grande photo 1920x1080 non pixel", not is_pixel(1920,1080,"jpg"))
 check("petite 74x96 IAF pixel", is_pixel(74,96,"iaf"))
 # statiques assembleur
 for name,pat in [
-    ("APP_VERSION v40", '%define APP_VERSION "v40"'),
+    ("APP_VERSION v41", '%define APP_VERSION "v41"'),
     ("seuil PIXEL_MAX 128", "%define PIXEL_MAX 128"),
     ("COLORONCOLOR=3", "%define COLORONCOLOR 3"),
     ("chemin nearest", ".nearest:"),
@@ -66,9 +74,9 @@ for name,pat in [
     ("drapeau entree+380 pose", "mov [rcx+380],eax"),
     ("peinture COLORONCOLOR", "mov edx,COLORONCOLOR"),
     ("peinture HALFTONE photos", "mov edx,HALFTONE"),
-    ("cache rendu 40 rejette ancien", "cmp dword [rax+16],40"),
+    ("cache rendu 41 rejette ancien", "cmp dword [rax+16],41"),
     ("cache drapeau pixel", "mov [rax+20],ecx"),
-    ("log v40", "navigateur-v40.log"),
+    ("log v41", "navigateur-v41.log"),
 ]:
     check("asm "+name, pat in src)
 check("bilineaire conserve", ".table:" in src and "BILINEAIRE" in src)
