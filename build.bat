@@ -1,14 +1,17 @@
 @echo off
-rem Navigateur de vignettes v46 - assembleur x64 Haswell uniquement
+rem Navigateur de vignettes v47 - assembleur x64 Haswell uniquement
 rem Decodage 100% natif maison : aucun gdiplus.dll.
 rem shell32 uniquement pour ShellExecute (double-clic, garde
 rem securite.inc anti-executable), pas pour decoder.
 rem ole32 uniquement pour le drag and drop source (OleInitialize,
 rem DoDragDrop), pas pour decoder : IDataObject/IDropSource maison,
 rem CF_HDROP, effet copie uniquement.
-rem v46 : decodeur JP2/J2K maison (jp2.inc, voie 2, detail 70) +
-rem GIF entrelace petite hauteur corrige + revue secu (.scr retire,
-rem garde double-clic) + cache rendu 43. Log navigateur-v46.log
+rem v47 : perf JPEG turbo bit-identique (decoders.inc +
+rem jpeg-perf-v42/v43.inc, RAPPORT-JPEG-TURBO.md) + socle AVIF
+rem phase2 avif2.inc sans pixel (placeholder raison=7, 0/27),
+rem cache rendu 43 inchange. v46 : decodeur JP2/J2K maison (jp2.inc, voie 2,
+rem detail 70) + GIF entrelace petite hauteur corrige + revue secu
+rem (.scr retire, garde double-clic). Log navigateur-v47.log
 rem
 rem Prerequis : NASM et GoLink dans le PATH (where nasm / where
 rem golink doivent repondre, voir README section Compilation), ou
@@ -22,7 +25,7 @@ setlocal
 cd /d "%~dp0"
 if not defined NASM set "NASM=nasm"
 if not defined GOLINK set "GOLINK=golink"
-set "TARGET=navigateur-vignettes-v46.exe"
+set "TARGET=navigateur-vignettes-v47.exe"
 if "%NASM%"=="nasm" where nasm >nul 2>nul
 if errorlevel 1 goto :err_nasm
 if "%GOLINK%"=="golink" where golink >nul 2>nul

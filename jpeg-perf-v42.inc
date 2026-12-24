@@ -233,20 +233,23 @@ section .text
 %%done:
 %endmacro
 
-; JPGR42_EXTEND : valeur brute rdx, n=r10 -> rax signe. Ecrase rcx.
+; JPGR42_EXTEND : valeur brute rdx, n=r10 -> rax signe. Ecrase rcx,rdx.
+; Sans branche (inspire du principe libjpeg-turbo, code original) :
+; seuil = 1<<(n-1) ; si brut < seuil, sbb donne le masque -1 et on
+; retranche (2^n-1) = 2*seuil-1, sinon masque 0 et rien n'est retranche.
+; n=0 : brut=0, sortie directe (le decalage n-1 serait indefini).
+; n<=15 partout (categorie DC controlee <=15, taille AC = quartet).
 %macro JPGR42_EXTEND 0
     mov rax,rdx
     test r10,r10
     jz %%done
     lea rcx,[r10-1]
     mov rdx,1
-    shl rdx,cl
+    shl rdx,cl                     ; seuil 2^(n-1)
     cmp rax,rdx
-    jae %%done
-    mov rdx,1
-    mov ecx,r10d
-    shl rdx,cl
-    dec rdx
+    sbb rcx,rcx                    ; -1 si brut < seuil, sinon 0
+    lea rdx,[rdx+rdx-1]            ; 2^n-1
+    and rdx,rcx
     sub rax,rdx
 %%done:
 %endmacro
@@ -256,11 +259,13 @@ section .text
 ;   r9=table DC, r10=table AC, r11=quant) -> eax 1/0
 ; Flux entropie r13/r14/r15 en entree/sortie (persiste dans le scan,
 ; synchronise par JpegDecodeScanV42). rbx=composant rsi=bloc rdi=quant.
+    align 16
 JpegDecodeBlockBaselineV42:
     push rbp
     mov rbp,rsp
     push rbx
-    sub rsp,88
+    sub rsp,104
+    mov qword [rbp-96],0           ; drapeau |coeff dequantise|>=2048
     mov rbx,rcx
     mov rax,[rbx+152]
     mov [rbp-88],rax               ; v43 : table multi AC ou 0
@@ -298,6 +303,11 @@ JpegDecodeBlockBaselineV42:
     movzx ecx,word [rdi]
     imul rax,rcx
     mov [rsi],eax
+    lea rcx,[rax+2047]             ; garde IDCT int32 : DC hors
+    cmp rcx,4094                   ; [-2047,2047] (64 bits, dcPred
+    jbe .dcok                      ; peut depasser int32 en crafted)
+    mov qword [rbp-96],1
+.dcok:
     mov r11,[rbp-64]               ; table AC
     mov rax,[r12-128]
     lea rcx,[jpgDenomKmax]
@@ -316,6 +326,7 @@ JpegDecodeBlockBaselineV42:
     cmp qword [r12-128],1
     je .acfull
     ; ---- coin garde, k<=kmax
+    align 16
 .acloop:
     cmp r9d,64
     jae .idct
@@ -347,6 +358,10 @@ JpegDecodeBlockBaselineV42:
     movzx edx,word [rdi+rcx*2]
     imul rax,rdx
     mov [rsi+rcx*4],eax
+    add eax,2047                   ; garde : |AC|<=32767 (taille<=15)
+    cmp eax,4094                   ; et quant<=65535, produit int32
+    jbe .acskip                    ; exact, test non signe suffisant
+    mov qword [rbp-96],1
 .acskip:
     inc r9d
     jmp .acloop
@@ -365,6 +380,7 @@ JpegDecodeBlockBaselineV42:
     mov r10,[rbp-88]
     test r10,r10
     jz .tailsingle_loop
+    align 16
 .tailmulti:
     cmp r9d,64
     jae .idct
@@ -412,6 +428,7 @@ JpegDecodeBlockBaselineV42:
     jae .fail
     inc r9d
     jmp .tail
+    align 16
 .tailsingle_loop:
     cmp r9d,64
     jae .idct
@@ -434,6 +451,7 @@ JpegDecodeBlockBaselineV42:
     inc r9d
     jmp .tail
     ; ---- denom 1 : tout est garde
+    align 16
 .acfull:
     cmp r9d,64
     jae .idct
@@ -458,6 +476,11 @@ JpegDecodeBlockBaselineV42:
     movzx edx,word [rdi+rcx*2]
     imul rax,rdx
     mov [rsi+rcx*4],eax
+    add eax,2047                   ; garde IDCT int32 (voir .acval)
+    cmp eax,4094
+    jbe .fullok
+    mov qword [rbp-96],1
+.fullok:
     inc r9d
     jmp .acfull
 .idct:
@@ -481,6 +504,17 @@ JpegDecodeBlockBaselineV42:
     mov eax,1
     jmp .out
 .idctcall:
+    xor r10d,r10d                  ; mode 0 int64 si garde levee
+    cmp qword [rbp-96],0
+    jne .modeok
+    mov r10d,2                     ; mode 2 : int32 sans test (dense)
+    cmp qword [r12-128],1
+    jne .modeok                    ; denom2 (n=4) : sans test toujours
+                                   ; gagnant mesure, meme image plate
+    cmp r9d,8
+    ja .modeok                     ; k final >8 : bloc dense presume
+    mov r10d,1                     ; mode 1 : int32 saut des nuls (creux)
+.modeok:
     mov rcx,rbx
     mov rdx,[rbp-48]
     mov r8,[rbp-56]
@@ -491,7 +525,7 @@ JpegDecodeBlockBaselineV42:
 .fail:
     xor eax,eax
 .out:
-    add rsp,88
+    add rsp,104
     pop rbx
     pop rbp
     ret
@@ -580,30 +614,46 @@ JpegBlockDCV42:
 ; flux r13/r14/r15. Locaux : -112 zeros -120 valeur -136 bits intervalle
 ; -168 slots -184 bits vrac -192 kmax -200 fin intervalle.
 ; JPGR42_REFINE_ONE : rcx=k non nul <=kmax, consomme 1 bit dans l'ordre.
+; Raffinement sans branche : le bit consomme, la validite du slot et
+; l'absence du bit Al deviennent trois masques ANDes ; le delta signe
+; (+/-p1 selon le signe du coefficient, formule xor/sub) est masque a
+; zero des qu'une condition tombe, et le stockage final reecrit alors
+; la valeur inchangee (slot -1 ramene a 0 par le masque de validite :
+; coeff[0] relu puis reecrit a l'identique, aucun effet observable,
+; mono-thread par bloc). Locaux libres du cadre : [rbp-128] masque
+; bit, [rbp-144] coefficient relu. Ecrase rax,rcx,rdx,r10 comme avant
+; (r10 servait deja de sauvegarde de k), preserve rbx,rsi,rdi,r8,r9,r11.
 %macro JPGR42_REFINE_ONE 0
     mov r10,rcx
     JPGR_ENSURE 1
     mov rax,r14
     shl r14,1
     dec r15
-    test rax,rax
-    jns %%done                     ; bit 0
+    sar rax,63                     ; masque bit de raffinement (-1/0)
+    mov [rbp-128],rax
     mov rcx,[rbp-168]
-    movsx ecx,byte [rcx+r10]       ; slot compact ou -1 (k<=kmax, hors coin)
-    test ecx,ecx
-    js %%done
-    movsx eax,word [rsi+rcx*2]
-    test rax,r8
-    jnz %%done                     ; bit Al deja pose
-    test eax,eax
-    jns %%pos
-    sub rax,r8
-    jmp %%store
-%%pos:
-    add rax,r8
-%%store:
+    movsx rcx,byte [rcx+r10]       ; slot compact ou -1 (k<=kmax, hors coin)
+    mov rdx,rcx
+    sar rdx,63
+    not rdx                        ; masque slot valide
+    and rcx,rdx                    ; slot 0 si hors coin
+    movsx rax,word [rsi+rcx*2]
+    mov [rbp-144],rax
+    mov r10,rax
+    and r10,r8
+    neg r10
+    sar r10,63
+    not r10                        ; masque bit Al absent
+    and rdx,r10
+    and rdx,[rbp-128]              ; masque total des trois conditions
+    sar rax,63                     ; signe du coefficient (-1/0)
+    mov r10,r8
+    xor r10,rax
+    sub r10,rax                    ; delta signe : -p1 si negatif, +p1 sinon
+    and r10,rdx
+    mov rax,[rbp-144]
+    add rax,r10
     mov [rsi+rcx*2],ax
-%%done:
 %endmacro
 ; JPGR42_REFINE_INTERVAL : non-nuls de [r9,[rbp-200]) dans [Ss..Se].
 ; Prefixe k<=kmax un par un, reste compte en popcnt dans [rbp-184]
@@ -1098,6 +1148,9 @@ JpegDecodeScanV42:
     lea rdx,[rbp-160]
     mov rdx,[rdx+r10*8]
     mov rdx,[rdx+152]              ; dest multi
+    lea rax,[rbp-160]
+    mov rax,[rax+r10*8]
+    mov r8,[rax+40]                ; index table AC : slot du cache builder
     call JpegBuildMulti43
     mov r10,[rbp-40]
 .nomulti:

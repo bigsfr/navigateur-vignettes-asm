@@ -4633,7 +4633,24 @@ JpegHuffDecode:
     leave
     ret
 
-; --- macros IDCT AVX2 v20 (voir JpegIdctBlock.general) ---
+; --- macros IDCT AVX2 (voir JpegIdctBlock.general) ---
+; Trois variantes bit-identiques, choix par bloc dans .general :
+;  (a) int64 avec saut des coefficients nuls (historique v20) : repli
+;      exact des que max|coeff dequantise| >= 2048 (quant 16 bits ou
+;      coefficients crafted, aucun debordement possible) ;
+;  (b) int32 vpmulld avec saut des nuls : blocs creux (image plate) ;
+;  (c) int32 vpmulld sans aucun test de zero par coefficient : blocs
+;      denses (principe inspire de libjpeg-turbo, code original).
+; Garde (b)/(c) : max|coeff| < 2048 sur le coin n x n lu, verifie par
+; balayage AVX2 avant le choix. Alors |K|<=8035 donne, en n=8 :
+; |acc ligne| <= 8*2047*8035 = 131 581 160, |tmp| <= 8032 apres
+; (acc+8192)>>14, |acc colonne| <= 8*8033*8035 = 516 296 960 ; en
+; n=4 : |K|<=7568, |acc ligne| <= 61 966 784, |tmp| <= 3783,
+; |acc colonne| <= 114 518 976. Tous les produits et sommes tiennent
+; en int32 signe, vpmulld/vpaddd sont exacts, vpsrad egale le
+; decalage arithmetique scalaire, et le clamp vpminsd/vpmaxsd de
+; acc+8192 a [-128<<14,127<<14] avant >>14 egale le clamp final
+; [0,255] apres +128 : sortie strictement identique a (a).
 ; IDCT8_U u : acc += coeff[u] * colonne K8[u] (r8=ligne coeff)
 %macro IDCT8_U 1
     cmp dword [r8+%1*4],0
@@ -4681,6 +4698,45 @@ JpegHuffDecode:
     vpunpckldq ymm0,ymm0,ymm1
     vpshufb ymm0,ymm0,[jpgPackMask]
 %endmacro
+; variantes int32 : un seul accumulateur, vpmulld (garde ci-dessus)
+%macro IDCT8_U32S 1
+    cmp dword [r8+%1*4],0
+    je %%skip
+    vpbroadcastd ymm2,[r8+%1*4]
+    vmovdqa ymm3,[jpgIdct8Col+%1*32]
+    vpmulld ymm4,ymm2,ymm3
+    vpaddd ymm0,ymm0,ymm4
+%%skip:
+%endmacro
+%macro IDCT8_U32N 1
+    vpbroadcastd ymm2,[r8+%1*4]
+    vmovdqa ymm3,[jpgIdct8Col+%1*32]
+    vpmulld ymm4,ymm2,ymm3
+    vpaddd ymm0,ymm0,ymm4
+%endmacro
+%macro IDCT8_V32S 1
+    vmovdqu ymm3,[r9+%1*32]
+    vptest ymm3,ymm3
+    jz %%skip
+    vpbroadcastd ymm2,[rax+%1*32]
+    vpmulld ymm4,ymm3,ymm2
+    vpaddd ymm0,ymm0,ymm4
+%%skip:
+%endmacro
+%macro IDCT8_V32N 1
+    vmovdqu ymm3,[r9+%1*32]
+    vpbroadcastd ymm2,[rax+%1*32]
+    vpmulld ymm4,ymm3,ymm2
+    vpaddd ymm0,ymm0,ymm4
+%endmacro
+%macro IDCT8_FIN32 0
+    vpaddd ymm0,ymm0,ymm14
+    vpminsd ymm0,ymm0,ymm12
+    vpmaxsd ymm0,ymm0,ymm13
+    vpsrad ymm0,ymm0,14
+    vpaddd ymm0,ymm0,ymm11
+    vpshufb ymm0,ymm0,[jpgPackMask]
+%endmacro
 %macro IDCT4_U 1
     cmp dword [r8+%1*4],0
     je %%skip
@@ -4725,9 +4781,296 @@ JpegHuffDecode:
     vpunpckldq xmm0,xmm0,xmm1
     vpshufb xmm0,xmm0,[jpgPackMask]
 %endmacro
-
-; JpegIdctBlock(rcx=composant, rdx=bx, r8=by, r9=coeff int32[64] dequantises)
+%macro IDCT4_U32S 1
+    cmp dword [r8+%1*4],0
+    je %%skip
+    vpbroadcastd xmm2,[r8+%1*4]
+    vmovdqa xmm3,[jpgIdct4Col+%1*16]
+    vpmulld xmm4,xmm2,xmm3
+    vpaddd xmm0,xmm0,xmm4
+%%skip:
+%endmacro
+%macro IDCT4_U32N 1
+    vpbroadcastd xmm2,[r8+%1*4]
+    vmovdqa xmm3,[jpgIdct4Col+%1*16]
+    vpmulld xmm4,xmm2,xmm3
+    vpaddd xmm0,xmm0,xmm4
+%endmacro
+%macro IDCT4_V32S 1
+    vmovdqu xmm3,[r9+%1*16]
+    vptest xmm3,xmm3
+    jz %%skip
+    vpbroadcastd xmm2,[rax+%1*16]
+    vpmulld xmm4,xmm3,xmm2
+    vpaddd xmm0,xmm0,xmm4
+%%skip:
+%endmacro
+%macro IDCT4_V32N 1
+    vmovdqu xmm3,[r9+%1*16]
+    vpbroadcastd xmm2,[rax+%1*16]
+    vpmulld xmm4,xmm3,xmm2
+    vpaddd xmm0,xmm0,xmm4
+%endmacro
+%macro IDCT4_FIN32 0
+    vpaddd xmm0,xmm0,xmm14
+    vpminsd xmm0,xmm0,xmm12
+    vpmaxsd xmm0,xmm0,xmm13
+    vpsrad xmm0,xmm0,14
+    vpaddd xmm0,xmm0,xmm11
+    vpshufb xmm0,xmm0,[jpgPackMask]
+%endmacro
+; corps IDCT n=8 genere pour les 3 variantes (param : 0 int64 saut,
+; 1 int32 saut, 2 int32 sans test). Lignes entierement nulles sautees
+; dans les trois cas (vptest de ligne, pas par coefficient).
+%macro IDCT8_BODY 1
+%if %1=0
+    vmovdqa ymm12,[jpgIdctHi]
+    vmovdqa ymm13,[jpgIdctLo]
+    vmovdqa ymm14,[jpgIdctRnd]
+%else
+    vpbroadcastd ymm12,[jpgIdctHi]
+    vpbroadcastd ymm13,[jpgIdctLo]
+    vpbroadcastd ymm14,[jpgIdctRnd]
+%endif
+    vpbroadcastd ymm11,[jpgC128d]
+    mov r8,[rbp-32]                ; coefficients, ligne courante
+    mov rax,[r12-32]
+    mov rax,[rax+INF_WORKPTR]
+    lea r9,[rax+JPG_TMP]           ; tmp int32[64]
+    xor edx,edx                    ; y
+%%y:
+    vmovdqu ymm3,[r8]
+    vptest ymm3,ymm3
+    jz %%yzero
+    vpxor ymm0,ymm0,ymm0
+%if %1=0
+    vpxor ymm1,ymm1,ymm1           ; acc x impairs (int64)
+    IDCT8_U 0
+    IDCT8_U 1
+    IDCT8_U 2
+    IDCT8_U 3
+    IDCT8_U 4
+    IDCT8_U 5
+    IDCT8_U 6
+    IDCT8_U 7
+    vpaddq ymm0,ymm0,ymm14
+    vpaddq ymm1,ymm1,ymm14
+    vpsrlq ymm0,ymm0,14
+    vpsrlq ymm1,ymm1,14
+    vpshufd ymm0,ymm0,0x08
+    vpshufd ymm1,ymm1,0x08
+    vpunpckldq ymm0,ymm0,ymm1
+%elif %1=1
+    IDCT8_U32S 0
+    IDCT8_U32S 1
+    IDCT8_U32S 2
+    IDCT8_U32S 3
+    IDCT8_U32S 4
+    IDCT8_U32S 5
+    IDCT8_U32S 6
+    IDCT8_U32S 7
+    vpaddd ymm0,ymm0,ymm14
+    vpsrad ymm0,ymm0,14
+%else
+    IDCT8_U32N 0
+    IDCT8_U32N 1
+    IDCT8_U32N 2
+    IDCT8_U32N 3
+    IDCT8_U32N 4
+    IDCT8_U32N 5
+    IDCT8_U32N 6
+    IDCT8_U32N 7
+    vpaddd ymm0,ymm0,ymm14
+    vpsrad ymm0,ymm0,14
+%endif
+    vmovdqu [r9],ymm0
+    jmp %%ynext
+%%yzero:
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [r9],ymm0
+%%ynext:
+    add r8,32
+    add r9,32
+    inc edx
+    cmp edx,8
+    jb %%y
+    sub r9,256                     ; tmp base
+    mov r11,[rbp-8]                ; composant
+    mov rax,[rbp-24]
+    shl rax,3
+    imul rax,[r11+80]              ; by*8*planeW
+    mov r10,[rbp-16]
+    shl r10,3                      ; bx*8
+    add rax,r10
+    add rax,[r11+72]               ; planePtr
+    mov r10,rax                    ; destination ligne Y
+    mov rcx,[r11+80]               ; planeW
+    xor edx,edx                    ; Y
+%%Y:
+    lea rax,[jpgIdct8Col]
+    lea rax,[rax+rdx*4]            ; K[Y][v] a [rax+v*32]
+    vpxor ymm0,ymm0,ymm0
+%if %1=0
+    vpxor ymm1,ymm1,ymm1
+    IDCT8_V 0
+    IDCT8_V 1
+    IDCT8_V 2
+    IDCT8_V 3
+    IDCT8_V 4
+    IDCT8_V 5
+    IDCT8_V 6
+    IDCT8_V 7
+    IDCT8_FIN
+%elif %1=1
+    IDCT8_V32S 0
+    IDCT8_V32S 1
+    IDCT8_V32S 2
+    IDCT8_V32S 3
+    IDCT8_V32S 4
+    IDCT8_V32S 5
+    IDCT8_V32S 6
+    IDCT8_V32S 7
+    IDCT8_FIN32
+%else
+    IDCT8_V32N 0
+    IDCT8_V32N 1
+    IDCT8_V32N 2
+    IDCT8_V32N 3
+    IDCT8_V32N 4
+    IDCT8_V32N 5
+    IDCT8_V32N 6
+    IDCT8_V32N 7
+    IDCT8_FIN32
+%endif
+    vmovd [r10],xmm0
+    vextracti128 xmm4,ymm0,1
+    vmovd [r10+4],xmm4
+    add r10,rcx
+    inc edx
+    cmp edx,8
+    jb %%Y
+    vzeroupper
+    leave
+    ret
+%endmacro
+; corps IDCT n=4, memes variantes (coefficients au pas de ligne 8)
+%macro IDCT4_BODY 1
+%if %1=0
+    vmovdqa ymm12,[jpgIdctHi]
+    vmovdqa ymm13,[jpgIdctLo]
+    vmovdqa ymm14,[jpgIdctRnd]
+%else
+    vpbroadcastd ymm12,[jpgIdctHi]
+    vpbroadcastd ymm13,[jpgIdctLo]
+    vpbroadcastd ymm14,[jpgIdctRnd]
+%endif
+    vpbroadcastd ymm11,[jpgC128d]
+    mov r8,[rbp-32]
+    mov rax,[r12-32]
+    mov rax,[rax+INF_WORKPTR]
+    lea r9,[rax+JPG_TMP]
+    xor edx,edx                    ; y
+%%y:
+    vmovdqu xmm3,[r8]
+    vptest xmm3,xmm3
+    jz %%yzero
+    vpxor xmm0,xmm0,xmm0
+%if %1=0
+    vpxor xmm1,xmm1,xmm1
+    IDCT4_U 0
+    IDCT4_U 1
+    IDCT4_U 2
+    IDCT4_U 3
+    vpaddq xmm0,xmm0,xmm14
+    vpaddq xmm1,xmm1,xmm14
+    vpsrlq xmm0,xmm0,14
+    vpsrlq xmm1,xmm1,14
+    vpshufd xmm0,xmm0,0x08
+    vpshufd xmm1,xmm1,0x08
+    vpunpckldq xmm0,xmm0,xmm1
+%elif %1=1
+    IDCT4_U32S 0
+    IDCT4_U32S 1
+    IDCT4_U32S 2
+    IDCT4_U32S 3
+    vpaddd xmm0,xmm0,xmm14
+    vpsrad xmm0,xmm0,14
+%else
+    IDCT4_U32N 0
+    IDCT4_U32N 1
+    IDCT4_U32N 2
+    IDCT4_U32N 3
+    vpaddd xmm0,xmm0,xmm14
+    vpsrad xmm0,xmm0,14
+%endif
+    vmovdqu [r9],xmm0
+    jmp %%ynext
+%%yzero:
+    vpxor xmm0,xmm0,xmm0
+    vmovdqu [r9],xmm0
+%%ynext:
+    add r8,32                      ; coefficients : pas de ligne 8 int32
+    add r9,16
+    inc edx
+    cmp edx,4
+    jb %%y
+    sub r9,64
+    mov r11,[rbp-8]
+    mov rax,[rbp-24]
+    shl rax,2
+    imul rax,[r11+80]
+    mov r10,[rbp-16]
+    shl r10,2
+    add rax,r10
+    add rax,[r11+72]
+    mov r10,rax
+    mov rcx,[r11+80]
+    xor edx,edx                    ; Y
+%%Y:
+    lea rax,[jpgIdct4Col]
+    lea rax,[rax+rdx*4]
+    vpxor xmm0,xmm0,xmm0
+%if %1=0
+    vpxor xmm1,xmm1,xmm1
+    IDCT4_V 0
+    IDCT4_V 1
+    IDCT4_V 2
+    IDCT4_V 3
+    IDCT4_FIN
+%elif %1=1
+    IDCT4_V32S 0
+    IDCT4_V32S 1
+    IDCT4_V32S 2
+    IDCT4_V32S 3
+    IDCT4_FIN32
+%else
+    IDCT4_V32N 0
+    IDCT4_V32N 1
+    IDCT4_V32N 2
+    IDCT4_V32N 3
+    IDCT4_FIN32
+%endif
+    vmovd [r10],xmm0
+    add r10,rcx
+    inc edx
+    cmp edx,4
+    jb %%Y
+    vzeroupper
+    leave
+    ret
+%endmacro
+; JpegIdctBlock(rcx=composant, rdx=bx, r8=by, r9=coeff int32[64]
+; dequantises, r10d=mode n=8/n=4 choisi par l'appelant : 0 int64,
+; 1 int32 saut des nuls, 2 int32 sans test. Les modes int32 exigent
+; max|coeff| < 2048 sur le coin lu : l'appelant le garantit par un
+; drapeau suivi a l'ecriture de chaque coefficient dequantise du
+; coin (baseline : DC + AC gardes ; finition progressive : boucle
+; de dequantisation du coin), drapeau leve -> mode 0. Densite :
+; baseline par la position k finale (EOB), progressif par popcnt
+; du masque non-nuls. Un balayage du bloc ici coutait plus cher
+; que le gain sur image plate (mesure, voir rapport).
 ; n = 8/denominateur, sortie n x n dans le plan du composant.
+    align 16
 JpegIdctBlock:
     push rbp
     mov rbp,rsp
@@ -4867,169 +5210,50 @@ JpegIdctBlock:
     leave
     ret
 .general:
-    ; v20 : IDCT AVX2 n=8 / n=4, meme matrice entiere que v19.
-    ; Vecteur sur x : accumulateurs pairs/impairs en int64 (vpmuldq),
-    ; donc somme exacte en 64 bits comme le scalaire v19, aucun
-    ; debordement 32 bits possible meme sur coefficients crafted.
-    ; Passe lignes : tmp = (acc+8192)>>14 tronque int32 ; le dword bas
-    ; apres vpsrlq 14 vaut exactement les bits 14..45, soit le dword bas
-    ; du decalage arithmetique scalaire. Passe colonnes : clamp de
-    ; acc+8192 a [-128<<14,127<<14] avant >>14, equivalent exact au
-    ; clamp final [0,255] apres +128. Sortie bit-identique a v19.
-    ; Lignes de coefficients / de tmp entierement nulles sautees,
-    ; coefficients nuls sautes un par un dans la passe lignes.
+    ; IDCT AVX2 n=8 / n=4, meme matrice entiere que v19/v20.
+    ; Mode fourni par l'appelant (garde + densite, voir en-tete) :
+    ;  0 int64 historique (exact sans borne, repli debordement) ;
+    ;  1 int32 saut des nuls (bloc creux, image plate) ;
+    ;  2 int32 sans test de zero par coefficient (bloc dense).
+    ; Seuils mesures (voir RAPPORT-JPEG-TURBO.md) : baseline denom1
+    ; k final <=8, denom2 sans test toujours ; progressif popcnt
+    ; coin <=16/64 (denom1), <=4/16 (denom2).
     cmp qword [rbp-40],8
-    je .idct8
+    je .idct8mode
     cmp qword [rbp-40],4
-    je .idct4
+    je .idct4mode
     leave                          ; n hors 1/2/4/8 : impossible ici
     ret
-.idct8:
-    vmovdqa ymm12,[jpgIdctHi]
-    vmovdqa ymm13,[jpgIdctLo]
-    vmovdqa ymm14,[jpgIdctRnd]
-    vpbroadcastd ymm11,[jpgC128d]
-    mov r8,[rbp-32]                ; coefficients, ligne courante
-    mov rax,[r12-32]
-    mov rax,[rax+INF_WORKPTR]
-    lea r9,[rax+JPG_TMP]           ; tmp int32[64]
-    xor edx,edx                    ; y
-.idct8y:
-    vmovdqu ymm3,[r8]
-    vptest ymm3,ymm3
-    jz .idct8yzero
-    vpxor ymm0,ymm0,ymm0           ; acc x pairs (int64)
-    vpxor ymm1,ymm1,ymm1           ; acc x impairs (int64)
-    IDCT8_U 0
-    IDCT8_U 1
-    IDCT8_U 2
-    IDCT8_U 3
-    IDCT8_U 4
-    IDCT8_U 5
-    IDCT8_U 6
-    IDCT8_U 7
-    vpaddq ymm0,ymm0,ymm14
-    vpaddq ymm1,ymm1,ymm14
-    vpsrlq ymm0,ymm0,14
-    vpsrlq ymm1,ymm1,14
-    vpshufd ymm0,ymm0,0x08
-    vpshufd ymm1,ymm1,0x08
-    vpunpckldq ymm0,ymm0,ymm1
-    vmovdqu [r9],ymm0
-    jmp .idct8ynext
-.idct8yzero:
-    vpxor ymm0,ymm0,ymm0
-    vmovdqu [r9],ymm0
-.idct8ynext:
-    add r8,32
-    add r9,32
-    inc edx
-    cmp edx,8
-    jb .idct8y
-    sub r9,256                     ; tmp base
-    mov r11,[rbp-8]                ; composant
-    mov rax,[rbp-24]
-    shl rax,3
-    imul rax,[r11+80]              ; by*8*planeW
-    mov r10,[rbp-16]
-    shl r10,3                      ; bx*8
-    add rax,r10
-    add rax,[r11+72]               ; planePtr
-    mov r10,rax                    ; destination ligne Y
-    mov rcx,[r11+80]               ; planeW
-    xor edx,edx                    ; Y
-.idct8Y:
-    lea rax,[jpgIdct8Col]
-    lea rax,[rax+rdx*4]            ; K[Y][v] a [rax+v*32]
-    vpxor ymm0,ymm0,ymm0
-    vpxor ymm1,ymm1,ymm1
-    IDCT8_V 0
-    IDCT8_V 1
-    IDCT8_V 2
-    IDCT8_V 3
-    IDCT8_V 4
-    IDCT8_V 5
-    IDCT8_V 6
-    IDCT8_V 7
-    IDCT8_FIN
-    vmovd [r10],xmm0
-    vextracti128 xmm4,ymm0,1
-    vmovd [r10+4],xmm4
-    add r10,rcx
-    inc edx
-    cmp edx,8
-    jb .idct8Y
-    vzeroupper
-    leave
-    ret
-.idct4:
-    vmovdqa ymm12,[jpgIdctHi]
-    vmovdqa ymm13,[jpgIdctLo]
-    vmovdqa ymm14,[jpgIdctRnd]
-    vpbroadcastd ymm11,[jpgC128d]
-    mov r8,[rbp-32]
-    mov rax,[r12-32]
-    mov rax,[rax+INF_WORKPTR]
-    lea r9,[rax+JPG_TMP]
-    xor edx,edx                    ; y
-.idct4y:
-    vmovdqu xmm3,[r8]
-    vptest xmm3,xmm3
-    jz .idct4yzero
-    vpxor xmm0,xmm0,xmm0
-    vpxor xmm1,xmm1,xmm1
-    IDCT4_U 0
-    IDCT4_U 1
-    IDCT4_U 2
-    IDCT4_U 3
-    vpaddq xmm0,xmm0,xmm14
-    vpaddq xmm1,xmm1,xmm14
-    vpsrlq xmm0,xmm0,14
-    vpsrlq xmm1,xmm1,14
-    vpshufd xmm0,xmm0,0x08
-    vpshufd xmm1,xmm1,0x08
-    vpunpckldq xmm0,xmm0,xmm1
-    vmovdqu [r9],xmm0
-    jmp .idct4ynext
-.idct4yzero:
-    vpxor xmm0,xmm0,xmm0
-    vmovdqu [r9],xmm0
-.idct4ynext:
-    add r8,32                      ; coefficients : pas de ligne 8 int32
-    add r9,16
-    inc edx
-    cmp edx,4
-    jb .idct4y
-    sub r9,64
-    mov r11,[rbp-8]
-    mov rax,[rbp-24]
-    shl rax,2
-    imul rax,[r11+80]
-    mov r10,[rbp-16]
-    shl r10,2
-    add rax,r10
-    add rax,[r11+72]
-    mov r10,rax
-    mov rcx,[r11+80]
-    xor edx,edx                    ; Y
-.idct4Y:
-    lea rax,[jpgIdct4Col]
-    lea rax,[rax+rdx*4]
-    vpxor xmm0,xmm0,xmm0
-    vpxor xmm1,xmm1,xmm1
-    IDCT4_V 0
-    IDCT4_V 1
-    IDCT4_V 2
-    IDCT4_V 3
-    IDCT4_FIN
-    vmovd [r10],xmm0
-    add r10,rcx
-    inc edx
-    cmp edx,4
-    jb .idct4Y
-    vzeroupper
-    leave
-    ret
+.idct8mode:
+    cmp r10d,1
+    je .idct8_32s
+    cmp r10d,2
+    je .idct8_32n
+    jmp .idct8_64
+.idct4mode:
+    cmp r10d,1
+    je .idct4_32s
+    cmp r10d,2
+    je .idct4_32n
+    jmp .idct4_64
+    align 16
+.idct8_64:
+    IDCT8_BODY 0
+    align 16
+.idct8_32s:
+    IDCT8_BODY 1
+    align 16
+.idct8_32n:
+    IDCT8_BODY 2
+    align 16
+.idct4_64:
+    IDCT4_BODY 0
+    align 16
+.idct4_32s:
+    IDCT4_BODY 1
+    align 16
+.idct4_32n:
+    IDCT4_BODY 2
 
 ; JpegCompPtr(rcx=index) -> rax pointeur composant
 JpegCompPtr:
@@ -5572,6 +5796,7 @@ JpegDecodeBlockBaseline:
     mov rdx,[rbp-48]
     mov r8,[rbp-56]
     mov r9,rsi
+    xor r10d,r10d                  ; ancien chemin : int64 exact
     call JpegIdctBlock
     mov eax,1
     jmp .out
@@ -7293,6 +7518,7 @@ JpegSofAlloc:
 %endmacro
 
 ; Suite DecodeJpegNative : IDCT progressif + conversion BGRA
+    align 16
 JpegFinish:
     cmp qword [rbp-96],0
     je .convert
@@ -7351,6 +7577,7 @@ JpegFinish:
     mov r10,[rbp-368]
     inc r10
     jmp .f1comp
+    align 16
 .finprog:
     xor r10d,r10d
 .fincomp:
@@ -7367,6 +7594,7 @@ JpegFinish:
     cmp [rbp-384],rax
     jae .finbydone
     mov qword [rbp-392],0          ; bx
+    align 16
 .finbx:
     mov rax,[rbp-376]
     mov rax,[rax+104]
@@ -7387,16 +7615,10 @@ JpegFinish:
     mov rax,[rax+INF_WORKPTR]
     add rax,JPG_BLOCK
     mov [rbp-408],rax
-    vpxor ymm0,ymm0,ymm0
-    vmovdqu [rax],ymm0
-    vmovdqu [rax+32],ymm0
-    vmovdqu [rax+64],ymm0
-    vmovdqu [rax+96],ymm0
-    vmovdqu [rax+128],ymm0
-    vmovdqu [rax+160],ymm0
-    vmovdqu [rax+192],ymm0
-    vmovdqu [rax+224],ymm0
-    vzeroupper
+    mov qword [rbp-440],0          ; drapeau |coeff dequantise|>=2048
+    ; pas de zeroisation du bloc : la dequantisation ci-dessous ecrit
+    ; tout le coin n x n, et l'IDCT ne lit que ce coin (n=8 : les 64,
+    ; n=4/n=2 : coin au pas 8).
     mov rax,[rbp-128]
     lea rcx,[jpgDenomToN]
     mov eax,[rcx+rax*4]            ; v42 : n sans div par bloc
@@ -7409,10 +7631,12 @@ JpegFinish:
     lea rcx,[rcx+rax+JPG_QUANT]
     mov [rbp-432],rcx              ; quant
     xor r10d,r10d                  ; y
+    align 16
 .deqy:
     cmp r10,[rbp-424]
     jae .deqdone
     xor r11d,r11d                  ; x
+    align 16
 .deqx:
     cmp r11,[rbp-424]
     jae .deqxdone
@@ -7432,12 +7656,49 @@ JpegFinish:
     shl rdx,3
     add rdx,r11
     mov [rcx+rdx*4],eax
+    add eax,2047                   ; garde IDCT int32 : coeff int16 et
+    cmp eax,4094                   ; quant uint16, produit int32 exact
+    jbe .deqok
+    mov qword [rbp-440],1
+.deqok:
     inc r11
     jmp .deqx
 .deqxdone:
     inc r10
     jmp .deqy
 .deqdone:
+    ; mode IDCT : garde levee -> int64 ; sinon densite depuis le
+    ; masque non-nuls du bloc (coin garde) : denom1 <=16/64,
+    ; denom2 <=4/16 -> saut des nuls, sinon sans test.
+    mov r10d,2
+    cmp qword [rbp-440],0
+    jne .finmode64
+    mov rax,[rbp-376]
+    mov rax,[rax+144]              ; plan masque
+    test rax,rax
+    jz .finhintok
+    mov rcx,[rbp-384]              ; by
+    mov rdx,[rbp-376]
+    imul rcx,[rdx+104]             ; planeBlocksX
+    add rcx,[rbp-392]              ; bx
+    mov rax,[rax+rcx*8]            ; masque zigzag du bloc
+    cmp qword [rbp-128],2
+    jne .finhint1
+    mov rcx,0x1063BFF              ; k du coin denom2 (jpgSlotD2>=0)
+    and rax,rcx
+    popcnt rax,rax
+    cmp rax,4
+    ja .finhintok
+    mov r10d,1
+    jmp .finhintok
+.finhint1:
+    popcnt rax,rax
+    cmp rax,16
+    ja .finhintok
+    mov r10d,1
+.finmode64:
+    xor r10d,r10d
+.finhintok:
     mov rcx,[rbp-376]
     mov rdx,[rbp-392]
     mov r8,[rbp-384]

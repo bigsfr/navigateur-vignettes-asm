@@ -132,3 +132,15 @@ plusieurs sessions dédiées. Un VP8 partiel (sans loop filter ou sans
 certains modes) produirait des vignettes fausses : refusé, placeholder
 raison=7 honnête en attendant. Priorité relative AVIF phase 2+ vs VP8 :
 décision Jerome (les deux sont des chantiers multi-sessions).
+
+## AVIF — phase 2 socle fait (2026-12-24, copie navigateur-vignettes-avif2)
+
+Voir RAPPORT-AVIF-PHASE2.md. Livré : entropie CDF adaptative spec 8.2
+exacte (10 655 symboles prouvés), intra DC/V/H/PAETH, identité/WHT4,
+résidu+clip, YUV420/mono->BGRA 601/709, porte de couverture
+Avif2Coverage (17 blocages), corpus contraint corpus_phase2 masque 0
+(4 fichiers). Aucun pixel décodé : 0/27 réels dans le sous-ensemble
+(filter-intra séquence 27/27, CDEF 23/27, deblock 21/27), placeholder
+raison=7 maintenu partout. Reste : syntaxe de tuile + CDF défaut,
+directionnels/smooth/CfL/palette, DCT/ADST+déquantisation,
+deblock/CDEF/restoration, alpha/profondeurs/chromas (~7 000 lignes).
