@@ -1699,6 +1699,10 @@ DecodeWebpNative:
     mov qword [rbp-536],0       ; dernier chunk (code)
     mov qword [rbp-544],rdx     ; fin effective (borne RIFF)
     mov qword [rbp-560],0       ; chunk image (code)
+    mov qword [rbp-568],0       ; chunk VP8 lossy (v35)
+    mov qword [rbp-576],0
+    mov qword [rbp-584],0       ; chunk ALPH
+    mov qword [rbp-592],0
     test r9,r9
     jz .fail
     mov rcx,r9
@@ -1777,10 +1781,19 @@ DecodeWebpNative:
     or r13d,2
     or qword [rbp-528],2
     mov qword [rbp-560],1
+    cmp qword [rbp-568],0
+    jne .chunknext
+    lea rax,[rcx+8]
+    mov [rbp-568],rax
+    mov [rbp-576],r14
     jmp .chunknext
 .alph:
     or qword [rbp-528],4
-    mov qword [rbp-560],4
+    cmp qword [rbp-584],0
+    jne .chunknext
+    lea rax,[rcx+8]
+    mov [rbp-584],rax
+    mov [rbp-592],r14
     jmp .chunknext
 .vp8x:
     or qword [rbp-528],8
@@ -1867,7 +1880,45 @@ DecodeWebpNative:
     test r13d,1
     jnz .nodecoder              ; animation : sans decodeur (raison 7)
     cmp qword [rbp-32],0
-    je .nodecoder               ; pas de VP8L : VP8 lossy / VP8X+ALPH+VP8
+    jne .vp8ldecode
+    cmp qword [rbp-568],0
+    je .nodecoder               ; ni VP8L ni VP8
+    ; v35 : VP8 lossy maison (+ ALPH eventuel)
+    push qword [rbp-592]
+    mov rcx,[rbp-568]
+    mov rdx,[rbp-576]
+    mov r8,[rbp-24]
+    mov r9,[rbp-584]
+    call DecodeVp8Native
+    add rsp,8
+    cmp eax,1
+    je .vp8ok
+    cmp eax,2
+    je .vp8ret
+    cmp eax,3
+    je .vp8ret
+    ; echec : detail 34 sauf budget 33 deja pose
+    mov rcx,[rbp-24]
+    cmp byte [rcx+64],33
+    je .vp8ret0
+    push rax
+    mov eax,34
+    call WlSetDetail
+    pop rax
+.vp8ret0:
+    xor eax,eax
+    jmp .vp8ret
+.vp8ok:
+    mov rcx,[rbp-24]
+    cmp byte [rcx+64],35
+    je .vp8ret                  ; alpha degrade signale
+    push rax
+    xor eax,eax
+    call WlSetDetail
+    pop rax
+.vp8ret:
+    jmp .retcode
+.vp8ldecode:
     cmp qword [rbp-40],5
     jb .fail30                  ; VP8L trop court
     ; lecteur de bits sur le chunk

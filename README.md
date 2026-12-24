@@ -1,3 +1,35 @@
+# Navigateur de vignettes — v35 (WebP lossy VP8 maison)
+
+**Décodeur VP8 keyframe intra complet, 100 % assembleur Haswell,
+aucune librairie** (`vp8.inc`, ~3 800 lignes + 3 tables de
+probabilités RFC 6386) : boolean decoder, en-têtes frame,
+segmentation (quantificateurs et loop filter par segment, absolus
+ou delta), quantificateurs DC/AC/Y2/UV, modes intra 16×16
+(DC/V/H/TM) et 4×4 B_PRED (10 modes), chroma 8×8, coefficients
+DCT/WHT avec probabilités contextuelles et mises à jour,
+partitions token 1/2/4/8, loop filter normal + simple,
+YUV420→BGRA (chroma bilinéaire 9/3/3/1, BT.601 limité fixe),
+**alpha ALPH** brut ou VP8L (en-tête VP8L synthétisé, canal vert,
+filtres aucun/horizontal/vertical/gradient), VP8X. Animation
+toujours placeholder raison=7 ; AVIF toujours phase 1 sans pixels.
+Budget dur v32 respecté (charge par rangée de macroblocs, modes
+et reconstruction ; dépassement = raison=3 detail 33). Alpha
+illisible = image livrée opaque, detail 35 ; en-tête VP8
+invalide = detail 34.
+
+**Preuves** (harnais ELF, mêmes sources que l'exe) : corpus
+libwebp/Pillow 45 fichiers (qualités 0–100, 1×1 à 640×480,
+photo/gradient/bruit/gris/alpha) — MAE RGB ≤ 0,10 partout,
+max ≤ 10 sur synthétique saturé (écart = upsampling chroma
+bilinéaire vs fancy libwebp, pas la reconstruction VP8 : gris
+MAE 0,004 max 1) ; **alpha exacte** (MAE 0) sur ALPH VP8L et
+sur ALPH brut synthétique filtres 0/1/2/3. Classification WebP
+19/19 (lossy et lossy+alpha décodent désormais, animation et
+tronqués toujours raison=7, VP8L inchangé). Fuzz guard pages
+(PROT_NONE) 1 200 mutations/tronctions : 0 crash, 0 timeout.
+Budget forcé petit : refus propre detail 33. Perf indicative
+CPU partagé : 160×120 ≈ 2,2 ms, 640×480 ≈ 24–54 ms selon qualité.
+
 # Navigateur de vignettes — v34 (perf PNG/JPEG, qualité inchangée)
 
 **Profilage mesuré d'abord** (corpus photo synthétique 640×480 /

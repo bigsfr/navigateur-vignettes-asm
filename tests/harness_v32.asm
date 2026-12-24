@@ -11,5 +11,6 @@ global AvifParse
 global AvifIsAvif
 %include "decoders.inc"
 %include "webp.inc"
+%include "vp8.inc"
 %include "avif.inc"
 %include "svg.inc"
