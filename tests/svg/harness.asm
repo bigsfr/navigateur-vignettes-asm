@@ -92,6 +92,8 @@ _start:
     mov [rax+32],rcx
     mov rcx,[args+16]
     mov [rax+48],rcx
+    mov qword [rax+72],0       ; v32 budget par appel (repeat = fichiers)
+    mov qword [rax+80],0
     ; sentinelles registres preserves
     mov rbx,0x1122334455667788
     mov rbp,0x2233445566778899

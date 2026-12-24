@@ -83,6 +83,90 @@
 %define INF_OUTCAP 48
 %define INF_WORKNEED 56
 %define INF_DETAIL 64
+; v32 budget dur par fichier, commun a TOUS les decodeurs (log v31
+; gen24 : 3 workers coinces 4,9 s sur les 3 derniers fichiers, log
+; coupe sans watchdog ni EXCEPTION ; aucun budget JPEG/GIF/WebP/SVG/
+; AVIF/natif n'existait, seul PNG avait le sien detail 32).
+; info+72 budget unites restantes (i64), info+80 deadline rdtsc (u64),
+; info+88 diag0, info+96 diag1 (diagnostic point d'echec, journalise).
+; L'appelant (main DecodeThumb) initialise une fois par fichier et
+; partage entre EXIF/complet/retries/routes ; si info+72==0 a l'entree
+; (harnais), le decodeur initialise le defaut. Depassement (unites ou
+; deadline) = retour 0, detail sous-code 33 (contexte conserve),
+; placeholder raison=3 journalise + bilan detail 33. Les unites bornent
+; les iterations de facon deterministe, la deadline rdtsc (~3 s a
+; 3,3 GHz, verifiee tous les ~1M unites) borne le temps reel quelle
+; que soit l'amplification (scans x blocs, chaines LZW, segments...).
+%define INF_BUDGET 72
+%define INF_DEADLINE 80
+%define INF_DIAG0 88
+%define INF_DIAG1 96
+%define BUDGET_UNITS 300000000
+%define BUDGET_TICKS 10000000000
+
+; BudgetInit(rcx=info) : defaut si non initialise par l'appelant.
+; Preserve tout sauf rax (rcx/rdx = buf/len vivants chez l'appelant).
+BudgetInit:
+    cmp qword [rcx+INF_BUDGET],0
+    jne .done
+    push rcx
+    push rdx
+    mov qword [rcx+INF_BUDGET],BUDGET_UNITS
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov rdx,BUDGET_TICKS
+    add rax,rdx
+    mov rcx,[rsp+8]
+    mov [rcx+INF_DEADLINE],rax
+    pop rdx
+    pop rcx
+.done:
+    ret
+
+; BudgetCharge(rcx=info, rdx=unites) -> eax 1 ok / 0 depasse (detail 33)
+; Preserve tout sauf rax.
+BudgetCharge:
+    push rcx
+    push rdx
+    push r8
+    push r9
+    mov rax,[rcx+INF_BUDGET]
+    mov r8,rax
+    sub rax,rdx
+    mov [rcx+INF_BUDGET],rax
+    test rax,rax
+    js .over
+    mov r9,rax
+    shr r8,20
+    shr r9,20
+    cmp r8,r9
+    je .ok                  ; deadline verifiee tous les ~1M unites
+    cmp qword [rcx+INF_DEADLINE],0
+    je .ok
+    mov r8,rcx
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    cmp rax,[r8+INF_DEADLINE]
+    jae .over2
+.ok:
+    mov eax,1
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    ret
+.over2:
+    mov rcx,r8
+.over:
+    mov byte [rcx+INF_DETAIL],33
+    xor eax,eax
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    ret
 
 ; ---------------------------------------------------------------- GIF LZW
 ; DecodeGifNative : premiere image, transparence, entrelacement.
@@ -95,6 +179,10 @@ DecodeGifNative:
     mov [rbp-16],rdx
     mov [rbp-24],r8
     mov [rbp-32],r9
+    mov rcx,r9
+    call BudgetInit
+    mov rcx,[rbp-8]               ; buf (rcx ecrase par l'appel)
+    mov rdx,[rbp-16]              ; len
     mov rax,[rbp-32]
     mov dword [rax+INF_DETAIL],26  ; GIF/autre (contexte nul)
     mov qword [rbp-88],-1          ; index transparent
@@ -156,6 +244,11 @@ DecodeGifNative:
     lea rax,[rax*2+rax]            ; *3 octets
     add [rbp-40],rax
 .blocks:
+    mov rcx,[rbp-32]
+    mov edx,4096
+    call BudgetCharge
+    test eax,eax
+    jz .fail
     mov rax,[rbp-40]
     cmp rax,[rbp-16]
     jae .fail
@@ -265,6 +358,9 @@ DecodeGifNative:
 .palok:
     cmp qword [rbp-104],0
     je .fail
+    mov rax,[rbp-40]              ; palette entiere dans le fichier
+    cmp rax,[rbp-16]              ; (avant : lecture hors fichier si
+    ja .fail                      ;  palette tronquee, palconv)
     mov rax,[rbp-40]
     cmp rax,[rbp-16]
     jae .fail
@@ -297,6 +393,8 @@ DecodeGifNative:
     mov qword [rbp-240],0          ; y
     mov qword [rbp-248],0          ; passe entrelacement
     mov qword [rbp-256],1          ; pas y (non entrelace)
+    mov qword [rbp-296],0          ; budget : codes depuis dernier flush
+    mov qword [rbp-304],0          ; budget : somme longueurs chaines
     ; palette BGRA preconvertie work+24576 (256 dwords)
     xor r10d,r10d
 .palconv:
@@ -505,6 +603,28 @@ DecodeGifNative:
     mov rax,[rbp-280]
     jmp .emitloop
 .emitdone:
+    ; budget LZW : chaine jusqu'a 4096 par code, codes jusqu'a
+    ; taille fichier*8/3 : amplification bornee par flush periodique
+    mov rax,[rbp-272]
+    add [rbp-304],rax
+    inc qword [rbp-296]
+    cmp qword [rbp-296],1024
+    jb .budgetok
+    cmp qword [rbp-304],1048576
+    jae .budgetflush
+    cmp qword [rbp-296],65536
+    jb .budgetok
+.budgetflush:
+    mov rcx,[rbp-32]
+    mov rdx,[rbp-304]
+    add rdx,[rbp-296]
+    shl rdx,2
+    call BudgetCharge
+    test eax,eax
+    jz .fail
+    mov qword [rbp-296],0
+    mov qword [rbp-304],0
+.budgetok:
     ; ajouter au dictionnaire : prefixe=prev, suffixe=premier car. chaine
     cmp qword [rbp-208],-1
     je .noprev
@@ -536,6 +656,16 @@ DecodeGifNative:
     jae .done
     jmp .lzwloop
 .clear:
+    inc qword [rbp-296]
+    cmp qword [rbp-296],65536
+    jb .clearok
+    mov rcx,[rbp-32]
+    mov edx,262144
+    call BudgetCharge
+    test eax,eax
+    jz .fail
+    mov qword [rbp-296],0
+.clearok:
     mov rax,[rbp-144]
     inc rax
     mov [rbp-152],rax
@@ -1470,6 +1600,10 @@ DecodePngNative:
     mov [rbp-16],rdx
     mov [rbp-24],r8
     mov [rbp-32],r9
+    mov rcx,r9
+    call BudgetInit
+    mov rcx,[rbp-8]               ; buf (rcx ecrase par l'appel)
+    mov rdx,[rbp-16]              ; len
     mov qword [rbp-120],0
     mov qword [rbp-128],0
     mov qword [rbp-136],0
@@ -1506,6 +1640,24 @@ DecodePngNative:
 .chunkloop:
     sub qword [rbp-448],16        ; budget : transition de chunk
     js .budgetfail
+    mov rcx,[rbp-32]              ; budget central v32 (detail 33)
+    mov edx,4096
+    call BudgetCharge
+    test eax,eax
+    jz .failret
+    mov rax,[rbp-32]              ; diag : pos + type du chunk courant
+    mov rcx,[rbp-40]
+    mov [rax+INF_DIAG0],rcx
+    mov qword [rax+INF_DIAG1],0
+    mov rcx,[rbp-40]
+    add rcx,8
+    cmp rcx,[rbp-16]
+    ja .diagdone
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    mov ecx,[rcx+4]
+    mov [rax+INF_DIAG1],rcx
+.diagdone:
     mov rax,[rbp-40]
     add rax,8
     cmp rax,[rbp-16]
@@ -1886,6 +2038,11 @@ DecodePngNative:
 .blockloop:
     dec qword [rbp-440]           ; budget blocs inflate
     js .budgetfail
+    mov rcx,[rbp-32]              ; budget central : HuffBuild/bloc
+    mov edx,16384
+    call BudgetCharge
+    test eax,eax
+    jz .failret
     mov ecx,1
     call PngBits
     cmp rax,-1
@@ -2530,6 +2687,13 @@ PngUnfilter:
     mov qword [rbp-224],0          ; ligne precedente
     mov qword [rbp-248],0          ; y passe
 .rowloop:
+    mov rcx,[rbp-32]              ; budget central defiltrage/conversion
+    mov rdx,[rbp-216]
+    shr rdx,4
+    add rdx,256
+    call BudgetCharge
+    test eax,eax
+    jz .fail2
     mov rax,[rbp-248]
     cmp rax,[rbp-208]
     jae .nextpass
@@ -2995,6 +3159,10 @@ jpgDupMask  db 0,1,2,3,4,5,6,7,0,0,0,0,0,0,0,0
 section .text
 
 ; JpegHuffBuild(rcx=table, rdx=counts byte[16], r8=symbols byte[])
+; -> eax 1 ok / 0 Kraft viole. v32 : sans ce controle, des counts
+; sur-souscrits (ex. 255 codes de longueur 1) faisaient ecrire le
+; lookahead a code<<(10-len) hors de la table (prouve au harnais
+; guard : SIGSEGV, corruption work en production).
 JpegHuffBuild:
     push rbp
     mov rbp,rsp
@@ -3027,7 +3195,24 @@ JpegHuffBuild:
     jmp .cnt
 .cntdone:
     cmp qword [rbp-32],256
-    ja .done
+    ja .kraftfail
+    ; Kraft : left=1 ; len 1..16 : left=2*left-counts[len] ; left<0
+    ; = sur-souscrit, codes canoniques hors [0,2^len), lookahead OOB.
+    mov qword [rbp-88],1
+    mov r11d,1
+.kraft:
+    cmp r11d,16
+    ja .kraftok
+    mov rax,[rbp-88]
+    add rax,rax
+    mov rcx,[rbp-8]
+    mov edx,[rcx+r11*4]
+    sub rax,rdx
+    js .kraftfail
+    mov [rbp-88],rax
+    inc r11d
+    jmp .kraft
+.kraftok:
     ; codes canoniques par symbole (symboles deja en ordre de code)
     mov qword [rbp-40],0           ; code
     mov qword [rbp-48],0           ; index symbole
@@ -3089,7 +3274,11 @@ JpegHuffBuild:
     inc r11d
     jmp .lenloop
 .lendone:
-.done:
+    mov eax,1
+    leave
+    ret
+.kraftfail:
+    xor eax,eax
     leave
     ret
 
@@ -4748,6 +4937,12 @@ JpegDecodeScan:
     imul rax,[rbp-32]
     add rax,[rbp-64]
     mov [rbp-88],rax               ; by
+    mov rax,[r12-32]              ; budget central par bloc (scans x
+    mov rcx,rax                   ; blocs = amplification bornee)
+    mov edx,64
+    call BudgetCharge
+    test eax,eax
+    jz .fail
     mov rcx,[rbp-56]
     mov rdx,[rbp-80]
     mov r8,[rbp-88]
@@ -4792,6 +4987,11 @@ JpegDecodeScan:
     cmp [rbp-80],rax
     jae .sxdone
     call .restartcheck
+    test eax,eax
+    jz .fail
+    mov rcx,[r12-32]
+    mov edx,64
+    call BudgetCharge
     test eax,eax
     jz .fail
     mov rcx,[rbp-56]
@@ -4875,6 +5075,10 @@ DecodeJpegNative:
     mov qword [rbp-296],0
     mov qword [rbp-304],0
     mov qword [rbp-312],0           ; v23 compteur scans SOS
+    mov rcx,r9
+    call BudgetInit
+    mov rcx,[rbp-8]               ; buf (rcx ecrase par l'appel)
+    mov rdx,[rbp-16]              ; len
     mov rax,[rbp-32]
     mov dword [rax+INF_DETAIL],18  ; marqueur/EOI sans scan
     cmp rdx,4
@@ -4910,6 +5114,16 @@ DecodeJpegNative:
     inc qword [rbp-40]
     mov [rbp-336],rax
 .havemarker:
+    mov rcx,[rbp-32]              ; budget central : segments repetes
+    mov edx,4096
+    call BudgetCharge
+    test eax,eax
+    jz .fail
+    mov rax,[rbp-32]              ; diag : pos + marqueur + scans
+    mov rcx,[rbp-40]
+    mov [rax+INF_DIAG0],rcx
+    mov rcx,[rbp-336]
+    mov [rax+INF_DIAG1],rcx
     mov rax,[rbp-336]
     cmp rax,0xD9
     je .eoi
@@ -5150,6 +5364,13 @@ DecodeJpegNative:
     mov rdx,[rbp-400]
     mov r8,[rbp-416]
     call JpegHuffBuild
+    test eax,eax
+    jz .fail22                     ; Kraft DHT viole (v32)
+    mov rcx,[rbp-32]
+    mov edx,16384
+    call BudgetCharge
+    test eax,eax
+    jz .fail
     mov rax,[rbp-408]
     add [rbp-368],rax
     jmp .dhtloop
@@ -5443,6 +5664,9 @@ DecodeJpegNative:
     mov byte [rax+INF_DETAIL],23
     jmp .fail
 .fail24:
+    mov rax,[rbp-32]
+    cmp byte [rax+INF_DETAIL],33
+    je .fail                       ; budget : placeholder, pas de finition
     cmp qword [rbp-304],0
     jne JpegFinish
     mov rax,[rbp-32]
@@ -5737,6 +5961,11 @@ JpegFinish:
     mov rax,[rax+104]
     cmp [rbp-392],rax
     jae .finbxdone
+    mov rcx,[rbp-32]
+    mov edx,64
+    call BudgetCharge
+    test eax,eax
+    jz DecodeJpegNative.fail
     mov rcx,[rbp-376]
     mov rdx,[rbp-392]
     mov r8,[rbp-384]
@@ -5950,6 +6179,13 @@ JpegFinish:
     mov r15,[rbp-632]              ; mode
     mov qword [rbp-368],0          ; y
 .yloop:
+    mov rcx,[rbp-32]
+    mov rdx,[rbp-136]
+    shr rdx,2
+    add rdx,64
+    call BudgetCharge
+    test eax,eax
+    jz .convfail
     mov rax,[rbp-368]
     cmp rax,[rbp-144]
     jae .alldone
@@ -6258,6 +6494,9 @@ JpegFinish:
     pop r14
     pop r13
     pop rbx
+    mov rax,[rbp-32]
+    cmp byte [rax+INF_DETAIL],33
+    je DecodeJpegNative.fail
     jmp DecodeJpegNative.fail25
 .alldone:
     pop r15

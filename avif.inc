@@ -250,6 +250,8 @@
 %define AV_DIAG_POS 3872
 %define AV_DIAG_SIZE 3880
 %define AV_DIAG_END 3888
+%define AV_BUDGET 3896
+%define AV_DEADLINE 3904
 
 ; Macros bit-reader : r12 = info dans toutes les fonctions de parsing OBU.
 %macro AVF 1
@@ -546,7 +548,57 @@ AvReadBE:
 ; AvBoxHdr(rcx=buf, rdx=pos, r8=end, r9=out) -> eax 0 ou 3
 ; out: +0 type dword brut, +8 hdr_len q, +16 box_end q, +24 size q
 ; Gere size 32 bits, largesize (size==1) et size==0 (jusqu'a end).
+; v32 budget dur parse (meme contrat que decoders.inc, code retour 33) :
+; AvBudgetCharge(rdx=unites, r12=info) -> eax 1 ok / 0 depasse.
+; Preserve tout sauf rax.
+AvBudgetCharge:
+    push rcx
+    push rdx
+    push r8
+    push r9
+    mov rax,[r12+AV_BUDGET]
+    mov r8,rax
+    sub rax,rdx
+    mov [r12+AV_BUDGET],rax
+    test rax,rax
+    js .over
+    mov r9,rax
+    shr r8,20
+    shr r9,20
+    cmp r8,r9
+    je .ok
+    cmp qword [r12+AV_DEADLINE],0
+    je .ok
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    cmp rax,[r12+AV_DEADLINE]
+    jae .over
+.ok:
+    mov eax,1
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    ret
+.over:
+    xor eax,eax
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    ret
+
 AvBoxHdr:
+    push rdx
+    mov edx,4096                  ; budget par boite parsee
+    call AvBudgetCharge
+    pop rdx
+    test eax,eax
+    jnz .budgetok
+    mov eax,33
+    ret
+.budgetok:
     mov rax,r8
     sub rax,rdx
     cmp rax,8
@@ -3519,6 +3571,10 @@ AvParseObus:
     ; seq) ; celle de l'item ecrase ensuite. Echec ignore ici.
     call AvTryAv1cSeq
 .obuloop:
+    mov edx,8192                  ; budget par OBU
+    call AvBudgetCharge
+    test eax,eax
+    jz .err33
     mov rax,[rbp-24]
     cmp rax,[rbp-16]
     jae .after
@@ -3649,6 +3705,10 @@ AvParseObus:
 .ret:
     leave
     ret
+.err33:
+    mov eax,33
+    leave
+    ret
 .err9:
     mov eax,9
     leave
@@ -3688,7 +3748,14 @@ AvifParse:
     mov dword [r12+AV_MC],2
     mov dword [r12+AV_SUBSX],1
     mov dword [r12+AV_SUBSY],1
-    mov dword [r12+AV_NUM_PLANES],3
+        mov dword [r12+AV_NUM_PLANES],3
+    mov qword [r12+AV_BUDGET],50000000
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov rdx,10000000000
+    add rax,rdx
+    mov [r12+AV_DEADLINE],rax
     mov dword [r12+AV_PRIMARY_REF],7
     mov dword [r12+AV_SEQ_FORCE_SCT],2
     mov dword [r12+AV_SEQ_FORCE_IMV],2

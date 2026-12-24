@@ -179,6 +179,8 @@
 %define CTX_SKIPCHECK 1480
 %define CTX_RASTERCOST 1488
 %define CTX_ELEMENTS 1496
+%define CTX_BUDGET 1504
+%define CTX_DEADLINE 1512
 %define CTX_ROOTSLOTS 2048
 
 ; etat graphique (pile d'etats dans work, 256 o par niveau)
@@ -614,6 +616,44 @@ SvgSetErr:
     mov [rbx+CTX_ERRRET],rax
     mov [rbx+CTX_ERRDET],rdx
 .done:
+    ret
+
+; v32 budget dur par fichier (meme contrat que decoders.inc) :
+; SvgBudgetCharge(rdx=unites) -> eax 1 ok / 0 depasse (detail 33,
+; SvgSetErr(0,33)). Preserve tout sauf rax,rcx,rdx,r8,r9.
+SvgBudgetCharge:
+    push r8
+    push r9
+    mov rax,[rbx+CTX_BUDGET]
+    mov r8,rax
+    sub rax,rdx
+    mov [rbx+CTX_BUDGET],rax
+    test rax,rax
+    js .over
+    mov r9,rax
+    shr r8,20
+    shr r9,20
+    cmp r8,r9
+    je .ok
+    cmp qword [rbx+CTX_DEADLINE],0
+    je .ok
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    cmp rax,[rbx+CTX_DEADLINE]
+    jae .over
+.ok:
+    mov eax,1
+    pop r9
+    pop r8
+    ret
+.over:
+    pop r9
+    pop r8
+    xor eax,eax
+    mov edx,33
+    call SvgSetErr
+    xor eax,eax
     ret
 
 ; SvgStrEqCI : rcx=ptr, rdx=len (ou -1 = strlen), r8=cstr -> eax 1/0
@@ -3643,6 +3683,12 @@ SvgRaster:
     add [rbx+CTX_RASTERCOST],rax
     cmp qword [rbx+CTX_RASTERCOST],250000000
     ja .limit
+    mov rdx,rax
+    shr rdx,4
+    add rdx,1024
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
     ; zero couverture bbox
     mov r12,[rbx+CTX_BBY0]
 .zloop:
@@ -3765,6 +3811,12 @@ SvgRaster:
     add [rbx+CTX_RASTERCOST],rax
     cmp qword [rbx+CTX_RASTERCOST],250000000
     ja .limit
+    mov rdx,rax
+    shr rdx,4
+    add rdx,1024
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
     ; tri des intersections par x : fusion O(n log n) (l'ancien tri
     ; insertion etait quadratique : polygone 10000 points = 6 s,
     ; path stroke 50000 points > 15 s, worker bloque sans erreur)
@@ -5762,6 +5814,10 @@ SvgParsePath:
 .cmdloop:
     cmp qword [rbx+CTX_ERRFLAG],0
     jne .done
+    mov edx,4096
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
     call SvgSkipSepV
     mov rax,[rbx+CTX_VPTR]
     cmp rax,[rbx+CTX_VEND]
@@ -5823,6 +5879,10 @@ SvgParsePath:
 .grouploop:
     cmp qword [rbx+CTX_ERRFLAG],0
     jne .done
+    mov edx,2048
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
     call SvgSkipSepV
     mov rax,[rbx+CTX_VPTR]
     cmp rax,[rbx+CTX_VEND]
@@ -7062,6 +7122,10 @@ SvgRenderElement:
     ; g contenant 10 use du niveau suivant x10 niveaux, sans forme,
     ; ne rencontrait aucun plafond et bloquait le worker)
     inc qword [rbx+CTX_ELEMENTS]
+    mov edx,1024                  ; budget par element rendu (use inclus)
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
     cmp qword [rbx+CTX_ELEMENTS],100000
     ja .limit
     cmp qword [rbx+CTX_DEPTH],SVG_MAX_DEPTH
@@ -7541,6 +7605,10 @@ SvgCollectIds:
     mov qword [rbx+CTX_POS],0
     mov qword [rbx+CTX_NIDS],0
 .loop:
+    mov edx,4096
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
     call SvgFindNextTag
     test eax,eax
     jz .done
@@ -7664,6 +7732,23 @@ DecodeSvgNative:
     mov [rbx+CTX_BUF],rcx
     mov [rbx+CTX_LEN],rdx
     mov [rbx+CTX_INFO],r9
+    mov rax,[r9+72]               ; budget v32 partage par fichier
+    test rax,rax
+    jnz .budgethave
+    mov rax,300000000
+    mov [r9+72],rax
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov rdx,10000000000
+    add rax,rdx
+    mov [r9+80],rax
+    mov rax,[r9+72]
+    mov rdx,[rbx+CTX_LEN]
+.budgethave:
+    mov [rbx+CTX_BUDGET],rax
+    mov rax,[r9+80]
+    mov [rbx+CTX_DEADLINE],rax
     ; thumb borne
     movsxd rax,r8d
     cmp rax,0
@@ -8064,6 +8149,13 @@ DecodeSvgNative:
     movsd [rcx+24],xmm0
 .matdone:
     call SvgCollectIds
+    cmp qword [rbx+CTX_BUDGET],0
+    jns .collectok
+    xor eax,eax
+    mov edx,33
+    call SvgSetErr
+    jmp .rendererr
+.collectok:
     lea rax,[rbx+CTX_ROOTSLOTS]
     mov [rbx+CTX_CURSLOTS],rax
     call SvgApplySlots
@@ -8078,6 +8170,13 @@ DecodeSvgNative:
     cmp qword [rbx+CTX_ERRFLAG],0
     jne .rendererr
 .convert:
+    mov rdx,[rbx+CTX_OUTW]
+    imul rdx,[rbx+CTX_OUTH]
+    shr rdx,4
+    add rdx,4096
+    call SvgBudgetCharge
+    test eax,eax
+    jz .rendererr
     ; depremultiplication -> BGRA alpha droit
     mov r12,[rbx+CTX_OUTW]
     imul r12,[rbx+CTX_OUTH]    ; pixels
@@ -8196,6 +8295,11 @@ DecodeSvgNative:
     mov [rax+64],ecx
     xor eax,eax
 .ret:
+    mov rcx,[rbx+CTX_INFO]
+    push rax
+    mov rax,[rbx+CTX_BUDGET]
+    mov [rcx+72],rax
+    pop rax
     mov rsp,rbp
     pop rsi
     pop rdi

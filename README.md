@@ -1,4 +1,72 @@
-# Navigateur de vignettes — v31 (budget PNG anti-boucle, voyant fixe)
+# Navigateur de vignettes — v32 (budget dur tous décodeurs, en cours nom+phase)
+
+**v32, d'après le log v31 génération 24, dossier `profiles` : 72
+reconnus, 68 décodées, 1 échec PNG, 3 workers actifs indices 45/64/69
+depuis ~4,9 s, log coupé sans watchdog BLOQUE, perf, bilan ni
+EXCEPTION.** Honnêteté d'abord : la cause exacte de ces 3 fichiers
+n'est **pas prouvée** (ni noms ni phases dans le log v31 ; départs
+quasi simultanés expliqués par la réclamation des 3 derniers fichiers
+dans les ~100 premières ms, pas forcément un verrou commun). Pistes
+restantes : décodage long, lecture lente/bloquée depuis le stockage
+cloud `O:\!!_cloud2022`, MakeThumb/GDI, CacheStore, processus tué ou
+fastfail. Diff v30→v31 revu : aucune régression JPEG directe (PNG +
+voyant/watchdog seulement).
+
+Cause de crash **prouvée au harnais guard** (pages PROT_NONE) :
+`JpegHuffBuild` ne validait pas Kraft. Un DHT sur-souscrit (ex. 255
+codes de longueur 1) faisait écrire le lookahead à
+`code << (10-len)` hors de la table Huffman de 4 Kio : corruption du
+work buffer, SIGSEGV avec work borné. Corrigé : validation Kraft,
+échec propre detail 22. Non prouvé comme cause des 3 fichiers
+`profiles` (probablement des JPEG réels).
+
+v32 :
+1. **Budget dur par fichier pour TOUS les décodeurs** (JPEG, PNG,
+   GIF, BMP, TGA, PPM, QOI, IAF, GRA, TI, WebP VP8L, SVG, parse
+   AVIF) : 300 M d'unités + deadline rdtsc ~3 s, partagé par worker
+   entre cache/lecture/EXIF/complet/retries/routes. Dépassement =
+   placeholder raison=3, **detail 33** journalisé + bilan (PNG garde
+   son detail 32 spécifique). Charges par bloc/segment/ligne/groupe/
+   élément/boîte selon le décodeur.
+2. **`en cours` nom + phase par worker** (`cache-load`, `lecture`,
+   `decodage`, `vignette-GDI`, `cache-store`, `termine`), idem lignes
+   watchdog BLOQUE. Au prochain blocage, le log dit fichier + phase.
+3. **LogLine borné** : spin court puis Sleep(1) ~200 ms puis abandon
+   de la ligne (avant : spin infini, un thread mort en tenant le
+   verrou gelait workers et watchdog).
+4. **Handler durci** : écriture minimale immédiate (chaîne constante,
+   longueur fixe, avant garde/formatage), Vectored Exception Handler
+   codes fatals seulement, ExitProcess après rapport (plus de
+   CONTINUE_SEARCH/WER suspendu), réserve pile 64 Kio conservée,
+   second fautif attend borné puis sort. Limite honnête : un fastfail
+   (0xC0000409, corruption de tas) peut contourner tout handler par
+   construction Windows ; la couverture est alors budget + watchdog
+   nom/phase.
+5. **Cache store diagnostic** : `stores=0` partout en v31, échec
+   silencieux. Premier échec journalisé (étape + GetLastError),
+   compteur `storeFails` au perf, désactivation session après 8
+   échecs. Explique les cache hits nuls générations 15-21 (dossiers
+   jamais mis en cache).
+6. **Noms non-ANSI `????`** (erreurs ouverture 123 génération 11) :
+   chemin construit avec le nom court 8.3 `cAlternateFileName` si le
+   nom ANSI contient `?`. Limite : affichage en nom court, dossiers
+   non-ANSI non entièrement corrigés (refonte Unicode hors périmètre).
+7. **Diagnostic décodeur `diag=`** dans la ligne échec (PNG : pos +
+   type de chunk ; JPEG : pos + marqueur), pour trancher les échecs
+   PNG massifs (inflate/pré-IDAT/huffman) sans les fichiers de Jerome.
+8. **Bornes source natif** : BMP palette/données, PPM ParseInt et
+   données, QOI/TGA curseurs, GRA en-tête, dispatch signatures —
+   lectures hors fichier supprimées.
+
+Preuves harnais Linux (même code assembleur, aucune exécution
+Windows réelle côté développement, test chez Jerome = preuve
+finale) : fuzz JPEG guard+timeout 1840 cas 0 échec
+(`tests/jpeg/fuzz_jpeg.py`), budget tous décodeurs
+(`tests/test_budget_v32.py`, budget minuscule et deadline dépassée
+→ detail 33 partout, AVIF code 33), non-régressions JPEG 35/35,
+PNG budget 15/15, captures 11/11, WebP 19/19, SVG tout passe,
+AVIF 47/47 + 30/30.
+
 
 **v31, d'après le log v30 dossier `Tmp` : 2 workers bloqués 46 s+ sur
 des captures PNG 1920x1050, voyant clignotant indéfiniment.** Budget dur

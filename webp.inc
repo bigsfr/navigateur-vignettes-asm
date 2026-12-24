@@ -115,6 +115,67 @@ section .text
 ;  -488 imgCacheBits  -496 imgMeta  -504 retTmp  -512 tileMax
 ; ----------------------------------------------------------------------------
 
+; v32 budget dur par fichier (meme contrat que decoders.inc) :
+; info+72 unites, info+80 deadline rdtsc, depassement detail 33.
+WlBudgetInit:
+    cmp qword [rcx+72],0
+    jne .done
+    push rcx
+    push rdx
+    mov qword [rcx+72],300000000
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov rdx,10000000000
+    add rax,rdx
+    mov rcx,[rsp+8]
+    mov [rcx+80],rax
+    pop rdx
+    pop rcx
+.done:
+    ret
+WlBudgetCharge:                 ; rcx=info rdx=unites -> eax 1/0
+    push rcx
+    push rdx
+    push r8
+    push r9
+    mov rax,[rcx+72]
+    mov r8,rax
+    sub rax,rdx
+    mov [rcx+72],rax
+    test rax,rax
+    js .over
+    mov r9,rax
+    shr r8,20
+    shr r9,20
+    cmp r8,r9
+    je .ok
+    cmp qword [rcx+80],0
+    je .ok
+    mov r8,rcx
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    cmp rax,[r8+80]
+    jae .over2
+.ok:
+    mov eax,1
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    ret
+.over2:
+    mov rcx,r8
+.over:
+    mov byte [rcx+64],33
+    xor eax,eax
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    ret
+
 ; WlRefill : recharge bitBuf (bits valides = bitCnt, zeros au-dessus)
 WlRefill:
     cmp qword [rbx-72],56
@@ -761,6 +822,12 @@ WlDecodePixels:
     jb .loop
     xor r13d,r13d
     inc r14
+    mov rcx,[rbx-24]              ; budget par ligne decodee
+    mov rdx,[rbx-464]
+    shl rdx,2
+    call WlBudgetCharge
+    test eax,eax
+    jz .fail
     jmp .loop
 .lz:
     sub eax,256
@@ -815,6 +882,12 @@ WlDecodePixels:
     jb .copy
     xor r13d,r13d
     inc r14
+    mov rcx,[rbx-24]
+    mov rdx,[rbx-464]
+    shl rdx,2
+    call WlBudgetCharge
+    test eax,eax
+    jz .fail
     jmp .copy
 .done:
     cmp qword [rbx-96],0
@@ -842,7 +915,12 @@ WlReadGroupCodes:
     push r13
     sub rsp,16
     mov r12,rsi
-    mov r13d,ecx
+    mov r13d,ecx                  ; argument sauve avant charge
+    mov rcx,[rbx-24]              ; budget : construction 5 codes
+    mov edx,16384
+    call WlBudgetCharge
+    test eax,eax
+    jz .fail
     mov rsi,r12
     mov ecx,r13d
     call WlReadCode
@@ -1176,6 +1254,14 @@ WlInverseTransforms:
     test r12,r12
     jz .ok
     dec r12
+    mov rcx,[rbx-24]              ; budget : passe inverse pleine image
+    mov rdx,[rbx-120]
+    imul rdx,[rbx-112]
+    shr rdx,4
+    add rdx,4096
+    call WlBudgetCharge
+    test eax,eax
+    jz .fail
     lea rax,[rbx-408]
     mov rcx,r12
     imul rcx,rcx,40
@@ -1615,6 +1701,8 @@ DecodeWebpNative:
     mov qword [rbp-560],0       ; chunk image (code)
     test r9,r9
     jz .fail
+    mov rcx,r9
+    call WlBudgetInit
     mov eax,28
     call WlSetDetail            ; conteneur invalide par defaut
     mov rcx,[rbp-8]             ; WlSetDetail ecrase rcx/rdx
@@ -1641,6 +1729,11 @@ DecodeWebpNative:
     mov r12,12                  ; position
     xor r13d,r13d               ; animation vue (1) / VP8 lossy vu (2)
 .chunkloop:
+    mov rcx,[rbp-24]
+    mov edx,4096
+    call WlBudgetCharge
+    test eax,eax
+    jz .fail
     mov rax,r12
     add rax,8
     cmp rax,[rbp-544]
