@@ -1,0 +1,5841 @@
+; ============================================================================
+; decoders.inc - decodeurs d'images 100% assembleur maison, Haswell x86-64
+; Aucun appel Windows, aucune librairie : fonctions pures memoire -> BGRA.
+; Convention : rcx=buf, rdx=len, r8d=thumbSize (boite max), r9=info
+; info (64 octets, alloue par l'appelant) :
+;   +0 srcW dword   +4 srcH dword   +8 outW dword   +12 outH dword
+;   +16 outPtr qword (BGRA, outW*outH*4)   +24 workPtr qword
+;   +32 workSize qword   +40 scaleDenom dword (JPEG)   +44 format dword
+;   +48 outCap qword   +56 workNeeded qword
+; Retour eax : 1 ok, 0 echec/placeholder, 2 outCap insuffisant (srcW/H poses),
+;               3 workSize insuffisant (workNeeded pose)
+; Registres preserves : rbx, rbp, rdi, rsi, r12-r15 (convention Win64).
+; v20 (debit, sortie bit-identique a v19) :
+;  - IDCT JPEG n=8 et n=4 AVX2, accumulateurs 64 bits (vpmuldq), meme
+;    matrice entiere, memes arrondis (8192 puis >>14) et clamp exact.
+;  - Conversion couleur JPEG AVX2 8 pixels (YCbCr/gris/RGB, pas
+;    d'echantillonnage 1, 1/2, 1/4), memes formules entieres.
+;  - Inflate PNG : boucle compressee en registres, lookahead 10 bits
+;    inline, refill 32 bits, copie de match par mots quand dist>=4.
+; ============================================================================
+%define INF_SRCW 0
+%define INF_SRCH 4
+%define INF_OUTW 8
+%define INF_OUTH 12
+%define INF_OUTPTR 16
+%define INF_WORKPTR 24
+%define INF_WORKSIZE 32
+%define INF_SCALE 40
+%define INF_FMT 44
+%define INF_OUTCAP 48
+%define INF_WORKNEED 56
+
+; ---------------------------------------------------------------- GIF LZW
+; DecodeGifNative : premiere image, transparence, entrelacement.
+; work : prefix int32[4096] @0, suffix byte[4096] @16384, pile @20480
+DecodeGifNative:
+    push rbp
+    mov rbp,rsp
+    sub rsp,512
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov qword [rbp-88],-1          ; index transparent
+    mov qword [rbp-48],0           ; GCT
+    mov qword [rbp-56],0
+    cmp rdx,13
+    jb .fail
+    cmp dword [rcx],0x38464947     ; "GIF8"
+    jne .fail
+    cmp byte [rcx+4],'7'
+    je .verok
+    cmp byte [rcx+4],'9'
+    jne .fail
+.verok:
+    cmp byte [rcx+5],'a'
+    jne .fail
+    movzx eax,word [rcx+6]
+    mov [rbp-64],rax               ; largeur ecran logique
+    movzx eax,word [rcx+8]
+    mov [rbp-72],rax
+    cmp qword [rbp-64],0
+    je .fail
+    cmp qword [rbp-72],0
+    je .fail
+    cmp qword [rbp-64],16384
+    ja .fail
+    cmp qword [rbp-72],16384
+    ja .fail
+    mov rax,[rbp-32]
+    mov edx,[rbp-64]
+    mov [rax+INF_SRCW],edx
+    mov edx,[rbp-72]
+    mov [rax+INF_SRCH],edx
+    mov dword [rax+INF_SCALE],1
+    mov dword [rax+INF_FMT],'F'
+    ; capacite sortie
+    mov rax,[rbp-64]
+    imul rax,[rbp-72]
+    shl rax,2
+    mov rcx,[rbp-32]
+    cmp rax,[rcx+INF_OUTCAP]
+    ja .outsmall
+    cmp qword [rcx+INF_WORKSIZE],32768
+    jb .worksmall
+    mov rcx,[rbp-8]
+    movzx eax,byte [rcx+10]        ; packed LSD
+    mov qword [rbp-40],13          ; pos
+    test eax,0x80
+    jz .blocks
+    and eax,7
+    mov ecx,eax
+    mov eax,2
+    shl rax,cl                     ; couleurs = 2^(n+1)
+    mov [rbp-56],rax
+    mov rcx,[rbp-8]
+    add rcx,13
+    mov [rbp-48],rcx
+    mov rax,[rbp-56]
+    lea rax,[rax*2+rax]            ; *3 octets
+    add [rbp-40],rax
+.blocks:
+    mov rax,[rbp-40]
+    cmp rax,[rbp-16]
+    jae .fail
+    mov rcx,[rbp-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [rbp-40]
+    cmp eax,0x3B
+    je .fail
+    cmp eax,0x21
+    je .ext
+    cmp eax,0x2C
+    je .image
+    jmp .fail
+.ext:
+    mov rax,[rbp-40]
+    cmp rax,[rbp-16]
+    jae .fail
+    mov rcx,[rbp-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [rbp-40]
+    cmp eax,0xF9
+    jne .skipsub
+    ; GCE : taille 4, packed, delai(2), index transparent, terminateur
+    mov rax,[rbp-40]
+    add rax,6
+    cmp rax,[rbp-16]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    cmp byte [rcx],4
+    jne .skipsub
+    movzx eax,byte [rcx+1]
+    test eax,1
+    jz .gcedone
+    movzx eax,byte [rcx+4]
+    mov [rbp-88],rax
+.gcedone:
+    add qword [rbp-40],6
+    jmp .blocks
+.skipsub:
+    call GifSkipSub
+    test eax,eax
+    jz .fail
+    jmp .blocks
+.image:
+    mov rax,[rbp-40]
+    add rax,9
+    cmp rax,[rbp-16]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    movzx eax,word [rcx+4]
+    mov [rbp-64],rax               ; largeur image
+    movzx eax,word [rcx+6]
+    mov [rbp-72],rax
+    cmp qword [rbp-64],0
+    je .fail
+    cmp qword [rbp-72],0
+    je .fail
+    cmp qword [rbp-64],16384        ; v23 taille image re-testee
+    ja .fail
+    cmp qword [rbp-72],16384
+    ja .fail
+    mov rax,[rbp-64]
+    imul rax,[rbp-72]
+    cmp rax,67108864                ; v23 plafond 64 Mpx
+    ja .fail
+    mov rax,[rbp-32]
+    mov edx,[rbp-64]
+    mov [rax+INF_SRCW],edx
+    mov [rax+INF_OUTW],edx
+    mov edx,[rbp-72]
+    mov [rax+INF_SRCH],edx
+    mov [rax+INF_OUTH],edx
+    mov rax,[rbp-64]
+    imul rax,[rbp-72]
+    shl rax,2
+    mov rcx,[rbp-32]
+    cmp rax,[rcx+INF_OUTCAP]
+    ja .outsmall
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    movzx eax,byte [rcx+8]         ; packed image
+    add qword [rbp-40],9
+    mov qword [rbp-80],0
+    test eax,0x40
+    jz .nointer
+    mov qword [rbp-80],1
+.nointer:
+    mov rcx,[rbp-48]
+    mov [rbp-104],rcx              ; palette = GCT par defaut
+    mov rcx,[rbp-56]
+    mov [rbp-112],rcx
+    test eax,0x80
+    jz .palok
+    and eax,7
+    mov ecx,eax
+    mov eax,2
+    shl rax,cl
+    mov [rbp-112],rax
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    mov [rbp-104],rcx
+    mov rax,[rbp-112]
+    lea rax,[rax*2+rax]
+    add [rbp-40],rax
+.palok:
+    cmp qword [rbp-104],0
+    je .fail
+    mov rax,[rbp-40]
+    cmp rax,[rbp-16]
+    jae .fail
+    mov rcx,[rbp-8]
+    movzx eax,byte [rcx+rax]       ; taille min code LZW
+    inc qword [rbp-40]
+    cmp eax,2
+    jb .fail
+    cmp eax,8
+    ja .fail
+    mov [rbp-120],rax
+    ; etat LZW
+    mov ecx,eax
+    mov eax,1
+    shl rax,cl
+    mov [rbp-136],rax              ; clear
+    inc rax
+    mov [rbp-144],rax              ; eoi
+    inc rax
+    mov [rbp-152],rax              ; prochain code
+    mov rax,[rbp-120]
+    inc rax
+    mov [rbp-128],rax              ; taille code courante
+    mov qword [rbp-184],0          ; reste sous-bloc
+    mov qword [rbp-192],0          ; bitbuf
+    mov qword [rbp-200],0          ; bitcnt
+    mov qword [rbp-208],-1         ; code precedent
+    mov qword [rbp-224],0          ; pixels emis
+    mov qword [rbp-232],0          ; x
+    mov qword [rbp-240],0          ; y
+    mov qword [rbp-248],0          ; passe entrelacement
+    mov qword [rbp-256],1          ; pas y (non entrelace)
+    ; palette BGRA preconvertie work+24576 (256 dwords)
+    xor r10d,r10d
+.palconv:
+    cmp r10d,256
+    jae .palconvdone
+    cmp r10,[rbp-112]
+    jae .palblack
+    mov rax,r10
+    lea rax,[rax*2+rax]
+    add rax,[rbp-104]
+    movzx edx,byte [rax]
+    movzx r8d,byte [rax+1]
+    movzx r9d,byte [rax+2]
+    mov eax,r9d
+    mov ecx,r8d
+    shl ecx,8
+    or eax,ecx
+    shl edx,16
+    or eax,edx
+    or eax,0xFF000000
+    jmp .palstore
+.palblack:
+    mov eax,0xFF000000
+.palstore:
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov [rcx+r10*4+24576],eax
+    inc r10d
+    jmp .palconv
+.palconvdone:
+    cmp qword [rbp-80],0
+    je .lzwloop
+    mov qword [rbp-256],8
+.lzwloop:
+    ; lire un code
+    mov rax,[rbp-200]
+    cmp rax,[rbp-128]
+    jae .havebits
+    cmp rax,24
+    ja .slowbyte
+    cmp qword [rbp-184],4
+    jb .slowbyte
+    mov rax,[rbp-40]
+    lea rcx,[rax+4]
+    cmp rcx,[rbp-16]
+    ja .slowbyte
+    mov rcx,[rbp-8]
+    mov eax,[rcx+rax]
+    mov rcx,[rbp-200]
+    shl rax,cl
+    or [rbp-192],rax
+    add qword [rbp-200],32
+    add qword [rbp-40],4
+    sub qword [rbp-184],4
+    jmp .lzwloop
+.slowbyte:
+    call GifNextByte
+    cmp rax,-1
+    je .fail
+    mov rcx,[rbp-200]
+    shl rax,cl
+    or [rbp-192],rax
+    add qword [rbp-200],8
+    jmp .lzwloop
+.havebits:
+    mov ecx,[rbp-128]
+    mov eax,1
+    shl rax,cl
+    dec rax
+    and rax,[rbp-192]
+    mov [rbp-264],rax              ; code
+    mov rcx,[rbp-128]
+    mov rax,[rbp-192]
+    shr rax,cl
+    mov [rbp-192],rax
+    mov rax,[rbp-128]
+    sub [rbp-200],rax
+    mov rax,[rbp-264]
+    cmp rax,[rbp-136]
+    je .clear
+    cmp rax,[rbp-144]
+    je .done
+    ; construire la chaine dans la pile work+20480, longueur [rbp-272]
+    mov qword [rbp-272],0
+    cmp qword [rbp-208],-1
+    je .firstcode
+    mov rax,[rbp-264]
+    cmp rax,[rbp-152]
+    jb .known
+    je .kwkwk
+    jmp .fail
+.kwkwk:
+    ; chaine = chaine(prev) + premier caractere de chaine(prev)
+    mov rax,[rbp-216]
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov [rcx+20480],al
+    mov qword [rbp-272],1
+    mov rax,[rbp-208]
+    jmp .chain
+.known:
+    mov rax,[rbp-264]
+.chain:
+    ; remonter le dictionnaire : rax=code, empiler suffixes
+    cmp rax,[rbp-136]
+    jb .chainend
+    cmp rax,4096
+    jae .fail
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    movzx edx,byte [rcx+rax+16384]
+    mov r8,[rbp-272]
+    mov [rcx+r8+20480],dl
+    inc qword [rbp-272]
+    cmp qword [rbp-272],4096
+    ja .fail
+    mov eax,[rcx+rax*4]            ; prefixe
+    movsxd rax,eax
+    cmp rax,-1
+    je .fail
+    jmp .chain
+.chainend:
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov r8,[rbp-272]
+    mov [rcx+r8+20480],al
+    inc qword [rbp-272]
+    mov [rbp-216],rax              ; premier caractere (dernier empile)
+    jmp .emit
+.firstcode:
+    mov rax,[rbp-264]
+    cmp rax,[rbp-136]
+    jae .fail
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov [rcx+20480],al
+    mov qword [rbp-272],1
+    mov [rbp-216],rax
+.emit:
+    ; emettre la chaine a l'envers
+    mov rax,[rbp-272]
+.emitloop:
+    test rax,rax
+    jz .emitdone
+    dec rax
+    mov [rbp-280],rax
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    movzx eax,byte [rcx+rax+20480]
+    mov [rbp-288],rax              ; index couleur
+    ; position sortie
+    mov rax,[rbp-64]
+    imul rax,[rbp-72]
+    cmp [rbp-224],rax
+    jae .emitdone
+    mov rax,[rbp-240]
+    imul rax,[rbp-64]
+    add rax,[rbp-232]
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_OUTPTR]
+    lea rcx,[rcx+rax*4]
+    mov rax,[rbp-288]
+    mov rdx,[rbp-32]
+    mov rdx,[rdx+INF_WORKPTR]
+    mov eax,[rdx+rax*4+24576]
+    mov [rcx],eax
+    mov rax,[rbp-288]
+    cmp rax,[rbp-88]
+    jne .pxdone
+    mov byte [rcx+3],0
+.pxdone:
+    inc qword [rbp-224]
+    inc qword [rbp-232]
+    mov rax,[rbp-232]
+    cmp rax,[rbp-64]
+    jb .nextpx
+    mov qword [rbp-232],0
+    mov rax,[rbp-256]
+    add [rbp-240],rax
+    mov rax,[rbp-240]
+    cmp rax,[rbp-72]
+    jb .nextpx
+    cmp qword [rbp-80],0
+    je .nextpx
+    inc qword [rbp-248]
+    mov rax,[rbp-248]
+    cmp rax,1
+    je .pass1
+    cmp rax,2
+    je .pass2
+    cmp rax,3
+    je .pass3
+    jmp .nextpx
+.pass1:
+    mov qword [rbp-240],4
+    mov qword [rbp-256],8
+    jmp .nextpx
+.pass2:
+    mov qword [rbp-240],2
+    mov qword [rbp-256],4
+    jmp .nextpx
+.pass3:
+    mov qword [rbp-240],1
+    mov qword [rbp-256],2
+.nextpx:
+    mov rax,[rbp-280]
+    jmp .emitloop
+.emitdone:
+    ; ajouter au dictionnaire : prefixe=prev, suffixe=premier car. chaine
+    cmp qword [rbp-208],-1
+    je .noprev
+    mov rax,[rbp-152]
+    cmp rax,4096
+    jae .noprev
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov rdx,[rbp-208]
+    mov [rcx+rax*4],edx
+    mov rdx,[rbp-216]
+    mov [rcx+rax+16384],dl
+    inc qword [rbp-152]
+    ; augmenter taille code si prochain code atteint la limite
+    mov ecx,[rbp-128]
+    mov eax,1
+    shl rax,cl
+    cmp [rbp-152],rax
+    jb .noprev
+    cmp qword [rbp-128],12
+    jae .noprev
+    inc qword [rbp-128]
+.noprev:
+    mov rax,[rbp-264]
+    mov [rbp-208],rax
+    mov rax,[rbp-64]
+    imul rax,[rbp-72]
+    cmp [rbp-224],rax
+    jae .done
+    jmp .lzwloop
+.clear:
+    mov rax,[rbp-144]
+    inc rax
+    mov [rbp-152],rax
+    mov rax,[rbp-120]
+    inc rax
+    mov [rbp-128],rax
+    mov qword [rbp-208],-1
+    jmp .lzwloop
+.done:
+    mov rax,[rbp-64]
+    imul rax,[rbp-72]
+    cmp [rbp-224],rax
+    jb .fail
+    mov eax,1
+    leave
+    ret
+.outsmall:
+    mov eax,2
+    leave
+    ret
+.worksmall:
+    mov rax,[rbp-32]
+    mov qword [rax+INF_WORKNEED],32768
+    mov eax,3
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; GifNextByte : cadre DecodeGifNative (rbp chaine) -> rax octet ou -1
+GifNextByte:
+    push rbp
+    mov rbp,rsp
+    sub rsp,48
+    mov rax,[rbp]                  ; rbp appelant
+    cmp qword [rax-184],0
+    jne .have
+    mov rcx,[rax-40]
+    cmp rcx,[rax-16]
+    jae .eof
+    mov rdx,[rax-8]
+    movzx ecx,byte [rdx+rcx]
+    inc qword [rax-40]
+    test ecx,ecx
+    jz .eof
+    mov [rax-184],rcx
+.have:
+    mov rcx,[rax-40]
+    cmp rcx,[rax-16]
+    jae .eof
+    mov rdx,[rax-8]
+    movzx eax,byte [rdx+rcx]
+    mov rcx,[rbp]
+    inc qword [rcx-40]
+    dec qword [rcx-184]
+    leave
+    ret
+.eof:
+    mov rax,-1
+    leave
+    ret
+
+; GifSkipSub : cadre DecodeGifNative -> eax 1/0
+GifSkipSub:
+    push rbp
+    mov rbp,rsp
+    sub rsp,48
+.loop:
+    mov rax,[rbp]
+    mov rcx,[rax-40]
+    cmp rcx,[rax-16]
+    jae .fail
+    mov rdx,[rax-8]
+    movzx ecx,byte [rdx+rcx]
+    inc qword [rax-40]
+    test ecx,ecx
+    jz .ok
+    add [rax-40],rcx
+    mov rcx,[rax-40]
+    cmp rcx,[rax-16]
+    ja .fail
+    jmp .loop
+.ok:
+    mov eax,1
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; ---------------------------------------------------------------- PNG
+; Inflate maison (RFC1951) + filtres + types couleur 0/2/3/4/6,
+; profondeurs 1/2/4/8/16, entrelacement Adam7, palette + tRNS palette.
+; work : tables Huffman @0 (lit), @4096 (dist), @8192 (codelen),
+;        longueurs @12288 (320 octets), donnees brutes defiltrees @65536
+; Table Huffman (4096 o) : counts dword[17] @0 (indexe par longueur 1..16),
+;        symbols word[320] @128, codes word[320] @768,
+;        lookahead 1024 mots packes len|symbole<<4 @1408
+%define HUFF_LIT 0
+%define HUFF_DIST 4096
+%define HUFF_CL 8192
+%define PNG_RAW 65536
+
+; HuffBuild(rcx=table, rdx=longueurs byte[], r8d=n) - pur, sans appel
+HuffBuild:
+    push rbp
+    mov rbp,rsp
+    sub rsp,256
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    ; zero table 2048
+    mov rdi,rcx
+    vpxor ymm0,ymm0,ymm0
+    xor eax,eax
+.z:
+    vmovdqu [rdi+rax],ymm0
+    add rax,32
+    cmp rax,4096
+    jb .z
+    vzeroupper
+    ; compter longueurs
+    xor r10d,r10d
+.cnt:
+    cmp r10,[rbp-24]
+    jae .cntdone
+    mov rax,[rbp-16]
+    movzx eax,byte [rax+r10]
+    cmp eax,15
+    ja .nextcnt
+    test eax,eax
+    jz .nextcnt
+    mov rcx,[rbp-8]
+    inc dword [rcx+rax*4]
+.nextcnt:
+    inc r10
+    jmp .cnt
+.cntdone:
+    ; codes canoniques : next_code[len] en pile [rbp-128..]
+    lea rdi,[rbp-128]
+    xor eax,eax
+    mov ecx,16
+    rep stosd
+    xor r10d,r10d                  ; code
+    mov r11d,1                     ; len
+.ncloop:
+    cmp r11d,15
+    ja .ncdone
+    mov rax,[rbp-8]
+    mov eax,[rax+r11*4-4]          ; counts[len-1]
+    add r10d,eax
+    shl r10d,1
+    lea rax,[rbp-128]
+    mov [rax+r11*4],r10d
+    inc r11d
+    jmp .ncloop
+.ncdone:
+    ; symboles tries par (len, symbole) + codes par symbole
+    mov qword [rbp-32],0           ; index symbole trie
+    mov r11d,1
+.symlen:
+    cmp r11d,15
+    ja .symdone
+    xor r10d,r10d
+.symloop:
+    cmp r10,[rbp-24]
+    jae .symnext
+    mov rax,[rbp-16]
+    movzx eax,byte [rax+r10]
+    cmp eax,r11d
+    jne .symskip
+    mov rcx,[rbp-8]
+    mov rax,[rbp-32]
+    mov [rcx+rax*2+128],r10w
+    inc qword [rbp-32]
+    lea rax,[rbp-128]
+    mov edx,[rax+r11*4]
+    mov rcx,[rbp-8]
+    mov [rcx+r10*2+768],dx
+    inc dword [rax+r11*4]
+.symskip:
+    inc r10
+    jmp .symloop
+.symnext:
+    inc r11d
+    jmp .symlen
+.symdone:
+    ; lookahead 10 bits packe, bits inverses (inflate lit LSB d'abord)
+    xor r10d,r10d
+.laloop:
+    cmp r10,[rbp-24]
+    jae .ladone
+    mov rax,[rbp-16]
+    movzx eax,byte [rax+r10]
+    test eax,eax
+    jz .laskip
+    cmp eax,10
+    ja .laskip
+    mov [rbp-40],rax               ; len
+    mov rcx,[rbp-8]
+    movzx eax,word [rcx+r10*2+768]
+    mov [rbp-48],rax               ; code
+    ; inverser len bits
+    xor edx,edx
+    xor r11d,r11d
+.rev:
+    cmp r11,[rbp-40]
+    jae .revdone
+    shl edx,1
+    mov rax,[rbp-48]
+    mov ecx,r11d
+    shr rax,cl
+    and eax,1
+    or edx,eax
+    inc r11
+    jmp .rev
+.revdone:
+    mov [rbp-56],rdx               ; index de base
+    mov ecx,[rbp-40]
+    mov eax,1
+    shl rax,cl
+    mov [rbp-64],rax               ; pas
+    mov rax,[rbp-56]
+.fill:
+    cmp rax,1024
+    jae .laskip
+    mov rcx,[rbp-8]
+    lea rcx,[rcx+rax*2+1408]
+    mov rdx,r10
+    shl rdx,4
+    or rdx,[rbp-40]
+    mov [rcx],dx
+    add rax,[rbp-64]
+    jmp .fill
+.laskip:
+    inc r10
+    jmp .laloop
+.ladone:
+    leave
+    ret
+
+; PngNextByte : cadre DecodePngNative -> rax octet ou -1
+; Gere la traversee des chunks IDAT.
+; Locaux PNG : -40 pos, -48 reste chunk IDAT, -56 fin donnees chunk
+PngNextByte:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov rax,r12
+    cmp qword [rax-48],0
+    jne .have
+    ; chunk suivant : pos = fin donnees + 4 (CRC)
+    mov rcx,[rax-56]
+    add rcx,4
+    mov [rax-40],rcx
+.chunkloop:
+    mov rax,r12
+    mov rcx,[rax-40]
+    add rcx,8
+    cmp rcx,[rax-16]
+    ja .eof
+    mov rdx,[rax-8]
+    add rdx,[rax-40]
+    ; longueur BE
+    movzx ecx,byte [rdx]
+    shl ecx,8
+    movzx r8d,byte [rdx+1]
+    or ecx,r8d
+    shl ecx,8
+    movzx r8d,byte [rdx+2]
+    or ecx,r8d
+    shl ecx,8
+    movzx r8d,byte [rdx+3]
+    or ecx,r8d
+    mov [rbp-8],rcx                ; longueur chunk
+    cmp dword [rdx+4],0x54414449   ; "IDAT"
+    je .idat
+    cmp dword [rdx+4],0x444E4549   ; "IEND"
+    je .eof
+    mov rax,r12
+    mov rcx,[rbp-8]
+    add rcx,12
+    add [rax-40],rcx
+    jmp .chunkloop
+.idat:
+    mov rax,r12
+    mov rcx,[rax-40]
+    add rcx,8
+    mov [rax-40],rcx               ; debut donnees
+    add rcx,[rbp-8]
+    mov [rax-56],rcx               ; fin donnees
+    mov rcx,[rbp-8]
+    mov [rax-48],rcx
+    test rcx,rcx
+    jz PngNextByte.chunkloop2
+.have:
+    mov rax,r12
+    mov rcx,[rax-40]
+    cmp rcx,[rax-16]
+    jae .eof
+    mov rdx,[rax-8]
+    movzx eax,byte [rdx+rcx]
+    mov rcx,r12
+    inc qword [rcx-40]
+    dec qword [rcx-48]
+    leave
+    ret
+.eof:
+    mov rax,-1
+    leave
+    ret
+.chunkloop2:
+    jmp .chunkloop
+
+; PngBits(rcx=n) : cadre PNG, bitbuf -64, bitcnt -72 -> rax valeur ou -1
+PngBits:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],rcx
+.fill:
+    mov rax,r12
+    mov rax,[rax-72]
+    cmp rax,[rbp-8]
+    jae .take
+    ; refill 32 bits si 4 octets IDAT contigus disponibles
+    cmp rax,24
+    ja .slowbyte
+    mov rcx,r12
+    cmp qword [rcx-48],4
+    jb .slowbyte
+    mov rdx,[rcx-8]
+    add rdx,[rcx-40]
+    mov eax,[rdx]
+    mov rdx,[rcx-72]
+    mov ecx,edx
+    shl rax,cl
+    mov rcx,r12
+    or [rcx-64],rax
+    add qword [rcx-72],32
+    add qword [rcx-40],4
+    sub qword [rcx-48],4
+    jmp .fill
+.slowbyte:
+    call PngNextByte
+    cmp rax,-1
+    je .eof
+    mov rcx,r12
+    mov rdx,[rcx-72]
+    mov ecx,edx
+    shl rax,cl
+    mov rcx,r12
+    or [rcx-64],rax
+    add qword [rcx-72],8
+    jmp .fill
+.take:
+    mov rax,r12
+    mov rax,[rax-64]
+    mov ecx,[rbp-8]
+    cmp ecx,64
+    jae .maskdone
+    mov rdx,1
+    shl rdx,cl
+    dec rdx
+    and rax,rdx
+.maskdone:
+    mov [rbp-16],rax
+    mov rax,r12
+    mov rcx,[rbp-8]
+    mov rdx,[rax-64]
+    shr rdx,cl
+    mov [rax-64],rdx
+    mov rcx,[rbp-8]
+    sub [rax-72],rcx
+    mov rax,[rbp-16]
+    leave
+    ret
+.eof:
+    mov rax,-1
+    leave
+    ret
+
+; PngHuffDecode(rcx=table) : cadre PNG -> rax symbole ou -1
+PngHuffDecode:
+    push rbp
+    mov rbp,rsp
+    sub rsp,128
+    mov [rbp-8],rcx
+    ; remplir au moins 9 bits si possible (sans echouer si fin de flux)
+.fill:
+    mov rax,r12
+    cmp qword [rax-72],10
+    jae .peek
+    cmp qword [rax-72],24
+    ja .slowbyte
+    cmp qword [rax-48],4
+    jb .slowbyte
+    mov rdx,[rax-8]
+    add rdx,[rax-40]
+    mov edx,[rdx]
+    mov rcx,[rax-72]
+    shl rdx,cl
+    or [rax-64],rdx
+    add qword [rax-72],32
+    add qword [rax-40],4
+    sub qword [rax-48],4
+    jmp .fill
+.slowbyte:
+    call PngNextByte
+    cmp rax,-1
+    je .peek
+    mov rcx,r12
+    mov rdx,[rcx-72]
+    mov ecx,edx
+    shl rax,cl
+    mov rcx,r12
+    or [rcx-64],rax
+    add qword [rcx-72],8
+    jmp .fill
+.peek:
+    mov rax,r12
+    mov rax,[rax-64]
+    and eax,1023
+    mov rcx,[rbp-8]
+    movzx edx,word [rcx+rax*2+1408]
+    test edx,edx
+    jz .slow
+    mov eax,edx
+    and edx,15
+    mov [rbp-16],rdx               ; len
+    shr eax,4
+    mov [rbp-24],rax               ; symbole
+    mov rax,r12
+    mov rcx,[rbp-16]
+    cmp rcx,[rax-72]
+    ja .slow                       ; bits insuffisants reels : voie lente
+    mov rdx,[rax-64]
+    shr rdx,cl
+    mov [rax-64],rdx
+    sub [rax-72],rcx
+    mov rax,[rbp-24]
+    leave
+    ret
+.slow:
+    mov qword [rbp-32],0           ; code
+    mov qword [rbp-40],0           ; first
+    mov qword [rbp-48],0           ; index
+    mov qword [rbp-56],1           ; len
+.slowloop:
+    cmp qword [rbp-56],15
+    ja .fail
+    mov ecx,1
+    call PngBits
+    cmp rax,-1
+    je .fail
+    shl qword [rbp-32],1
+    or [rbp-32],rax
+    mov rcx,[rbp-8]
+    mov rax,[rbp-56]
+    mov eax,[rcx+rax*4]            ; counts[len]
+    mov [rbp-64],rax
+    mov rax,[rbp-32]
+    sub rax,[rbp-40]
+    cmp rax,[rbp-64]
+    jb .found
+    mov rax,[rbp-64]
+    add [rbp-48],rax
+    mov rax,[rbp-40]
+    add rax,[rbp-64]
+    shl rax,1
+    mov [rbp-40],rax
+    inc qword [rbp-56]
+    jmp .slowloop
+.found:
+    mov rax,[rbp-32]
+    sub rax,[rbp-40]
+    add rax,[rbp-48]
+    mov rcx,[rbp-8]
+    movzx eax,word [rcx+rax*2+128]
+    leave
+    ret
+.fail:
+    mov rax,-1
+    leave
+    ret
+
+; --- v20 : inflate en registres -------------------------------------------
+; Etat chaud tenu en registres par la boucle compressee de DecodePngNative :
+;   r13=bitbuf (LSB d'abord, bits au-dessus de bitcnt a zero)
+;   r14=bitcnt   r15=pos dans buf   rsi=reste du chunk IDAT courant
+;   rbx=curseur sortie brut   rdi=table lit (dist = rdi+4096)
+; Le reste du cadre PNG (r12) ne sert qu'au refill lent (changement de
+; chunk via PngNextByte, etat synchronise avant l'appel) et aux sorties.
+
+; PngRefillReg(ecx=bits voulus, <=15) -> eax 1 si bitcnt>=voulus, 0 si EOF.
+; Preserve rbx, rdi, rbp, r12 ; ecrase rax, rcx, rdx, r8-r11.
+; Refill rapide : 4 octets IDAT contigus d'un coup (bitcnt<15 a l'entree
+; du chemin rapide, donc decalage <=14, aucun bit perdu).
+PngRefillReg:
+    mov r10,rcx                    ; voulus (survit a PngNextByte)
+.loop:
+    cmp r14,r10
+    jae .ok
+    cmp rsi,4
+    jb .slow
+    mov rax,[r12-8]
+    mov eax,[rax+r15]
+    mov ecx,r14d
+    shl rax,cl
+    or r13,rax
+    add r14,32
+    add r15,4
+    sub rsi,4
+    jmp .loop
+.slow:
+    test rsi,rsi
+    jz .nextchunk
+    mov rax,[r12-8]
+    movzx eax,byte [rax+r15]
+    inc r15
+    dec rsi
+    mov ecx,r14d
+    shl rax,cl
+    or r13,rax
+    add r14,8
+    jmp .loop
+.nextchunk:
+    mov [r12-40],r15
+    mov [r12-48],rsi
+    call PngNextByte
+    mov r15,[r12-40]
+    mov rsi,[r12-48]
+    cmp rax,-1
+    je .eof
+    mov ecx,r14d
+    shl rax,cl
+    or r13,rax
+    add r14,8
+    jmp .loop
+.ok:
+    mov eax,1
+    ret
+.eof:
+    xor eax,eax
+    ret
+
+; PngHuffSlowReg(rcx=table) -> rax symbole ou -1 : decodage canonique
+; bit a bit (codes >10 bits ou fin de flux), etat registres ci-dessus.
+; Preserve rbx, rdi ; ecrase rax, rcx, rdx, r8-r11.
+PngHuffSlowReg:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],rcx                ; table
+    mov qword [rbp-16],0           ; code
+    mov qword [rbp-24],0           ; first
+    mov qword [rbp-32],0           ; index
+    mov qword [rbp-40],1           ; len
+.loop:
+    cmp qword [rbp-40],15
+    ja .fail
+    cmp r14,1
+    jae .havebit
+    mov ecx,1
+    call PngRefillReg
+    test eax,eax
+    jz .fail
+.havebit:
+    mov rax,r13
+    and eax,1
+    shr r13,1
+    dec r14
+    shl qword [rbp-16],1
+    or [rbp-16],rax
+    mov rcx,[rbp-8]
+    mov rax,[rbp-40]
+    mov eax,[rcx+rax*4]            ; counts[len]
+    mov [rbp-48],rax
+    mov rax,[rbp-16]
+    sub rax,[rbp-24]
+    cmp rax,[rbp-48]
+    jb .found
+    mov rax,[rbp-48]
+    add [rbp-32],rax
+    mov rax,[rbp-24]
+    add rax,[rbp-48]
+    shl rax,1
+    mov [rbp-24],rax
+    inc qword [rbp-40]
+    jmp .loop
+.found:
+    mov rax,[rbp-16]
+    sub rax,[rbp-24]
+    add rax,[rbp-32]
+    mov rcx,[rbp-8]
+    movzx eax,word [rcx+rax*2+128]
+    leave
+    ret
+.fail:
+    mov rax,-1
+    leave
+    ret
+
+section .data
+pngLenBase dw 3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
+pngLenExtra db 0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0
+pngDistBase dw 1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577
+pngDistExtra db 0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13
+pngClOrder db 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15
+pngPassX0 db 0,4,0,2,0,1,0
+pngPassY0 db 0,0,4,0,2,0,1
+pngPassDX db 8,8,4,4,2,2,1
+pngPassDY db 8,8,8,4,4,2,2
+section .text
+
+; DecodePngNative
+DecodePngNative:
+    push rbp
+    mov rbp,rsp
+    push r12
+    sub rsp,512
+    mov r12,rbp
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov qword [rbp-120],0
+    mov qword [rbp-128],0
+    mov qword [rbp-136],0
+    mov qword [rbp-144],0
+    mov qword [rbp-64],0
+    mov qword [rbp-72],0
+    cmp rdx,8
+    jb .fail
+    cmp dword [rcx],0x474E5089
+    jne .fail
+    cmp dword [rcx+4],0x0A1A0A0D
+    jne .fail
+    mov qword [rbp-40],8
+    mov qword [rbp-80],0
+.chunkloop:
+    mov rax,[rbp-40]
+    add rax,8
+    cmp rax,[rbp-16]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    ; longueur BE -> [rbp-272]
+    movzx eax,byte [rcx]
+    shl eax,8
+    movzx edx,byte [rcx+1]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+2]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+3]
+    or eax,edx
+    mov [rbp-272],rax
+    mov eax,[rcx+4]
+    cmp eax,0x52444849             ; IHDR
+    je .ihdr
+    cmp eax,0x45544C50             ; PLTE
+    je .plte
+    cmp eax,0x534E5274             ; tRNS
+    je .trns
+    cmp eax,0x54414449             ; IDAT
+    je .idatfound
+    cmp eax,0x444E4549             ; IEND
+    je .fail
+    jmp .nextchunk
+.ihdr:
+    cmp qword [rbp-272],13
+    jb .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    add rcx,8
+    movzx eax,byte [rcx]
+    shl eax,8
+    movzx edx,byte [rcx+1]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+2]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+3]
+    or eax,edx
+    mov [rbp-80],rax
+    movzx eax,byte [rcx+4]
+    shl eax,8
+    movzx edx,byte [rcx+5]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+6]
+    or eax,edx
+    shl eax,8
+    movzx edx,byte [rcx+7]
+    or eax,edx
+    mov [rbp-88],rax
+    movzx eax,byte [rcx+8]
+    mov [rbp-96],rax
+    movzx eax,byte [rcx+9]
+    mov [rbp-104],rax
+    movzx eax,byte [rcx+12]
+    mov [rbp-112],rax
+    jmp .nextchunk
+.plte:
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    add rcx,8
+    mov [rbp-120],rcx
+    mov rax,[rbp-272]
+    xor edx,edx
+    mov ecx,3
+    div rcx
+    mov [rbp-128],rax
+    jmp .nextchunk
+.trns:
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    add rcx,8
+    mov [rbp-136],rcx
+    mov rax,[rbp-272]
+    mov [rbp-144],rax
+    jmp .nextchunk
+.nextchunk:
+    mov rax,[rbp-272]
+    add rax,12
+    add [rbp-40],rax
+    jmp .chunkloop
+.idatfound:
+    cmp qword [rbp-80],0
+    je .fail
+    cmp qword [rbp-88],0
+    je .fail
+    cmp qword [rbp-80],16384
+    ja .fail
+    cmp qword [rbp-88],16384
+    ja .fail
+    mov rax,[rbp-80]
+    imul rax,[rbp-88]
+    cmp rax,67108864                ; v23 plafond 64 Mpx
+    ja .fail
+    cmp qword [rbp-112],1
+    ja .fail
+    ; canaux selon type
+    mov rax,[rbp-104]
+    cmp rax,0
+    je .ch1
+    cmp rax,2
+    je .ch3
+    cmp rax,3
+    je .ch1
+    cmp rax,4
+    je .ch2
+    cmp rax,6
+    je .ch4
+    jmp .fail
+.ch1:
+    mov qword [rbp-280],1
+    jmp .depthchk
+.ch2:
+    mov qword [rbp-280],2
+    jmp .depthchk
+.ch3:
+    mov qword [rbp-280],3
+    jmp .depthchk
+.ch4:
+    mov qword [rbp-280],4
+.depthchk:
+    mov rax,[rbp-96]
+    cmp rax,1
+    je .depthok
+    cmp rax,2
+    je .depthok
+    cmp rax,4
+    je .depthok
+    cmp rax,8
+    je .depthok
+    cmp rax,16
+    je .depthok
+    jmp .fail
+.depthok:
+    ; restrictions PNG : types 2/4/6 profondeur 8/16 seulement
+    cmp qword [rbp-104],0
+    je .bpp
+    cmp qword [rbp-104],3
+    je .bpp
+    cmp qword [rbp-96],8
+    jb .fail
+.bpp:
+    mov rax,[rbp-280]
+    imul rax,[rbp-96]
+    mov [rbp-176],rax              ; bits par pixel
+    add rax,7
+    shr rax,3
+    test rax,rax
+    jnz .fbok
+    mov eax,1
+.fbok:
+    mov [rbp-184],rax              ; octets filtre
+    ; info + capacites
+    mov rax,[rbp-32]
+    mov edx,[rbp-80]
+    mov [rax+INF_SRCW],edx
+    mov [rax+INF_OUTW],edx
+    mov edx,[rbp-88]
+    mov [rax+INF_SRCH],edx
+    mov [rax+INF_OUTH],edx
+    mov dword [rax+INF_SCALE],1
+    mov dword [rax+INF_FMT],'P'
+    mov rax,[rbp-80]
+    imul rax,[rbp-88]
+    shl rax,2
+    mov rcx,[rbp-32]
+    cmp rax,[rcx+INF_OUTCAP]
+    ja .outsmall
+    ; taille brute exacte (passes)
+    mov qword [rbp-160],0
+    mov qword [rbp-192],0
+.rawpass:
+    mov rax,[rbp-112]
+    test rax,rax
+    jnz .rawinter
+    cmp qword [rbp-192],0
+    ja .rawdone
+    mov rax,[rbp-80]
+    mov [rbp-200],rax
+    mov rax,[rbp-88]
+    mov [rbp-208],rax
+    jmp .rawcalc
+.rawinter:
+    cmp qword [rbp-192],7
+    jae .rawdone
+    lea rcx,[pngPassX0]
+    mov rax,[rbp-192]
+    movzx ecx,byte [rcx+rax]
+    mov [rbp-288],rcx
+    lea rcx,[pngPassDX]
+    movzx ecx,byte [rcx+rax]
+    mov [rbp-296],rcx
+    lea rcx,[pngPassY0]
+    movzx ecx,byte [rcx+rax]
+    mov [rbp-304],rcx
+    lea rcx,[pngPassDY]
+    movzx ecx,byte [rcx+rax]
+    mov [rbp-312],rcx
+    mov rax,[rbp-80]
+    cmp rax,[rbp-288]
+    jbe .rawnext
+    sub rax,[rbp-288]
+    add rax,[rbp-296]
+    dec rax
+    xor edx,edx
+    div qword [rbp-296]
+    mov [rbp-200],rax
+    mov rax,[rbp-88]
+    cmp rax,[rbp-304]
+    jbe .rawnext
+    sub rax,[rbp-304]
+    add rax,[rbp-312]
+    dec rax
+    xor edx,edx
+    div qword [rbp-312]
+    mov [rbp-208],rax
+    jmp .rawcalc
+.rawnext:
+    inc qword [rbp-192]
+    jmp .rawpass
+.rawcalc:
+    mov rax,[rbp-200]
+    imul rax,[rbp-176]
+    add rax,7
+    shr rax,3
+    inc rax
+    imul rax,[rbp-208]
+    add [rbp-160],rax
+    inc qword [rbp-192]
+    jmp .rawpass
+.rawdone:
+    mov rax,[rbp-160]
+    add rax,PNG_RAW
+    mov rcx,[rbp-32]
+    cmp rax,[rcx+INF_WORKSIZE]
+    ja .worksmall
+    mov rcx,[rcx+INF_WORKPTR]
+    add rcx,PNG_RAW
+    mov [rbp-152],rcx
+    ; position premier IDAT
+    mov rax,[rbp-40]
+    add rax,8
+    mov [rbp-40],rax
+    add rax,[rbp-272]
+    mov [rbp-56],rax
+    mov rax,[rbp-272]
+    mov [rbp-48],rax
+    ; en-tete zlib
+    mov ecx,8
+    call PngBits
+    cmp rax,-1
+    je .fail
+    and eax,15
+    cmp eax,8
+    jne .fail
+    mov ecx,8
+    call PngBits
+    cmp rax,-1
+    je .fail
+    mov qword [rbp-168],0          ; outPos inflate
+.blockloop:
+    mov ecx,1
+    call PngBits
+    cmp rax,-1
+    je .fail
+    mov [rbp-320],rax              ; bfinal
+    mov ecx,2
+    call PngBits
+    cmp rax,-1
+    je .fail
+    cmp rax,0
+    je .stored
+    cmp rax,1
+    je .fixed
+    cmp rax,2
+    je .dynamic
+    jmp .fail
+.stored:
+    mov rax,[rbp-72]
+    and eax,7
+    mov ecx,eax
+    mov rax,[rbp-64]
+    shr rax,cl
+    mov [rbp-64],rax
+    mov rax,[rbp-72]
+    and eax,7
+    sub [rbp-72],rax
+    mov ecx,16
+    call PngBits
+    cmp rax,-1
+    je .fail
+    mov [rbp-328],rax
+    mov ecx,16
+    call PngBits
+    cmp rax,-1
+    je .fail
+    xor ecx,ecx
+.storedloop:
+    cmp rcx,[rbp-328]
+    jae .blockend
+    mov [rbp-336],rcx
+    ; v20 : copie en bloc quand le bitbuf est vide et que le chunk
+    ; IDAT courant fournit des octets contigus (sinon octet par octet,
+    ; qui traverse les chunks et vide le bitbuf).
+    cmp qword [rbp-72],0
+    jne .storedbyte
+    cmp qword [rbp-48],0
+    je .storedbyte
+    mov rax,[rbp-328]
+    sub rax,rcx                    ; reste a copier
+    cmp rax,[rbp-48]
+    jbe .storedn
+    mov rax,[rbp-48]               ; limite : fin du chunk
+.storedn:
+    mov rcx,[rbp-168]
+    add rcx,rax
+    cmp rcx,[rbp-160]
+    ja .fail                       ; depasserait la taille brute exacte
+    mov [rbp-344],rax
+    mov rsi,[rbp-8]
+    add rsi,[rbp-40]
+    mov rdi,[rbp-152]
+    add rdi,[rbp-168]
+    mov rcx,rax
+    rep movsb
+    mov rax,[rbp-344]
+    add [rbp-40],rax
+    sub [rbp-48],rax
+    add [rbp-168],rax
+    add [rbp-336],rax
+    mov rcx,[rbp-336]
+    jmp .storedloop
+.storedbyte:
+    mov ecx,8
+    call PngBits
+    cmp rax,-1
+    je .fail
+    mov rcx,[rbp-168]
+    cmp rcx,[rbp-160]
+    jae .fail
+    mov rdx,[rbp-152]
+    mov [rdx+rcx],al
+    inc qword [rbp-168]
+    mov rcx,[rbp-336]
+    inc rcx
+    jmp .storedloop
+.fixed:
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    lea rdi,[rcx+12288]
+    xor r10d,r10d
+.fixedloop:
+    cmp r10d,288
+    jae .fixeddist
+    mov eax,8
+    cmp r10d,144
+    jb .fixedset
+    mov eax,9
+    cmp r10d,256
+    jb .fixedset
+    mov eax,7
+    cmp r10d,280
+    jb .fixedset
+    mov eax,8
+.fixedset:
+    mov [rdi+r10],al
+    inc r10d
+    jmp .fixedloop
+.fixeddist:
+    xor r10d,r10d
+.fixeddloop:
+    cmp r10d,32
+    jae .buildfixed
+    mov byte [rdi+r10+288],5
+    inc r10d
+    jmp .fixeddloop
+.buildfixed:
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    lea rdx,[rcx+12288]
+    add rcx,HUFF_LIT
+    mov r8d,288
+    call HuffBuild
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    lea rdx,[rcx+12288+288]
+    add rcx,HUFF_DIST
+    mov r8d,32
+    call HuffBuild
+    jmp .compressed
+.dynamic:
+    mov ecx,5
+    call PngBits
+    cmp rax,-1
+    je .fail
+    add rax,257
+    mov [rbp-328],rax              ; HLIT
+    mov ecx,5
+    call PngBits
+    cmp rax,-1
+    je .fail
+    inc rax
+    mov [rbp-336],rax              ; HDIST
+    mov ecx,4
+    call PngBits
+    cmp rax,-1
+    je .fail
+    add rax,4
+    mov [rbp-344],rax              ; HCLEN
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    lea rdi,[rcx+12288+320]
+    xor eax,eax
+    mov ecx,19
+    rep stosb
+    xor r10d,r10d
+.clloop:
+    cmp r10,[rbp-344]
+    jae .cldone
+    mov [rbp-352],r10
+    mov ecx,3
+    call PngBits
+    cmp rax,-1
+    je .fail
+    lea rcx,[pngClOrder]
+    mov r10,[rbp-352]
+    movzx ecx,byte [rcx+r10]
+    mov rdx,[rbp-32]
+    mov rdx,[rdx+INF_WORKPTR]
+    mov [rdx+rcx+12288+320],al
+    inc r10
+    jmp .clloop
+.cldone:
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    lea rdx,[rcx+12288+320]
+    add rcx,HUFF_CL
+    mov r8d,19
+    call HuffBuild
+    ; lire HLIT+HDIST longueurs
+    mov qword [rbp-352],0
+.lenloop:
+    mov rax,[rbp-328]
+    add rax,[rbp-336]
+    cmp [rbp-352],rax
+    jae .lendone
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    add rcx,HUFF_CL
+    call PngHuffDecode
+    cmp rax,-1
+    je .fail
+    cmp rax,16
+    jb .lenone
+    je .lenrep16
+    cmp rax,17
+    je .lenrep17
+    cmp rax,18
+    je .lenrep18
+    jmp .fail
+.lenone:
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov rdx,[rbp-352]
+    mov [rcx+rdx+12288],al
+    inc qword [rbp-352]
+    jmp .lenloop
+.lenrep16:
+    cmp qword [rbp-352],0
+    je .fail
+    mov ecx,2
+    call PngBits
+    cmp rax,-1
+    je .fail
+    add rax,3
+    mov [rbp-360],rax
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov rdx,[rbp-352]
+    movzx eax,byte [rcx+rdx+12288-1]
+    mov [rbp-368],rax
+    jmp .lenfill
+.lenrep17:
+    mov ecx,3
+    call PngBits
+    cmp rax,-1
+    je .fail
+    add rax,3
+    mov [rbp-360],rax
+    mov qword [rbp-368],0
+    jmp .lenfill
+.lenrep18:
+    mov ecx,7
+    call PngBits
+    cmp rax,-1
+    je .fail
+    add rax,11
+    mov [rbp-360],rax
+    mov qword [rbp-368],0
+.lenfill:
+    xor r10d,r10d
+.lenfillloop:
+    cmp r10,[rbp-360]
+    jae .lenloop
+    mov rax,[rbp-328]
+    add rax,[rbp-336]
+    cmp [rbp-352],rax
+    jae .fail
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov rdx,[rbp-352]
+    mov rax,[rbp-368]
+    mov [rcx+rdx+12288],al
+    inc qword [rbp-352]
+    inc r10
+    jmp .lenfillloop
+.lendone:
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    lea rdx,[rcx+12288]
+    add rcx,HUFF_LIT
+    mov r8,[rbp-328]
+    call HuffBuild
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov rdx,[rbp-328]
+    lea rdx,[rcx+rdx+12288]
+    add rcx,HUFF_DIST
+    mov r8,[rbp-336]
+    call HuffBuild
+.compressed:
+    ; v20 : boucle inflate en registres (voir PngRefillReg pour l'etat).
+    ; Lookahead 10 bits inline, aucun appel par symbole dans le cas
+    ; courant ; repli canonique bit a bit pour les codes >10 bits.
+    push rbx
+    push rsi
+    push rdi
+    push r13
+    push r14
+    push r15
+    mov r13,[rbp-64]               ; bitbuf
+    mov r14,[rbp-72]               ; bitcnt
+    mov r15,[rbp-40]               ; pos
+    mov rsi,[rbp-48]               ; reste chunk IDAT
+    mov rbx,[rbp-152]
+    add rbx,[rbp-168]              ; curseur sortie
+    mov rax,[rbp-152]
+    add rax,[rbp-160]
+    mov [rbp-376],rax              ; fin sortie brute
+    mov rdi,[rbp-32]
+    mov rdi,[rdi+INF_WORKPTR]
+    add rdi,HUFF_LIT               ; table lit, dist a +4096
+.cloop:
+    cmp r14,15
+    jae .clitpeek
+    mov ecx,15
+    call PngRefillReg              ; EOF possible : le peek tranche
+.clitpeek:
+    mov rax,r13
+    and eax,1023
+    movzx edx,word [rdi+rax*2+1408]
+    test edx,edx
+    jz .clitslow
+    mov ecx,edx
+    and ecx,15                     ; len
+    cmp rcx,r14
+    ja .clitslow                   ; bits reels insuffisants (fin de flux)
+    shr edx,4                      ; symbole
+    shr r13,cl
+    sub r14,rcx
+    mov eax,edx
+    jmp .clitdone
+.clitslow:
+    mov rcx,rdi
+    call PngHuffSlowReg
+    cmp rax,-1
+    je .cfail
+.clitdone:
+    cmp rax,256
+    jb .cliteral
+    je .cblockend
+    cmp rax,285
+    ja .cfail
+    sub rax,257
+    lea rcx,[pngLenBase]
+    movzx r8d,word [rcx+rax*2]     ; longueur de base
+    lea rcx,[pngLenExtra]
+    movzx ecx,byte [rcx+rax]       ; bits supplementaires
+    test ecx,ecx
+    jz .clenok
+    cmp r14,rcx
+    jae .clenextra
+    mov [rbp-336],r8
+    mov [rbp-344],rcx
+    call PngRefillReg              ; ecx = bits voulus
+    test eax,eax
+    jz .cfail
+    mov r8,[rbp-336]
+    mov rcx,[rbp-344]
+.clenextra:
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and rdx,r13
+    add r8,rdx                     ; longueur totale
+    shr r13,cl
+    sub r14,rcx
+.clenok:
+    cmp r14,15
+    jae .cdistpeek
+    mov [rbp-336],r8
+    mov ecx,15
+    call PngRefillReg
+    mov r8,[rbp-336]
+.cdistpeek:
+    mov rax,r13
+    and eax,1023
+    lea rcx,[rdi+4096]
+    movzx edx,word [rcx+rax*2+1408]
+    test edx,edx
+    jz .cdistslow
+    mov ecx,edx
+    and ecx,15
+    cmp rcx,r14
+    ja .cdistslow
+    shr edx,4
+    shr r13,cl
+    sub r14,rcx
+    mov eax,edx
+    jmp .cdistdone
+.cdistslow:
+    mov [rbp-336],r8
+    lea rcx,[rdi+4096]
+    call PngHuffSlowReg
+    mov r8,[rbp-336]
+    cmp rax,-1
+    je .cfail
+.cdistdone:
+    cmp rax,29
+    ja .cfail
+    lea rcx,[pngDistBase]
+    movzx r9d,word [rcx+rax*2]     ; distance de base
+    lea rcx,[pngDistExtra]
+    movzx ecx,byte [rcx+rax]
+    test ecx,ecx
+    jz .cdistok
+    cmp r14,rcx
+    jae .cdistextra
+    mov [rbp-336],r8
+    mov [rbp-344],r9
+    mov [rbp-352],rcx
+    call PngRefillReg
+    test eax,eax
+    jz .cfail
+    mov r8,[rbp-336]
+    mov r9,[rbp-344]
+    mov rcx,[rbp-352]
+.cdistextra:
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and rdx,r13
+    add r9,rdx                     ; distance totale
+    shr r13,cl
+    sub r14,rcx
+.cdistok:
+    mov rax,rbx
+    sub rax,[rbp-152]              ; outPos
+    cmp r9,rax
+    ja .cfail                      ; distance avant le debut
+    mov rax,[rbp-376]
+    sub rax,rbx
+    cmp r8,rax
+    ja .cfail                      ; depasse la taille brute exacte
+    mov r10,rbx
+    sub r10,r9                     ; source du match
+    cmp r9,8
+    jae .ccopy8
+    cmp r9,4
+    jae .ccopy4
+    jmp .ccopy1
+    ; copie par mots seulement si dist >= taille du mot : les octets
+    ; relus sont alors deja ecrits (chevauchement correct, comme rep movsb)
+.ccopy8:
+    cmp r8,8
+    jb .ccopy1
+    mov rax,[r10]
+    mov [rbx],rax
+    add r10,8
+    add rbx,8
+    sub r8,8
+    jmp .ccopy8
+.ccopy4:
+    cmp r8,4
+    jb .ccopy1
+    mov eax,[r10]
+    mov [rbx],eax
+    add r10,4
+    add rbx,4
+    sub r8,4
+    jmp .ccopy4
+.ccopy1:
+    test r8,r8
+    jz .cloop
+    mov al,[r10]
+    mov [rbx],al
+    inc r10
+    inc rbx
+    dec r8
+    jmp .ccopy1
+.cliteral:
+    cmp rbx,[rbp-376]
+    jae .cfail
+    mov [rbx],al
+    inc rbx
+    jmp .cloop
+.cblockend:
+    mov [rbp-64],r13
+    mov [rbp-72],r14
+    mov [rbp-40],r15
+    mov [rbp-48],rsi
+    mov rax,rbx
+    sub rax,[rbp-152]
+    mov [rbp-168],rax
+    pop r15
+    pop r14
+    pop r13
+    pop rdi
+    pop rsi
+    pop rbx
+    jmp .blockend
+.cfail:
+    mov [rbp-64],r13
+    mov [rbp-72],r14
+    mov [rbp-40],r15
+    mov [rbp-48],rsi
+    mov rax,rbx
+    sub rax,[rbp-152]
+    mov [rbp-168],rax
+    pop r15
+    pop r14
+    pop r13
+    pop rdi
+    pop rsi
+    pop rbx
+    jmp .fail
+.blockend:
+    cmp qword [rbp-320],0
+    je .blockloop
+    mov rax,[rbp-168]
+    cmp rax,[rbp-160]
+    jne .fail
+    jmp PngUnfilter
+.outsmall:
+    mov eax,2
+    jmp .ret
+.worksmall:
+    mov rcx,[rbp-32]
+    mov rax,[rbp-160]
+    add rax,PNG_RAW
+    mov [rcx+INF_WORKNEED],rax
+    mov eax,3
+    jmp .ret
+.fail:
+    xor eax,eax
+.ret:
+    add rsp,512
+    pop r12
+    pop rbp
+    ret
+
+; Suite DecodePngNative : defiltrage + conversion BGRA (meme cadre)
+PngUnfilter:
+    mov qword [rbp-240],0          ; curseur brut
+    mov qword [rbp-192],0          ; passe
+.passloop:
+    cmp qword [rbp-112],0
+    jne .inter
+    cmp qword [rbp-192],0
+    ja .alldone
+    mov qword [rbp-288],0
+    mov qword [rbp-304],0
+    mov qword [rbp-296],1
+    mov qword [rbp-312],1
+    mov rax,[rbp-80]
+    mov [rbp-200],rax
+    mov rax,[rbp-88]
+    mov [rbp-208],rax
+    jmp .passok
+.inter:
+    cmp qword [rbp-192],7
+    jae .alldone
+    lea rcx,[pngPassX0]
+    mov rax,[rbp-192]
+    movzx ecx,byte [rcx+rax]
+    mov [rbp-288],rcx
+    lea rcx,[pngPassDX]
+    movzx ecx,byte [rcx+rax]
+    mov [rbp-296],rcx
+    lea rcx,[pngPassY0]
+    movzx ecx,byte [rcx+rax]
+    mov [rbp-304],rcx
+    lea rcx,[pngPassDY]
+    movzx ecx,byte [rcx+rax]
+    mov [rbp-312],rcx
+    mov rax,[rbp-80]
+    cmp rax,[rbp-288]
+    jbe .nextpass
+    sub rax,[rbp-288]
+    add rax,[rbp-296]
+    dec rax
+    xor edx,edx
+    div qword [rbp-296]
+    mov [rbp-200],rax
+    mov rax,[rbp-88]
+    cmp rax,[rbp-304]
+    jbe .nextpass
+    sub rax,[rbp-304]
+    add rax,[rbp-312]
+    dec rax
+    xor edx,edx
+    div qword [rbp-312]
+    mov [rbp-208],rax
+.passok:
+    mov rax,[rbp-200]
+    imul rax,[rbp-176]
+    add rax,7
+    shr rax,3
+    mov [rbp-216],rax              ; octets par ligne passe
+    mov qword [rbp-224],0          ; ligne precedente
+    mov qword [rbp-248],0          ; y passe
+.rowloop:
+    mov rax,[rbp-248]
+    cmp rax,[rbp-208]
+    jae .nextpass
+    mov rax,[rbp-152]
+    add rax,[rbp-240]
+    movzx eax,byte [rax]
+    mov [rbp-320],rax              ; filtre
+    cmp rax,4
+    ja .fail2
+    mov rax,[rbp-152]
+    add rax,[rbp-240]
+    inc rax
+    mov [rbp-232],rax              ; ligne courante
+    ; defiltrer en place, specialise par filtre (v19)
+    cmp qword [rbp-320],0
+    je .unfdone
+    cmp qword [rbp-320],2
+    jne .unfscalar
+    cmp qword [rbp-224],0
+    je .unfdone
+    mov r8,[rbp-232]
+    mov r9,[rbp-224]
+    xor ecx,ecx
+.unfup:
+    lea rax,[rcx+32]
+    cmp rax,[rbp-216]
+    ja .unfuptail
+    vmovdqu ymm0,[r8+rcx]
+    vpaddb ymm0,ymm0,[r9+rcx]
+    vmovdqu [r8+rcx],ymm0
+    add rcx,32
+    jmp .unfup
+.unfuptail:
+    cmp rcx,[rbp-216]
+    jae .unfupdone
+    movzx eax,byte [r8+rcx]
+    add al,[r9+rcx]
+    mov [r8+rcx],al
+    inc rcx
+    jmp .unfuptail
+.unfupdone:
+    vzeroupper
+    jmp .unfdone
+.unfscalar:
+    mov r8,[rbp-232]               ; cur
+    mov r9,[rbp-224]               ; prev ou 0
+    mov rdx,[rbp-184]              ; bpp
+    mov r10,[rbp-320]              ; filtre
+    xor ecx,ecx                    ; i
+.unfloop:
+    cmp rcx,[rbp-216]
+    jae .unfdone
+    xor eax,eax                    ; a
+    cmp rcx,rdx
+    jb .noa
+    mov r11,rcx
+    sub r11,rdx
+    movzx eax,byte [r8+r11]
+.noa:
+    xor esi,esi                    ; b
+    xor edi,edi                    ; c
+    test r9,r9
+    jz .nob
+    movzx esi,byte [r9+rcx]
+    cmp rcx,rdx
+    jb .nob
+    mov r11,rcx
+    sub r11,rdx
+    movzx edi,byte [r9+r11]
+.nob:
+    cmp r10,1
+    je .preddone                   ; pred=a
+    cmp r10,3
+    je .predavg
+    ; Paeth registres
+    mov r11d,eax
+    add r11d,esi
+    sub r11d,edi                   ; p
+    mov [rbp-336],rax
+    mov [rbp-344],rsi
+    mov [rbp-352],rdi
+    mov eax,r11d
+    sub eax,[rbp-336]
+    jns .pa1
+    neg eax
+.pa1:
+    mov edx,r11d
+    sub edx,[rbp-344]
+    jns .pb1
+    neg edx
+.pb1:
+    mov r11d,r11d
+    sub r11d,[rbp-352]
+    jns .pc1
+    neg r11d
+.pc1:
+    cmp eax,edx
+    ja .paethb
+    cmp eax,r11d
+    ja .paethb
+    mov rax,[rbp-336]
+    jmp .paethdone
+.paethb:
+    cmp edx,r11d
+    ja .paethc
+    mov rax,[rbp-344]
+    jmp .paethdone
+.paethc:
+    mov rax,[rbp-352]
+.paethdone:
+    mov rdx,[rbp-184]
+    jmp .preddone
+.predavg:
+    add eax,esi
+    shr eax,1
+.preddone:
+    add al,[r8+rcx]
+    mov [r8+rcx],al
+    inc rcx
+    jmp .unfloop
+.unfdone:
+    ; convertir les pixels de la ligne
+    mov qword [rbp-256],0          ; x passe
+.pxloop:
+    mov rax,[rbp-256]
+    cmp rax,[rbp-200]
+    jae .rowdone
+    ; destination
+    mov rax,[rbp-248]
+    imul rax,[rbp-312]
+    add rax,[rbp-304]              ; srcY
+    imul rax,[rbp-80]
+    mov rcx,[rbp-256]
+    imul rcx,[rbp-296]
+    add rcx,[rbp-288]              ; srcX
+    add rax,rcx
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_OUTPTR]
+    lea rcx,[rcx+rax*4]
+    mov [rbp-360],rcx              ; dst
+    mov byte [rcx+3],0xFF
+    mov rax,[rbp-104]
+    cmp rax,6
+    je .pxrgba
+    cmp rax,2
+    je .pxrgb
+    cmp rax,3
+    je .pxpal
+    cmp rax,4
+    je .pxgraya
+    ; type 0 gris
+    call PngSample
+    mov rcx,[rbp-360]
+    mov [rcx],al
+    mov [rcx+1],al
+    mov [rcx+2],al
+    jmp .pxnext
+.pxgraya:
+    cmp qword [rbp-96],16
+    je .pxgraya16
+    mov rax,[rbp-256]
+    shl rax,1
+    add rax,[rbp-232]
+    movzx edx,byte [rax]
+    movzx r8d,byte [rax+1]
+    mov rcx,[rbp-360]
+    mov [rcx],dl
+    mov [rcx+1],dl
+    mov [rcx+2],dl
+    mov [rcx+3],r8b
+    jmp .pxnext
+.pxgraya16:
+    mov rax,[rbp-256]
+    shl rax,2
+    add rax,[rbp-232]
+    movzx edx,byte [rax]
+    movzx r8d,byte [rax+2]
+    mov rcx,[rbp-360]
+    mov [rcx],dl
+    mov [rcx+1],dl
+    mov [rcx+2],dl
+    mov [rcx+3],r8b
+    jmp .pxnext
+.pxpal:
+    call PngSampleRaw
+    mov [rbp-368],rax
+    cmp rax,[rbp-128]
+    jae .pxblack
+    lea rax,[rax*2+rax]
+    add rax,[rbp-120]
+    movzx edx,byte [rax]
+    movzx r8d,byte [rax+1]
+    movzx r9d,byte [rax+2]
+    mov rcx,[rbp-360]
+    mov [rcx],r9b
+    mov [rcx+1],r8b
+    mov [rcx+2],dl
+    mov rax,[rbp-368]
+    cmp rax,[rbp-144]
+    jae .pxnext
+    add rax,[rbp-136]
+    movzx eax,byte [rax]
+    mov rcx,[rbp-360]
+    mov [rcx+3],al
+    jmp .pxnext
+.pxblack:
+    mov rcx,[rbp-360]
+    mov dword [rcx],0xFF000000
+    jmp .pxnext
+.pxrgb:
+    cmp qword [rbp-96],16
+    je .pxrgb16
+    mov rax,[rbp-256]
+    lea rax,[rax*2+rax]
+    add rax,[rbp-232]
+    movzx edx,byte [rax]
+    movzx r8d,byte [rax+1]
+    movzx r9d,byte [rax+2]
+    mov rcx,[rbp-360]
+    mov [rcx],r9b
+    mov [rcx+1],r8b
+    mov [rcx+2],dl
+    jmp .pxnext
+.pxrgb16:
+    mov rax,[rbp-256]
+    lea rax,[rax*2+rax]
+    shl rax,1
+    add rax,[rbp-232]
+    movzx edx,byte [rax]
+    movzx r8d,byte [rax+2]
+    movzx r9d,byte [rax+4]
+    mov rcx,[rbp-360]
+    mov [rcx],r9b
+    mov [rcx+1],r8b
+    mov [rcx+2],dl
+    jmp .pxnext
+.pxrgba:
+    cmp qword [rbp-96],16
+    je .pxrgba16
+    mov rax,[rbp-256]
+    shl rax,2
+    add rax,[rbp-232]
+    movzx edx,byte [rax]
+    movzx r8d,byte [rax+1]
+    movzx r9d,byte [rax+2]
+    movzx r10d,byte [rax+3]
+    mov rcx,[rbp-360]
+    mov [rcx],r9b
+    mov [rcx+1],r8b
+    mov [rcx+2],dl
+    mov [rcx+3],r10b
+    jmp .pxnext
+.pxrgba16:
+    mov rax,[rbp-256]
+    shl rax,3
+    add rax,[rbp-232]
+    movzx edx,byte [rax]
+    movzx r8d,byte [rax+2]
+    movzx r9d,byte [rax+4]
+    movzx r10d,byte [rax+6]
+    mov rcx,[rbp-360]
+    mov [rcx],r9b
+    mov [rcx+1],r8b
+    mov [rcx+2],dl
+    mov [rcx+3],r10b
+.pxnext:
+    inc qword [rbp-256]
+    jmp .pxloop
+.rowdone:
+    mov rax,[rbp-232]
+    mov [rbp-224],rax
+    mov rax,[rbp-216]
+    inc rax
+    add [rbp-240],rax
+    inc qword [rbp-248]
+    jmp .rowloop
+.nextpass:
+    inc qword [rbp-192]
+    jmp .passloop
+.alldone:
+    mov eax,1
+    jmp DecodePngNative.ret
+.fail2:
+    xor eax,eax
+    jmp DecodePngNative.ret
+
+; PngSampleRaw : cadre PNG (rbp chaine via [rbp] car appel direct)
+; -> rax echantillon brut du pixel [rbp-256] ligne [rbp-232], profondeur [rbp-96]
+PngSampleRaw:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov rax,r12
+    mov rcx,[rax-96]
+    cmp rcx,8
+    je .d8
+    cmp rcx,16
+    je .d16
+    ; profondeurs 1/2/4 emballees
+    mov rax,r12
+    mov rcx,[rax-96]
+    mov rax,[rax-256]
+    imul rax,rcx                   ; position bit
+    mov [rbp-8],rax
+    shr rax,3
+    mov rcx,r12
+    add rax,[rcx-232]
+    movzx eax,byte [rax]
+    mov [rbp-16],rax
+    mov rax,[rbp-8]
+    and eax,7
+    mov rcx,r12
+    mov rcx,[rcx-96]
+    mov edx,8
+    sub rdx,rcx
+    sub rdx,rax                    ; decalage
+    mov ecx,edx
+    mov rax,[rbp-16]
+    shr rax,cl
+    mov rcx,r12
+    mov ecx,[rcx-96]
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and rax,rdx
+    leave
+    ret
+.d8:
+    mov rax,r12
+    mov rcx,[rax-256]
+    add rcx,[rax-232]
+    movzx eax,byte [rcx]
+    leave
+    ret
+.d16:
+    mov rax,r12
+    mov rcx,[rax-256]
+    shl rcx,1
+    add rcx,[rax-232]
+    movzx eax,byte [rcx]
+    shl eax,8
+    movzx edx,byte [rcx+1]
+    or eax,edx
+    leave
+    ret
+
+; PngSample : gris mis a l'echelle 0..255
+PngSample:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    call PngSampleRaw
+    mov [rbp-16],rax
+    mov rax,r12
+    mov rcx,[rax-96]
+    cmp rcx,8
+    je .done
+    cmp rcx,16
+    je .d16
+    cmp rcx,1
+    je .d1
+    cmp rcx,2
+    je .d2
+    mov rax,[rbp-16]
+    imul rax,17
+    leave
+    ret
+.d1:
+    mov rax,[rbp-16]
+    imul rax,255
+    leave
+    ret
+.d2:
+    mov rax,[rbp-16]
+    imul rax,85
+    leave
+    ret
+.d16:
+    mov rax,[rbp-16]
+    shr rax,8
+    leave
+    ret
+.done:
+    mov rax,[rbp-16]
+    leave
+    ret
+
+; ---------------------------------------------------------------- JPEG
+; Baseline + progressif (spectral + approximations successives), restart,
+; echantillonnages quelconques H/V 1..4, gris/YCbCr/RGB/CMYK/YCCK,
+; DCT scaling 1/1 1/2 1/4 1/8 (IDCT entiere tronquee, tables cosinus
+; point fixe 14 bits), Huffman lookahead 10 bits packe (mot: len + symbole<<4),
+; refill bitstream 32 bits SWAR sans FF. Aucun appel externe.
+; work : quant 4x64 int16 @0, tables Huffman DC @4096 (4x4096),
+;        AC @20480 (4x4096), composants @36864 (4x160),
+;        bloc coeff int32[64] @40960, tmp IDCT int32[64] @41216,
+;        plans composants @65536, coefficients progressif ensuite.
+%define JPG_QUANT 0
+%define JPG_HDC 4096
+%define JPG_HAC 20480
+%define JPG_COMP 36864
+%define JPG_BLOCK 40960
+%define JPG_TMP 41216
+%define JPG_PLANES 65536
+; composant (160 o) : +0 id +8 h +16 v +24 tq +32 dcTab +40 acTab
+;  +48 blocksX +56 blocksY +64 dcPred +72 planePtr +80 planeW +88 planeH
+;  +96 coeffPtr +104 planeBlocksX +112 planeBlocksY +120 stepX +128 stepY
+;  +136 scanPos (index dans le scan courant, -1 absent)
+
+section .data
+jpgZigzag db 0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63
+jpgIdct8 dw 5793,8035,7568,6811,5793,4551,3135,1598
+         dw 5793,6811,3135,-1598,-5793,-8035,-7568,-4551
+         dw 5793,4551,-3135,-8035,-5793,1598,7568,6811
+         dw 5793,1598,-7568,-4551,5793,6811,-3135,-8035
+         dw 5793,-1598,-7568,4551,5793,-6811,-3135,8035
+         dw 5793,-4551,-3135,8035,-5793,-1598,7568,-6811
+         dw 5793,-6811,3135,1598,-5793,8035,-7568,4551
+         dw 5793,-8035,7568,-6811,5793,-4551,3135,-1598
+jpgIdct4 dw 5793,7568,5793,3135
+         dw 5793,3135,-5793,-7568
+         dw 5793,-3135,-5793,7568
+         dw 5793,-7568,5793,-3135
+jpgIdct2 dw 5793,5793
+         dw 5793,-5793
+jpgIdct1 dw 5793
+; v20 : memes matrices, transposees en int32 par colonne u (vecteur sur x)
+; pour l'IDCT AVX2. jpgIdct8Col[u*8+x] = jpgIdct8[x*8+u], idem en 4.
+align 32
+jpgIdct8Col dd 5793,5793,5793,5793,5793,5793,5793,5793
+            dd 8035,6811,4551,1598,-1598,-4551,-6811,-8035
+            dd 7568,3135,-3135,-7568,-7568,-3135,3135,7568
+            dd 6811,-1598,-8035,-4551,4551,8035,1598,-6811
+            dd 5793,-5793,-5793,5793,5793,-5793,-5793,5793
+            dd 4551,-8035,1598,6811,-6811,-1598,8035,-4551
+            dd 3135,-7568,7568,-3135,-3135,7568,-7568,3135
+            dd 1598,-4551,6811,-8035,8035,-6811,4551,-1598
+jpgIdct4Col dd 5793,5793,5793,5793
+            dd 7568,3135,-3135,-7568
+            dd 5793,-5793,-5793,5793
+            dd 3135,-7568,7568,-3135
+; constantes IDCT AVX2 : arrondi, bornes de clamp avant >>14
+; (resultat = clamp(((acc+8192)>>14)+128,0,255) ; clamper acc+8192 a
+;  [-128<<14, 127<<14] donne exactement le meme resultat final)
+jpgIdctRnd  dq 8192,8192,8192,8192
+jpgIdctHi   dq 2080768,2080768,2080768,2080768
+jpgIdctLo   dq -2097152,-2097152,-2097152,-2097152
+jpgC128d    dd 128
+jpgC255d    dd 255
+jpgAlphaD   dd 0xFF000000
+jpgK91881   dd 91881
+jpgK22554   dd 22554
+jpgK46802   dd 46802
+jpgK116130  dd 116130
+; extraction des octets bas de 8 dwords (2 voies de 128 bits)
+jpgPackMask db 0,4,8,12,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+            db 0,4,8,12,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80
+; duplication d'echantillons pour pas 1 (s=0), 1/2 (s=1), 1/4 (s=2)
+align 16
+jpgDupMask  db 0,1,2,3,4,5,6,7,0,0,0,0,0,0,0,0
+            db 0,0,1,1,2,2,3,3,0,0,0,0,0,0,0,0
+            db 0,0,0,0,1,1,1,1,0,0,0,0,0,0,0,0
+section .text
+
+; JpegHuffBuild(rcx=table, rdx=counts byte[16], r8=symbols byte[])
+JpegHuffBuild:
+    push rbp
+    mov rbp,rsp
+    sub rsp,256
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov rdi,rcx
+    vpxor ymm0,ymm0,ymm0
+    xor eax,eax
+.z:
+    vmovdqu [rdi+rax],ymm0
+    add rax,32
+    cmp rax,4096
+    jb .z
+    vzeroupper
+    ; counts + total
+    mov qword [rbp-32],0
+    xor r10d,r10d
+.cnt:
+    cmp r10d,16
+    jae .cntdone
+    mov rax,[rbp-16]
+    movzx eax,byte [rax+r10]
+    mov rcx,[rbp-8]
+    lea r11,[r10+1]
+    mov [rcx+r11*4],eax
+    add [rbp-32],rax
+    inc r10d
+    jmp .cnt
+.cntdone:
+    cmp qword [rbp-32],256
+    ja .done
+    ; codes canoniques par symbole (symboles deja en ordre de code)
+    mov qword [rbp-40],0           ; code
+    mov qword [rbp-48],0           ; index symbole
+    mov r11d,1                     ; len
+.lenloop:
+    cmp r11d,16
+    ja .lendone
+    mov [rbp-56],r11
+    mov rcx,[rbp-8]
+    mov eax,[rcx+r11*4]
+    mov [rbp-64],rax               ; count len
+    xor r10d,r10d
+.symloop:
+    cmp r10,[rbp-64]
+    jae .symdone
+    mov rax,[rbp-48]
+    mov rcx,[rbp-24]
+    movzx eax,byte [rcx+rax]
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-48]
+    mov [rcx+rdx*2+128],ax          ; symbols tries
+    mov rax,[rbp-40]
+    mov [rcx+rdx*2+768],ax         ; code
+    ; lookahead si len<=10, entree mot packee len|symbole<<4
+    cmp qword [rbp-56],10
+    ja .nola
+    mov rcx,10
+    sub rcx,[rbp-56]
+    mov rax,[rbp-40]
+    shl rax,cl
+    mov [rbp-72],rax               ; premier index
+    mov eax,1
+    shl rax,cl
+    mov [rbp-80],rax               ; nombre entrees
+    xor edx,edx
+.lafill:
+    cmp rdx,[rbp-80]
+    jae .nola
+    mov rax,[rbp-72]
+    add rax,rdx
+    mov rcx,[rbp-8]
+    lea rcx,[rcx+rax*2+1408]
+    mov rax,[rbp-48]
+    mov r8,[rbp-24]
+    movzx eax,byte [r8+rax]
+    shl eax,4
+    or rax,[rbp-56]
+    mov [rcx],ax
+    inc rdx
+    jmp .lafill
+.nola:
+    inc qword [rbp-40]
+    inc qword [rbp-48]
+    inc r10
+    jmp .symloop
+.symdone:
+    shl qword [rbp-40],1
+    mov r11,[rbp-56]
+    inc r11d
+    jmp .lenloop
+.lendone:
+.done:
+    leave
+    ret
+
+; JpegFill(rcx=n bits voulus) : cadre JPEG r12
+; -40 pos -48 bitbuf -56 bitcnt -64 marqueur en attente
+JpegFill:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],rcx
+.loop:
+    cmp qword [r12-56],0
+    jl .pad
+    mov rax,[r12-56]
+    cmp rax,[rbp-8]
+    jae .done
+    cmp qword [r12-64],0
+    jne .pad
+    ; refill rapide 32 bits si aucun FF dans les 4 prochains octets
+    cmp qword [r12-56],24
+    ja .slowbyte
+    mov rax,[r12-40]
+    lea rcx,[rax+4]
+    cmp rcx,[r12-16]
+    ja .slowbyte
+    mov rcx,[r12-8]
+    mov eax,[rcx+rax]
+    mov edx,eax
+    not edx
+    mov ecx,edx
+    sub ecx,0x01010101
+    not edx
+    and ecx,edx
+    test ecx,0x80808080
+    jnz .slowbyte
+    bswap eax
+    mov rcx,[r12-48]
+    shl rcx,32
+    or rcx,rax
+    mov [r12-48],rcx
+    add qword [r12-56],32
+    add qword [r12-40],4
+    jmp .loop
+.slowbyte:
+    mov rax,[r12-40]
+    cmp rax,[r12-16]
+    jae .eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [r12-40]
+    cmp eax,0xFF
+    jne .byte
+    ; FF : regarder le suivant
+    mov rax,[r12-40]
+    cmp rax,[r12-16]
+    jae .eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+rax]
+    cmp eax,0
+    je .stuffed
+    cmp eax,0xFF
+    je .loop                       ; bourrage FF, relire
+    ; marqueur
+    inc qword [r12-40]
+    mov [r12-64],rax
+    jmp .pad
+.stuffed:
+    inc qword [r12-40]
+    mov eax,0xFF
+.byte:
+    mov rcx,[r12-48]
+    shl rcx,8
+    or rcx,rax
+    mov [r12-48],rcx
+    add qword [r12-56],8
+    jmp .loop
+.eof:
+    mov qword [r12-64],0xD9
+.pad:
+    mov rax,[r12-56]
+    cmp rax,[rbp-8]
+    jae .done
+    mov rcx,[r12-48]
+    shl rcx,1
+    or rcx,1
+    mov [r12-48],rcx
+    inc qword [r12-56]
+    jmp .pad
+.done:
+    leave
+    ret
+
+; JpegReceive(rcx=n) -> rax valeur n bits
+JpegReceive:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],rcx
+    test rcx,rcx
+    jnz .nz
+    xor eax,eax
+    leave
+    ret
+.nz:
+    call JpegFill
+    mov rax,[r12-56]
+    sub rax,[rbp-8]
+    mov ecx,eax
+    mov rax,[r12-48]
+    shr rax,cl
+    mov ecx,[rbp-8]
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and rax,rdx
+    mov [rbp-16],rax
+    mov rax,[rbp-8]
+    sub [r12-56],rax
+    mov rcx,[r12-56]
+    cmp rcx,64
+    jae .nomask
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and [r12-48],rdx
+.nomask:
+    mov rax,[rbp-16]
+    leave
+    ret
+
+; JpegExtend(rcx=valeur, rdx=n) -> rax signe
+JpegExtend:
+    test rdx,rdx
+    jz .zero
+    mov r10,rcx
+    mov rax,1
+    lea r8,[rdx-1]
+    mov ecx,r8d
+    shl rax,cl
+    cmp r10,rax
+    jae .pos
+    mov rax,1
+    mov ecx,edx
+    shl rax,cl
+    dec rax
+    sub r10,rax
+    mov rax,r10
+    ret
+.pos:
+    mov rax,r10
+    ret
+.zero:
+    xor eax,eax
+    ret
+
+; JpegHuffDecode(rcx=table) -> rax symbole ou -1
+JpegHuffDecode:
+    push rbp
+    mov rbp,rsp
+    sub rsp,128
+    mov [rbp-8],rcx
+    mov ecx,10
+    call JpegFill
+    mov rax,[r12-56]
+    sub rax,10
+    mov ecx,eax
+    mov rax,[r12-48]
+    shr rax,cl
+    and eax,1023
+    mov rcx,[rbp-8]
+    movzx edx,word [rcx+rax*2+1408]
+    test edx,edx
+    jz .slow
+    mov eax,edx
+    and edx,15
+    mov [rbp-16],rdx
+    shr eax,4
+    mov [rbp-24],rax
+    mov rcx,[rbp-16]
+    call JpegReceive
+    mov rax,[rbp-24]
+    leave
+    ret
+.slow:
+    mov qword [rbp-32],0           ; code
+    mov qword [rbp-40],0           ; first
+    mov qword [rbp-48],0           ; index
+    mov qword [rbp-56],1           ; len
+.slowloop:
+    cmp qword [rbp-56],16
+    ja .fail
+    mov ecx,1
+    call JpegReceive
+    shl qword [rbp-32],1
+    or [rbp-32],rax
+    mov rcx,[rbp-8]
+    mov rax,[rbp-56]
+    mov eax,[rcx+rax*4]
+    mov [rbp-64],rax
+    mov rax,[rbp-32]
+    sub rax,[rbp-40]
+    cmp rax,[rbp-64]
+    jb .found
+    mov rax,[rbp-64]
+    add [rbp-48],rax
+    mov rax,[rbp-40]
+    add rax,[rbp-64]
+    shl rax,1
+    mov [rbp-40],rax
+    inc qword [rbp-56]
+    jmp .slowloop
+.found:
+    mov rax,[rbp-32]
+    sub rax,[rbp-40]
+    add rax,[rbp-48]
+    mov rcx,[rbp-8]
+    movzx eax,word [rcx+rax*2+128]
+    leave
+    ret
+.fail:
+    mov rax,-1
+    leave
+    ret
+
+; --- macros IDCT AVX2 v20 (voir JpegIdctBlock.general) ---
+; IDCT8_U u : acc += coeff[u] * colonne K8[u] (r8=ligne coeff)
+%macro IDCT8_U 1
+    cmp dword [r8+%1*4],0
+    je %%skip
+    vpbroadcastd ymm2,[r8+%1*4]
+    vmovdqa ymm3,[jpgIdct8Col+%1*32]
+    vpmuldq ymm4,ymm2,ymm3
+    vpaddq ymm0,ymm0,ymm4
+    vpshufd ymm3,ymm3,0x31
+    vpmuldq ymm4,ymm2,ymm3
+    vpaddq ymm1,ymm1,ymm4
+%%skip:
+%endmacro
+; IDCT8_V v : acc += tmp[v] * K[Y][v] (r9=tmp, rax=jpgIdct8Col+Y*4)
+%macro IDCT8_V 1
+    vmovdqu ymm3,[r9+%1*32]
+    vptest ymm3,ymm3
+    jz %%skip
+    vpbroadcastd ymm2,[rax+%1*32]
+    vpmuldq ymm4,ymm3,ymm2
+    vpaddq ymm0,ymm0,ymm4
+    vpshufd ymm3,ymm3,0x31
+    vpmuldq ymm4,ymm3,ymm2
+    vpaddq ymm1,ymm1,ymm4
+%%skip:
+%endmacro
+; IDCT8_FIN : acc -> 8 octets clampes dans xmm0 (bas) / ymm0 haut
+%macro IDCT8_FIN 0
+    vpaddq ymm0,ymm0,ymm14
+    vpaddq ymm1,ymm1,ymm14
+    vpcmpgtq ymm4,ymm0,ymm12
+    vpblendvb ymm0,ymm0,ymm12,ymm4
+    vpcmpgtq ymm4,ymm13,ymm0
+    vpblendvb ymm0,ymm0,ymm13,ymm4
+    vpcmpgtq ymm4,ymm1,ymm12
+    vpblendvb ymm1,ymm1,ymm12,ymm4
+    vpcmpgtq ymm4,ymm13,ymm1
+    vpblendvb ymm1,ymm1,ymm13,ymm4
+    vpsrlq ymm0,ymm0,14
+    vpsrlq ymm1,ymm1,14
+    vpaddd ymm0,ymm0,ymm11
+    vpaddd ymm1,ymm1,ymm11
+    vpshufd ymm0,ymm0,0x08
+    vpshufd ymm1,ymm1,0x08
+    vpunpckldq ymm0,ymm0,ymm1
+    vpshufb ymm0,ymm0,[jpgPackMask]
+%endmacro
+%macro IDCT4_U 1
+    cmp dword [r8+%1*4],0
+    je %%skip
+    vpbroadcastd xmm2,[r8+%1*4]
+    vmovdqa xmm3,[jpgIdct4Col+%1*16]
+    vpmuldq xmm4,xmm2,xmm3
+    vpaddq xmm0,xmm0,xmm4
+    vpshufd xmm3,xmm3,0x31
+    vpmuldq xmm4,xmm2,xmm3
+    vpaddq xmm1,xmm1,xmm4
+%%skip:
+%endmacro
+%macro IDCT4_V 1
+    vmovdqu xmm3,[r9+%1*16]
+    vptest xmm3,xmm3
+    jz %%skip
+    vpbroadcastd xmm2,[rax+%1*16]
+    vpmuldq xmm4,xmm3,xmm2
+    vpaddq xmm0,xmm0,xmm4
+    vpshufd xmm3,xmm3,0x31
+    vpmuldq xmm4,xmm3,xmm2
+    vpaddq xmm1,xmm1,xmm4
+%%skip:
+%endmacro
+%macro IDCT4_FIN 0
+    vpaddq xmm0,xmm0,xmm14
+    vpaddq xmm1,xmm1,xmm14
+    vpcmpgtq xmm4,xmm0,xmm12
+    vpblendvb xmm0,xmm0,xmm12,xmm4
+    vpcmpgtq xmm4,xmm13,xmm0
+    vpblendvb xmm0,xmm0,xmm13,xmm4
+    vpcmpgtq xmm4,xmm1,xmm12
+    vpblendvb xmm1,xmm1,xmm12,xmm4
+    vpcmpgtq xmm4,xmm13,xmm1
+    vpblendvb xmm1,xmm1,xmm13,xmm4
+    vpsrlq xmm0,xmm0,14
+    vpsrlq xmm1,xmm1,14
+    vpaddd xmm0,xmm0,xmm11
+    vpaddd xmm1,xmm1,xmm11
+    vpshufd xmm0,xmm0,0x08
+    vpshufd xmm1,xmm1,0x08
+    vpunpckldq xmm0,xmm0,xmm1
+    vpshufb xmm0,xmm0,[jpgPackMask]
+%endmacro
+
+; JpegIdctBlock(rcx=composant, rdx=bx, r8=by, r9=coeff int32[64] dequantises)
+; n = 8/denominateur, sortie n x n dans le plan du composant.
+JpegIdctBlock:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,8
+    xor edx,edx
+    div qword [r12-128]
+    mov [rbp-40],rax               ; n
+    cmp rax,1
+    jne .n2check
+    ; n=1 : echantillon = DC/8 + 128
+    mov rax,[rbp-32]
+    movsxd rax,dword [rax]
+    add rax,4
+    sar rax,3
+    add rax,128
+    cmp rax,0
+    jge .n1a
+    xor eax,eax
+.n1a:
+    cmp rax,255
+    jle .n1b
+    mov eax,255
+.n1b:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-24]
+    imul rdx,[rcx+80]
+    add rdx,[rbp-16]
+    mov rcx,[rcx+72]
+    mov [rcx+rdx],al
+    leave
+    ret
+    ; n=2 direct registres (denominateur 4, cas 640px -> 160px)
+.n2check:
+    cmp qword [rbp-40],2
+    jne .general
+    mov rcx,[rbp-32]
+    movsxd rax,dword [rcx]
+    movsxd rdx,dword [rcx+4]
+    lea r8,[rax+rdx]
+    imul r8,5793
+    add r8,8192
+    sar r8,14
+    mov [rbp-104],r8
+    sub rax,rdx
+    imul rax,5793
+    add rax,8192
+    sar rax,14
+    mov [rbp-112],rax
+    movsxd rax,dword [rcx+32]
+    movsxd rdx,dword [rcx+36]
+    lea r8,[rax+rdx]
+    imul r8,5793
+    add r8,8192
+    sar r8,14
+    mov [rbp-120],r8
+    sub rax,rdx
+    imul rax,5793
+    add rax,8192
+    sar rax,14
+    mov [rbp-128],rax
+    ; colonnes + clamp, 4 echantillons
+    mov rcx,[rbp-8]
+    mov rax,[rbp-24]
+    shl rax,1
+    imul rax,[rcx+80]
+    mov rdx,[rbp-16]
+    shl rdx,1
+    add rax,rdx
+    add rax,[rcx+72]
+    mov [rbp-136],rax
+    mov rcx,[rbp-8]
+    mov rdx,[rcx+80]
+    mov [rbp-144],rdx
+    mov rax,[rbp-104]
+    add rax,[rbp-120]
+    imul rax,5793
+    add rax,8192
+    sar rax,14
+    add rax,128
+    xor ecx,ecx
+    cmp rax,0
+    cmovl rax,rcx
+    mov ecx,255
+    cmp rax,255
+    cmovg rax,rcx
+    mov rcx,[rbp-136]
+    mov [rcx],al
+    mov rax,[rbp-112]
+    add rax,[rbp-128]
+    imul rax,5793
+    add rax,8192
+    sar rax,14
+    add rax,128
+    xor ecx,ecx
+    cmp rax,0
+    cmovl rax,rcx
+    mov ecx,255
+    cmp rax,255
+    cmovg rax,rcx
+    mov rcx,[rbp-136]
+    mov [rcx+1],al
+    mov rax,[rbp-104]
+    sub rax,[rbp-120]
+    imul rax,5793
+    add rax,8192
+    sar rax,14
+    add rax,128
+    xor ecx,ecx
+    cmp rax,0
+    cmovl rax,rcx
+    mov ecx,255
+    cmp rax,255
+    cmovg rax,rcx
+    mov rcx,[rbp-136]
+    add rcx,[rbp-144]
+    mov [rcx],al
+    mov rax,[rbp-112]
+    sub rax,[rbp-128]
+    imul rax,5793
+    add rax,8192
+    sar rax,14
+    add rax,128
+    xor ecx,ecx
+    cmp rax,0
+    cmovl rax,rcx
+    mov ecx,255
+    cmp rax,255
+    cmovg rax,rcx
+    mov rcx,[rbp-136]
+    add rcx,[rbp-144]
+    mov [rcx+1],al
+    leave
+    ret
+.general:
+    ; v20 : IDCT AVX2 n=8 / n=4, meme matrice entiere que v19.
+    ; Vecteur sur x : accumulateurs pairs/impairs en int64 (vpmuldq),
+    ; donc somme exacte en 64 bits comme le scalaire v19, aucun
+    ; debordement 32 bits possible meme sur coefficients crafted.
+    ; Passe lignes : tmp = (acc+8192)>>14 tronque int32 ; le dword bas
+    ; apres vpsrlq 14 vaut exactement les bits 14..45, soit le dword bas
+    ; du decalage arithmetique scalaire. Passe colonnes : clamp de
+    ; acc+8192 a [-128<<14,127<<14] avant >>14, equivalent exact au
+    ; clamp final [0,255] apres +128. Sortie bit-identique a v19.
+    ; Lignes de coefficients / de tmp entierement nulles sautees,
+    ; coefficients nuls sautes un par un dans la passe lignes.
+    cmp qword [rbp-40],8
+    je .idct8
+    cmp qword [rbp-40],4
+    je .idct4
+    leave                          ; n hors 1/2/4/8 : impossible ici
+    ret
+.idct8:
+    vmovdqa ymm12,[jpgIdctHi]
+    vmovdqa ymm13,[jpgIdctLo]
+    vmovdqa ymm14,[jpgIdctRnd]
+    vpbroadcastd ymm11,[jpgC128d]
+    mov r8,[rbp-32]                ; coefficients, ligne courante
+    mov rax,[r12-32]
+    mov rax,[rax+INF_WORKPTR]
+    lea r9,[rax+JPG_TMP]           ; tmp int32[64]
+    xor edx,edx                    ; y
+.idct8y:
+    vmovdqu ymm3,[r8]
+    vptest ymm3,ymm3
+    jz .idct8yzero
+    vpxor ymm0,ymm0,ymm0           ; acc x pairs (int64)
+    vpxor ymm1,ymm1,ymm1           ; acc x impairs (int64)
+    IDCT8_U 0
+    IDCT8_U 1
+    IDCT8_U 2
+    IDCT8_U 3
+    IDCT8_U 4
+    IDCT8_U 5
+    IDCT8_U 6
+    IDCT8_U 7
+    vpaddq ymm0,ymm0,ymm14
+    vpaddq ymm1,ymm1,ymm14
+    vpsrlq ymm0,ymm0,14
+    vpsrlq ymm1,ymm1,14
+    vpshufd ymm0,ymm0,0x08
+    vpshufd ymm1,ymm1,0x08
+    vpunpckldq ymm0,ymm0,ymm1
+    vmovdqu [r9],ymm0
+    jmp .idct8ynext
+.idct8yzero:
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [r9],ymm0
+.idct8ynext:
+    add r8,32
+    add r9,32
+    inc edx
+    cmp edx,8
+    jb .idct8y
+    sub r9,256                     ; tmp base
+    mov r11,[rbp-8]                ; composant
+    mov rax,[rbp-24]
+    shl rax,3
+    imul rax,[r11+80]              ; by*8*planeW
+    mov r10,[rbp-16]
+    shl r10,3                      ; bx*8
+    add rax,r10
+    add rax,[r11+72]               ; planePtr
+    mov r10,rax                    ; destination ligne Y
+    mov rcx,[r11+80]               ; planeW
+    xor edx,edx                    ; Y
+.idct8Y:
+    lea rax,[jpgIdct8Col]
+    lea rax,[rax+rdx*4]            ; K[Y][v] a [rax+v*32]
+    vpxor ymm0,ymm0,ymm0
+    vpxor ymm1,ymm1,ymm1
+    IDCT8_V 0
+    IDCT8_V 1
+    IDCT8_V 2
+    IDCT8_V 3
+    IDCT8_V 4
+    IDCT8_V 5
+    IDCT8_V 6
+    IDCT8_V 7
+    IDCT8_FIN
+    vmovd [r10],xmm0
+    vextracti128 xmm4,ymm0,1
+    vmovd [r10+4],xmm4
+    add r10,rcx
+    inc edx
+    cmp edx,8
+    jb .idct8Y
+    vzeroupper
+    leave
+    ret
+.idct4:
+    vmovdqa ymm12,[jpgIdctHi]
+    vmovdqa ymm13,[jpgIdctLo]
+    vmovdqa ymm14,[jpgIdctRnd]
+    vpbroadcastd ymm11,[jpgC128d]
+    mov r8,[rbp-32]
+    mov rax,[r12-32]
+    mov rax,[rax+INF_WORKPTR]
+    lea r9,[rax+JPG_TMP]
+    xor edx,edx                    ; y
+.idct4y:
+    vmovdqu xmm3,[r8]
+    vptest xmm3,xmm3
+    jz .idct4yzero
+    vpxor xmm0,xmm0,xmm0
+    vpxor xmm1,xmm1,xmm1
+    IDCT4_U 0
+    IDCT4_U 1
+    IDCT4_U 2
+    IDCT4_U 3
+    vpaddq xmm0,xmm0,xmm14
+    vpaddq xmm1,xmm1,xmm14
+    vpsrlq xmm0,xmm0,14
+    vpsrlq xmm1,xmm1,14
+    vpshufd xmm0,xmm0,0x08
+    vpshufd xmm1,xmm1,0x08
+    vpunpckldq xmm0,xmm0,xmm1
+    vmovdqu [r9],xmm0
+    jmp .idct4ynext
+.idct4yzero:
+    vpxor xmm0,xmm0,xmm0
+    vmovdqu [r9],xmm0
+.idct4ynext:
+    add r8,32                      ; coefficients : pas de ligne 8 int32
+    add r9,16
+    inc edx
+    cmp edx,4
+    jb .idct4y
+    sub r9,64
+    mov r11,[rbp-8]
+    mov rax,[rbp-24]
+    shl rax,2
+    imul rax,[r11+80]
+    mov r10,[rbp-16]
+    shl r10,2
+    add rax,r10
+    add rax,[r11+72]
+    mov r10,rax
+    mov rcx,[r11+80]
+    xor edx,edx                    ; Y
+.idct4Y:
+    lea rax,[jpgIdct4Col]
+    lea rax,[rax+rdx*4]
+    vpxor xmm0,xmm0,xmm0
+    vpxor xmm1,xmm1,xmm1
+    IDCT4_V 0
+    IDCT4_V 1
+    IDCT4_V 2
+    IDCT4_V 3
+    IDCT4_FIN
+    vmovd [r10],xmm0
+    add r10,rcx
+    inc edx
+    cmp edx,4
+    jb .idct4Y
+    vzeroupper
+    leave
+    ret
+
+; JpegCompPtr(rcx=index) -> rax pointeur composant
+JpegCompPtr:
+    mov rax,[r12-32]
+    mov rax,[rax+INF_WORKPTR]
+    add rax,JPG_COMP
+    imul rcx,160
+    add rax,rcx
+    ret
+
+
+; --- macros entropie inline (chemin chaud, aucun appel) ---
+; JPG_ENSURE n : garantir n bits (immediat), ecrase rax,rcx
+%macro JPG_ENSURE 1
+%%loop:
+    cmp qword [r12-56],%1
+    jae %%done
+    cmp qword [r12-64],0
+    jne %%pad
+    cmp qword [r12-56],24
+    ja %%slow
+    mov rax,[r12-40]
+    lea rcx,[rax+4]
+    cmp rcx,[r12-16]
+    ja %%slow
+    mov rcx,[r12-8]
+    mov eax,[rcx+rax]
+    mov edx,eax
+    not edx
+    mov ecx,edx
+    sub ecx,0x01010101
+    not edx
+    and ecx,edx
+    test ecx,0x80808080
+    jnz %%slow
+    bswap eax
+    mov rcx,[r12-48]
+    shl rcx,32
+    or rcx,rax
+    mov [r12-48],rcx
+    add qword [r12-56],32
+    add qword [r12-40],4
+    jmp %%loop
+%%slow:
+    mov rax,[r12-40]
+    cmp rax,[r12-16]
+    jae %%eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [r12-40]
+    cmp eax,0xFF
+    jne %%byte
+    mov rax,[r12-40]
+    cmp rax,[r12-16]
+    jae %%eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+rax]
+    cmp eax,0
+    je %%stuffed
+    cmp eax,0xFF
+    je %%loop
+    inc qword [r12-40]
+    mov [r12-64],rax
+    jmp %%pad
+%%stuffed:
+    inc qword [r12-40]
+    mov eax,0xFF
+%%byte:
+    mov rcx,[r12-48]
+    shl rcx,8
+    or rcx,rax
+    mov [r12-48],rcx
+    add qword [r12-56],8
+    jmp %%loop
+%%eof:
+    mov qword [r12-64],0xD9
+%%pad:
+    cmp qword [r12-56],%1
+    jae %%done
+    mov rcx,[r12-48]
+    shl rcx,1
+    or rcx,1
+    mov [r12-48],rcx
+    inc qword [r12-56]
+    jmp %%pad
+%%done:
+%endmacro
+; JPG_ENSURE_VAR : n dans r10 (preserve), ecrase rax,rcx
+%macro JPG_ENSURE_VAR 0
+%%loop:
+    cmp qword [r12-56],r10
+    jae %%done
+    cmp qword [r12-64],0
+    jne %%pad
+    cmp qword [r12-56],24
+    ja %%slow
+    mov rax,[r12-40]
+    lea rcx,[rax+4]
+    cmp rcx,[r12-16]
+    ja %%slow
+    mov rcx,[r12-8]
+    mov eax,[rcx+rax]
+    mov edx,eax
+    not edx
+    mov ecx,edx
+    sub ecx,0x01010101
+    not edx
+    and ecx,edx
+    test ecx,0x80808080
+    jnz %%slow
+    bswap eax
+    mov rcx,[r12-48]
+    shl rcx,32
+    or rcx,rax
+    mov [r12-48],rcx
+    add qword [r12-56],32
+    add qword [r12-40],4
+    jmp %%loop
+%%slow:
+    mov rax,[r12-40]
+    cmp rax,[r12-16]
+    jae %%eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [r12-40]
+    cmp eax,0xFF
+    jne %%byte
+    mov rax,[r12-40]
+    cmp rax,[r12-16]
+    jae %%eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+rax]
+    cmp eax,0
+    je %%stuffed
+    cmp eax,0xFF
+    je %%loop
+    inc qword [r12-40]
+    mov [r12-64],rax
+    jmp %%pad
+%%stuffed:
+    inc qword [r12-40]
+    mov eax,0xFF
+%%byte:
+    mov rcx,[r12-48]
+    shl rcx,8
+    or rcx,rax
+    mov [r12-48],rcx
+    add qword [r12-56],8
+    jmp %%loop
+%%eof:
+    mov qword [r12-64],0xD9
+%%pad:
+    cmp qword [r12-56],r10
+    jae %%done
+    mov rcx,[r12-48]
+    shl rcx,1
+    or rcx,1
+    mov [r12-48],rcx
+    inc qword [r12-56]
+    jmp %%pad
+%%done:
+%endmacro
+; JPG_HUFF : table dans r11, symbole dans rax, ecrase rcx,rdx
+%macro JPG_HUFF 0
+    JPG_ENSURE 10
+    mov rax,[r12-56]
+    sub rax,10
+    mov ecx,eax
+    mov rax,[r12-48]
+    shr rax,cl
+    and eax,1023
+    movzx edx,word [r11+rax*2+1408]
+    test edx,edx
+    jz %%slow
+    mov eax,edx
+    shr eax,4
+    and edx,15
+    sub [r12-56],rdx
+    mov rcx,[r12-56]
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and [r12-48],rdx
+    jmp %%done
+%%slow:
+    mov rcx,r11
+    call JpegHuffDecode
+%%done:
+%endmacro
+; JPG_RECEIVE : n dans r10, valeur dans rax, ecrase rcx,rdx
+%macro JPG_RECEIVE 0
+    test r10,r10
+    jz %%zero
+    JPG_ENSURE_VAR
+    mov rax,[r12-56]
+    sub rax,r10
+    mov ecx,eax
+    mov rax,[r12-48]
+    shr rax,cl
+    mov ecx,r10d
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and rax,rdx
+    sub [r12-56],r10
+    mov rcx,[r12-56]
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and [r12-48],rdx
+    jmp %%done
+%%zero:
+    xor eax,eax
+%%done:
+%endmacro
+; JPG_EXTEND : valeur rax, n r10 -> rax signe, ecrase rcx,rdx
+%macro JPG_EXTEND 0
+    test r10,r10
+    jz %%done
+    mov rdx,1
+    lea rcx,[r10-1]
+    shl rdx,cl
+    cmp rax,rdx
+    jae %%done
+    mov rdx,1
+    mov ecx,r10d
+    shl rdx,cl
+    dec rdx
+    sub rax,rdx
+%%done:
+%endmacro
+
+; --- macros entropie registres v19 (bloc baseline) ---
+; r13=pos r14=bitbuf r15=bitcnt ; marqueur [r12-64], src [r12-8], len [r12-16]
+; JPGR_ENSURE n immediat, ecrase rax,rcx,rdx
+%macro JPGR_ENSURE 1
+%%loop:
+    cmp r15,%1
+    jae %%done
+    cmp qword [r12-64],0
+    jne %%pad
+    cmp r15,24
+    ja %%slow
+    lea rcx,[r13+4]
+    cmp rcx,[r12-16]
+    ja %%slow
+    mov rcx,[r12-8]
+    mov eax,[rcx+r13]
+    mov edx,eax
+    not edx
+    mov ecx,edx
+    sub ecx,0x01010101
+    not edx
+    and ecx,edx
+    test ecx,0x80808080
+    jnz %%slow
+    bswap eax
+    shl r14,32
+    or r14,rax
+    add r15,32
+    add r13,4
+    jmp %%loop
+%%slow:
+    cmp r13,[r12-16]
+    jae %%eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+r13]
+    inc r13
+    cmp eax,0xFF
+    jne %%byte
+    cmp r13,[r12-16]
+    jae %%eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+r13]
+    cmp eax,0
+    je %%stuffed
+    cmp eax,0xFF
+    je %%loop
+    inc r13
+    mov [r12-64],rax
+    jmp %%pad
+%%stuffed:
+    inc r13
+    mov eax,0xFF
+%%byte:
+    shl r14,8
+    or r14,rax
+    add r15,8
+    jmp %%loop
+%%eof:
+    mov qword [r12-64],0xD9
+%%pad:
+    cmp r15,%1
+    jae %%done
+    shl r14,1
+    or r14,1
+    inc r15
+    jmp %%pad
+%%done:
+%endmacro
+; JPGR_ENSURE_VAR n=r10
+%macro JPGR_ENSURE_VAR 0
+%%loop:
+    cmp r15,r10
+    jae %%done
+    cmp qword [r12-64],0
+    jne %%pad
+    cmp r15,24
+    ja %%slow
+    lea rcx,[r13+4]
+    cmp rcx,[r12-16]
+    ja %%slow
+    mov rcx,[r12-8]
+    mov eax,[rcx+r13]
+    mov edx,eax
+    not edx
+    mov ecx,edx
+    sub ecx,0x01010101
+    not edx
+    and ecx,edx
+    test ecx,0x80808080
+    jnz %%slow
+    bswap eax
+    shl r14,32
+    or r14,rax
+    add r15,32
+    add r13,4
+    jmp %%loop
+%%slow:
+    cmp r13,[r12-16]
+    jae %%eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+r13]
+    inc r13
+    cmp eax,0xFF
+    jne %%byte
+    cmp r13,[r12-16]
+    jae %%eof
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+r13]
+    cmp eax,0
+    je %%stuffed
+    cmp eax,0xFF
+    je %%loop
+    inc r13
+    mov [r12-64],rax
+    jmp %%pad
+%%stuffed:
+    inc r13
+    mov eax,0xFF
+%%byte:
+    shl r14,8
+    or r14,rax
+    add r15,8
+    jmp %%loop
+%%eof:
+    mov qword [r12-64],0xD9
+%%pad:
+    cmp r15,r10
+    jae %%done
+    shl r14,1
+    or r14,1
+    inc r15
+    jmp %%pad
+%%done:
+%endmacro
+; JPGR_HUFF table=r11 -> rax symbole, ecrase rcx,rdx ; slow: etat sauve/restaure
+%macro JPGR_HUFF 0
+    JPGR_ENSURE 10
+    mov rax,r15
+    sub rax,10
+    mov ecx,eax
+    mov rax,r14
+    shr rax,cl
+    and eax,1023
+    movzx edx,word [r11+rax*2+1408]
+    test edx,edx
+    jz %%slow
+    mov eax,edx
+    shr eax,4
+    and edx,15
+    sub r15,rdx
+    mov rcx,r15
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and r14,rdx
+    jmp %%done
+%%slow:
+    mov [r12-40],r13
+    mov [r12-48],r14
+    mov [r12-56],r15
+    mov rcx,r11
+    call JpegHuffDecode
+    mov r13,[r12-40]
+    mov r14,[r12-48]
+    mov r15,[r12-56]
+%%done:
+%endmacro
+; JPGR_RECEIVE n=r10 -> rax, ecrase rcx,rdx
+%macro JPGR_RECEIVE 0
+    test r10,r10
+    jz %%zero
+    JPGR_ENSURE_VAR
+    mov rax,r15
+    sub rax,r10
+    mov ecx,eax
+    mov rax,r14
+    shr rax,cl
+    mov ecx,r10d
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and rax,rdx
+    sub r15,r10
+    mov rcx,r15
+    mov edx,1
+    shl rdx,cl
+    dec rdx
+    and r14,rdx
+    jmp %%done
+%%zero:
+    xor eax,eax
+%%done:
+%endmacro
+
+; JpegDecodeBlockBaseline(rcx=composant, rdx=bx, r8=by) -> eax 1/0
+; v19 registres : rbx=composant rsi=bloc rdi=quant r11=table AC r9d=k
+; r13/r14/r15 = pos/bitbuf/bitcnt, etat sauve une fois en sortie.
+JpegDecodeBlockBaseline:
+    push rbp
+    mov rbp,rsp
+    push rbx
+    push r13
+    push r14
+    push r15
+    sub rsp,64
+    mov rbx,rcx
+    mov [rbp-48],rdx
+    mov [rbp-56],r8
+    mov rax,[r12-32]
+    mov rax,[rax+INF_WORKPTR]
+    lea rsi,[rax+JPG_BLOCK]
+    mov rdi,rax
+    mov rax,[rbx+24]
+    shl rax,7
+    add rdi,rax
+    add rdi,JPG_QUANT
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [rsi],ymm0
+    vmovdqu [rsi+32],ymm0
+    vmovdqu [rsi+64],ymm0
+    vmovdqu [rsi+96],ymm0
+    vmovdqu [rsi+128],ymm0
+    vmovdqu [rsi+160],ymm0
+    vmovdqu [rsi+192],ymm0
+    vmovdqu [rsi+224],ymm0
+    vzeroupper
+    mov r13,[r12-40]
+    mov r14,[r12-48]
+    mov r15,[r12-56]
+    ; table DC
+    mov rax,[rbx+32]
+    shl rax,12
+    mov r11,[r12-32]
+    mov r11,[r11+INF_WORKPTR]
+    lea r11,[r11+rax+JPG_HDC]
+    JPGR_HUFF
+    cmp rax,-1
+    je .fail
+    cmp rax,15
+    ja .fail
+    mov r10,rax
+    JPGR_RECEIVE
+    JPG_EXTEND
+    add [rbx+64],rax
+    mov rax,[rbx+64]
+    movzx ecx,word [rdi]
+    imul rax,rcx
+    mov [rsi],eax
+    ; table AC une fois
+    mov rax,[rbx+40]
+    shl rax,12
+    mov r11,[r12-32]
+    mov r11,[r11+INF_WORKPTR]
+    lea r11,[r11+rax+JPG_HAC]
+    lea rax,[jpgZigzag]
+    mov [rbp-64],rax
+    mov r9d,1
+.acloop:
+    cmp r9d,64
+    jae .idct
+    JPGR_HUFF
+    cmp rax,-1
+    je .fail
+    mov edx,eax
+    shr edx,4
+    and eax,15
+    test eax,eax
+    jnz .acval
+    cmp edx,15
+    jne .idct
+    add r9d,16
+    jmp .acloop
+.acval:
+    add r9d,edx
+    cmp r9d,64
+    jae .fail
+    mov r10d,eax
+    JPGR_RECEIVE
+    JPG_EXTEND
+    mov rcx,[rbp-64]
+    movzx ecx,byte [rcx+r9]
+    movzx edx,word [rdi+rcx*2]
+    imul rax,rdx
+    mov [rsi+rcx*4],eax
+    inc r9d
+    jmp .acloop
+.idct:
+    mov [r12-40],r13
+    mov [r12-48],r14
+    mov [r12-56],r15
+    mov rcx,rbx
+    mov rdx,[rbp-48]
+    mov r8,[rbp-56]
+    mov r9,rsi
+    call JpegIdctBlock
+    mov eax,1
+    jmp .out
+.fail:
+    mov [r12-40],r13
+    mov [r12-48],r14
+    mov [r12-56],r15
+    xor eax,eax
+.out:
+    add rsp,64
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    pop rbp
+    ret
+
+; JpegCoeffPtr(rcx=composant, rdx=bx, r8=by) -> rax int16[64]
+JpegCoeffPtr:
+    mov rax,[rcx+104]              ; planeBlocksX
+    imul rax,r8
+    add rax,rdx
+    shl rax,7                      ; *64*2
+    add rax,[rcx+96]
+    ret
+
+; JpegBlockDC(rcx=composant, rdx=bx, r8=by) progressif Ss=0 -> eax 1/0
+JpegBlockDC:
+    push rbp
+    mov rbp,rsp
+    sub rsp,128
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    call JpegCoeffPtr
+    mov [rbp-32],rax
+    cmp qword [r12-184],0          ; Ah
+    jne .refine
+    mov rax,[rbp-8]
+    mov rax,[rax+32]
+    imul rax,4096
+    mov r11,[r12-32]
+    mov r11,[r11+INF_WORKPTR]
+    lea r11,[r11+rax+JPG_HDC]
+    JPG_HUFF
+    cmp rax,-1
+    je .fail
+    cmp rax,15
+    ja .fail
+    mov r10,rax
+    JPG_RECEIVE
+    JPG_EXTEND
+    mov rcx,[r12-192]              ; Al
+    shl rax,cl
+    mov rcx,[rbp-8]
+    add [rcx+64],rax
+    mov rax,[rcx+64]
+    mov rcx,[rbp-32]
+    mov [rcx],ax
+    mov eax,1
+    leave
+    ret
+.refine:
+    mov ecx,1
+    call JpegReceive
+    test eax,eax
+    jz .ok
+    mov rcx,[rbp-32]
+    movsx eax,word [rcx]
+    mov rdx,1
+    mov ecx,[r12-192]
+    shl rdx,cl
+    or rax,rdx
+    mov rcx,[rbp-32]
+    mov [rcx],ax
+    mov rcx,[rbp-8]
+    mov [rcx+64],rax
+.ok:
+    mov eax,1
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; JpegRefineCoeff(rcx=coeffPtr, rdx=k zigzag) : bit de raffinement AC
+JpegRefineCoeff:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    lea rcx,[jpgZigzag]
+    movzx eax,byte [rcx+rdx]
+    mov [rbp-24],rax
+    mov rcx,[rbp-8]
+    movsx eax,word [rcx+rax*2]
+    test eax,eax
+    jz .done
+    mov [rbp-32],rax
+    mov ecx,1
+    call JpegReceive
+    test eax,eax
+    jz .done
+    mov rax,1
+    mov ecx,[r12-192]
+    shl rax,cl
+    mov [rbp-40],rax               ; p1
+    mov rax,[rbp-32]
+    and rax,[rbp-40]
+    jnz .done
+    cmp qword [rbp-32],0
+    jge .pos
+    mov rax,[rbp-40]
+    sub [rbp-32],rax
+    jmp .store
+.pos:
+    mov rax,[rbp-40]
+    add [rbp-32],rax
+.store:
+    mov rcx,[rbp-8]
+    mov rax,[rbp-24]
+    mov rdx,[rbp-32]
+    mov [rcx+rax*2],dx
+.done:
+    leave
+    ret
+
+; JpegBlockAC(rcx=composant, rdx=bx, r8=by) progressif Ss>0 -> eax 1/0
+; -168 Ss -176 Se -184 Ah -192 Al -216 eobrun (cadre JPEG)
+JpegBlockAC:
+    push rbp
+    mov rbp,rsp
+    push rbx
+    push r13
+    push r14
+    push r15
+    sub rsp,216
+    mov [rbp-48],rcx
+    mov [rbp-56],rdx
+    mov [rbp-64],r8
+    call JpegCoeffPtr
+    mov [rbp-72],rax
+    cmp qword [r12-184],0
+    jne .refine
+    ; ---- AC premier v19 registres : rbx=composant rsi=coeff r9d=k
+    cmp qword [r12-216],0
+    je .first
+    dec qword [r12-216]
+    jmp .ok
+.first:
+    mov rbx,[rbp-48]
+    mov rsi,[rbp-72]
+    mov r13,[r12-40]
+    mov r14,[r12-48]
+    mov r15,[r12-56]
+    mov rax,[rbx+40]
+    shl rax,12
+    mov r11,[r12-32]
+    mov r11,[r11+INF_WORKPTR]
+    lea r11,[r11+rax+JPG_HAC]
+    lea rax,[jpgZigzag]
+    mov [rbp-80],rax
+    mov r9,[r12-168]
+.floop:
+    cmp r9,[r12-176]
+    ja .fok
+    JPGR_HUFF
+    cmp rax,-1
+    je .ffail
+    mov edx,eax
+    shr edx,4
+    and eax,15
+    test eax,eax
+    jnz .fval
+    cmp edx,15
+    je .fzrl
+    mov eax,1
+    mov ecx,edx
+    shl rax,cl
+    mov [r12-216],rax
+    test edx,edx
+    je .feob
+    mov r10d,edx
+    JPGR_RECEIVE
+    add [r12-216],rax
+.feob:
+    dec qword [r12-216]
+    jmp .fok
+.fzrl:
+    add r9,16
+    jmp .floop
+.fval:
+    mov r8d,edx
+    mov r10d,eax
+    JPGR_RECEIVE
+    JPG_EXTEND
+    mov ecx,[r12-192]
+    shl rax,cl
+    add r9,r8
+    cmp r9,[r12-176]
+    ja .ffail
+    mov rcx,[rbp-80]
+    movzx ecx,byte [rcx+r9]
+    mov [rsi+rcx*2],ax
+    inc r9
+    jmp .floop
+.fok:
+    mov [r12-40],r13
+    mov [r12-48],r14
+    mov [r12-56],r15
+    jmp .ok
+.ffail:
+    mov [r12-40],r13
+    mov [r12-48],r14
+    mov [r12-56],r15
+    jmp .fail
+    ; ---- AC raffinement
+.refine:
+    cmp qword [r12-216],0
+    je .rscan
+    mov rax,[r12-168]
+    mov [rbp-80],rax
+.rall:
+    mov rax,[rbp-80]
+    cmp rax,[r12-176]
+    ja .ralldone
+    mov rcx,[rbp-72]
+    mov rdx,[rbp-80]
+    call JpegRefineCoeff
+    inc qword [rbp-80]
+    jmp .rall
+.ralldone:
+    dec qword [r12-216]
+    jmp .ok
+.rscan:
+    mov rax,[r12-168]
+    mov [rbp-80],rax               ; k
+.rloop:
+    mov rax,[rbp-80]
+    cmp rax,[r12-176]
+    ja .ok
+    mov rax,[rbp-48]
+    mov rax,[rax+40]
+    imul rax,4096
+    mov r11,[r12-32]
+    mov r11,[r11+INF_WORKPTR]
+    lea r11,[r11+rax+JPG_HAC]
+    JPG_HUFF
+    cmp rax,-1
+    je .fail
+    mov [rbp-88],rax
+    shr rax,4
+    mov [rbp-96],rax               ; r
+    mov rax,[rbp-88]
+    and eax,15
+    mov [rbp-104],rax               ; s
+    test eax,eax
+    jnz .rval
+    cmp qword [rbp-96],15
+    je .rzrl
+    mov eax,1
+    mov ecx,[rbp-96]
+    shl rax,cl
+    mov [r12-216],rax
+    cmp qword [rbp-96],0
+    je .reob
+    mov rcx,[rbp-96]
+    call JpegReceive
+    add [r12-216],rax
+.reob:
+    ; raffiner les non-nuls restants, puis eobrun-- (ce bloc compte)
+    jmp .rremain
+.rzrl:
+    mov qword [rbp-112],16          ; zeros a sauter
+.rzloop:
+    cmp qword [rbp-112],0
+    je .rloop
+    mov rax,[rbp-80]
+    cmp rax,[r12-176]
+    ja .ok
+    lea rcx,[jpgZigzag]
+    movzx eax,byte [rcx+rax]
+    mov rcx,[rbp-72]
+    movsx eax,word [rcx+rax*2]
+    test eax,eax
+    jnz .rzrefine
+    dec qword [rbp-112]
+    jmp .rznext
+.rzrefine:
+    mov rcx,[rbp-72]
+    mov rdx,[rbp-80]
+    call JpegRefineCoeff
+.rznext:
+    inc qword [rbp-80]
+    jmp .rzloop
+.rval:
+    cmp qword [rbp-104],1
+    jne .fail
+    mov ecx,1
+    call JpegReceive
+    mov [rbp-136],rax               ; bit signe
+    mov eax,1
+    mov ecx,[r12-192]
+    shl rax,cl
+    mov [rbp-120],rax               ; p1
+.rplace:
+    ; sauter r zeros en raffinant les non-nuls, placer le nouveau coeff
+    mov rax,[rbp-96]
+    mov [rbp-112],rax
+.rploop:
+    mov rax,[rbp-80]
+    cmp rax,[r12-176]
+    ja .ok
+    lea rcx,[jpgZigzag]
+    movzx eax,byte [rcx+rax]
+    mov [rbp-128],rax
+    mov rcx,[rbp-72]
+    movsx eax,word [rcx+rax*2]
+    test eax,eax
+    jnz .rprefine
+    cmp qword [rbp-112],0
+    je .rpstore
+    dec qword [rbp-112]
+    inc qword [rbp-80]
+    jmp .rploop
+.rprefine:
+    mov rcx,[rbp-72]
+    mov rdx,[rbp-80]
+    call JpegRefineCoeff
+    inc qword [rbp-80]
+    jmp .rploop
+.rpstore:
+    mov rax,[rbp-136]
+    test rax,rax
+    jnz .rppos
+    mov rax,[rbp-120]
+    neg rax
+    mov [rbp-120],rax
+.rppos:
+    mov rcx,[rbp-72]
+    mov rax,[rbp-128]
+    mov rdx,[rbp-120]
+    mov [rcx+rax*2],dx
+    inc qword [rbp-80]
+    jmp .rloop
+.rremain:
+    mov rax,[rbp-80]
+    cmp rax,[r12-176]
+    ja .rremaindone
+    mov rcx,[rbp-72]
+    mov rdx,[rbp-80]
+    call JpegRefineCoeff
+    inc qword [rbp-80]
+    jmp .rremain
+.rremaindone:
+    dec qword [r12-216]
+.ok:
+    mov eax,1
+    jmp .out
+.fail:
+    xor eax,eax
+.out:
+    add rsp,216
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    pop rbp
+    ret
+
+; JpegRestart -> eax 1/0 : consomme le marqueur RST, reset predictions
+JpegRestart:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    mov qword [r12-48],0
+    mov qword [r12-56],0
+    cmp qword [r12-64],0
+    je .read
+    mov rax,[r12-64]
+    mov qword [r12-64],0
+    cmp rax,0xD0
+    jb .fail
+    cmp rax,0xD7
+    ja .fail
+    jmp .reset
+.read:
+    mov rax,[r12-40]
+    cmp rax,[r12-16]
+    jae .fail
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [r12-40]
+    cmp eax,0xFF
+    jne .read
+    mov rax,[r12-40]
+    cmp rax,[r12-16]
+    jae .fail
+    mov rcx,[r12-8]
+    movzx eax,byte [rcx+rax]
+    cmp eax,0xFF
+    je .read
+    cmp eax,0
+    je .read
+    inc qword [r12-40]
+    cmp eax,0xD0
+    jb .fail
+    cmp eax,0xD7
+    ja .fail
+.reset:
+    mov qword [r12-216],0
+    xor r10d,r10d
+.resetloop:
+    cmp r10,[r12-88]
+    jae .ok
+    mov rcx,r10
+    mov [rbp-8],r10
+    call JpegCompPtr
+    mov qword [rax+64],0
+    mov r10,[rbp-8]
+    inc r10
+    jmp .resetloop
+.ok:
+    mov eax,1
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; JpegDecodeOneBlock(rcx=composant, rdx=bx, r8=by) dispatch selon scan
+JpegDecodeOneBlock:
+    cmp qword [r12-96],0           ; progressif ?
+    je JpegDecodeBlockBaseline
+    cmp qword [r12-168],0          ; Ss
+    je JpegBlockDC
+    jmp JpegBlockAC
+
+; JpegDecodeScan -> eax 1/0
+; cadre JPEG : -88 ncomp -96 progressif -104 restartInterval
+;  -160 scanNcomp -264.. scanCompIdx[4] -320 mcuX -328 mcuY
+JpegDecodeScan:
+    push rbp
+    mov rbp,rsp
+    sub rsp,256
+    mov qword [r12-216],0
+    xor r10d,r10d
+.resetpred:
+    cmp r10,[r12-88]
+    jae .preddone
+    mov rcx,r10
+    mov [rbp-8],r10
+    call JpegCompPtr
+    mov qword [rax+64],0
+    mov r10,[rbp-8]
+    inc r10
+    jmp .resetpred
+.preddone:
+    mov rax,[r12-104]
+    mov [rbp-16],rax               ; compte a rebours restart
+    mov qword [rbp-24],0           ; unites decodees (MCU ou blocs)
+    cmp qword [r12-160],1
+    je .single
+    ; ---- entrelace MCU
+    mov qword [rbp-32],0           ; my
+.myloop:
+    mov rax,[rbp-32]
+    cmp rax,[r12-328]
+    jae .done
+    mov qword [rbp-40],0           ; mx
+.mxloop:
+    mov rax,[rbp-40]
+    cmp rax,[r12-320]
+    jae .mxdone
+    call .restartcheck
+    test eax,eax
+    jz .fail
+    mov qword [rbp-48],0           ; index scan
+.comploop:
+    mov rax,[rbp-48]
+    cmp rax,[r12-160]
+    jae .compdone
+    lea rcx,[r12-264]
+    mov rcx,[rcx+rax*8]
+    call JpegCompPtr
+    mov [rbp-56],rax               ; composant
+    mov qword [rbp-64],0           ; v
+.vloop:
+    mov rax,[rbp-56]
+    mov rax,[rax+16]
+    cmp [rbp-64],rax
+    jae .vdone
+    mov qword [rbp-72],0           ; h
+.hloop:
+    mov rax,[rbp-56]
+    mov rax,[rax+8]
+    cmp [rbp-72],rax
+    jae .hdone
+    mov rax,[rbp-56]
+    mov rax,[rax+8]
+    imul rax,[rbp-40]
+    add rax,[rbp-72]
+    mov [rbp-80],rax               ; bx
+    mov rax,[rbp-56]
+    mov rax,[rax+16]
+    imul rax,[rbp-32]
+    add rax,[rbp-64]
+    mov [rbp-88],rax               ; by
+    mov rcx,[rbp-56]
+    mov rdx,[rbp-80]
+    mov r8,[rbp-88]
+    call JpegDecodeOneBlock
+    test eax,eax
+    jz .fail
+    inc qword [rbp-72]
+    jmp .hloop
+.hdone:
+    inc qword [rbp-64]
+    jmp .vloop
+.vdone:
+    inc qword [rbp-48]
+    jmp .comploop
+.compdone:
+    inc qword [rbp-24]
+    cmp qword [r12-104],0
+    je .norst1
+    dec qword [rbp-16]
+.norst1:
+    inc qword [rbp-40]
+    jmp .mxloop
+.mxdone:
+    inc qword [rbp-32]
+    jmp .myloop
+    ; ---- composant unique, blocs en raster
+.single:
+    lea rcx,[r12-264]
+    mov rcx,[rcx]
+    call JpegCompPtr
+    mov [rbp-56],rax
+    mov qword [rbp-88],0           ; by
+.syloop:
+    mov rax,[rbp-56]
+    mov rax,[rax+56]
+    cmp [rbp-88],rax
+    jae .done
+    mov qword [rbp-80],0           ; bx
+.sxloop:
+    mov rax,[rbp-56]
+    mov rax,[rax+48]
+    cmp [rbp-80],rax
+    jae .sxdone
+    call .restartcheck
+    test eax,eax
+    jz .fail
+    mov rcx,[rbp-56]
+    mov rdx,[rbp-80]
+    mov r8,[rbp-88]
+    call JpegDecodeOneBlock
+    test eax,eax
+    jz .fail
+    inc qword [rbp-24]
+    cmp qword [r12-104],0
+    je .norst2
+    dec qword [rbp-16]
+.norst2:
+    inc qword [rbp-80]
+    jmp .sxloop
+.sxdone:
+    inc qword [rbp-88]
+    jmp .syloop
+.done:
+    ; fin de scan : abandonner les bits, marqueur en attente conserve
+    mov qword [r12-48],0
+    mov qword [r12-56],0
+    mov eax,1
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+.restartcheck:
+    cmp qword [r12-104],0
+    je .rcok
+    cmp qword [rbp-24],0
+    je .rcok
+    cmp qword [rbp-16],0
+    jne .rcok
+    call JpegRestart
+    test eax,eax
+    jz .rcfail
+    mov rax,[r12-104]
+    mov [rbp-16],rax
+.rcok:
+    mov eax,1
+    ret
+.rcfail:
+    xor eax,eax
+    ret
+
+; DecodeJpegNative
+; cadre : -8 buf -16 len -24 thumb -32 info -40 pos -48 bitbuf -56 bitcnt
+;  -64 pending -72 srcW -80 srcH -88 ncomp -96 progressif -104 restartInt
+;  -112 Hmax -120 Vmax -128 denom -136 outW -144 outH -152 adobeTransform
+;  -160 scanNcomp -168 Ss -176 Se -184 Ah -192 Al -216 eobrun
+;  -264 scanCompIdx[4] -296 sofDone -304 scanDone -320 mcuX -328 mcuY
+DecodeJpegNative:
+    push rbp
+    mov rbp,rsp
+    push r12
+    sub rsp,1024
+    mov r12,rbp
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov qword [rbp-40],0
+    mov qword [rbp-48],0
+    mov qword [rbp-56],0
+    mov qword [rbp-64],0
+    mov qword [rbp-96],0
+    mov qword [rbp-104],0
+    mov qword [rbp-152],-1
+    mov qword [rbp-216],0
+    mov qword [rbp-296],0
+    mov qword [rbp-304],0
+    mov qword [rbp-312],0           ; v23 compteur scans SOS
+    cmp rdx,4
+    jb .fail
+    cmp word [rcx],0xD8FF
+    jne .fail
+    mov qword [rbp-40],2
+.markerloop:
+    cmp qword [rbp-64],0
+    je .readmarker
+    mov rax,[rbp-64]
+    mov qword [rbp-64],0
+    mov [rbp-336],rax
+    jmp .havemarker
+.readmarker:
+    mov rax,[rbp-40]
+    cmp rax,[rbp-16]
+    jae .fail
+    mov rcx,[rbp-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [rbp-40]
+    cmp eax,0xFF
+    jne .readmarker
+    mov rax,[rbp-40]
+    cmp rax,[rbp-16]
+    jae .fail
+    mov rcx,[rbp-8]
+    movzx eax,byte [rcx+rax]
+    cmp eax,0xFF
+    je .readmarker
+    cmp eax,0
+    je .readmarker
+    inc qword [rbp-40]
+    mov [rbp-336],rax
+.havemarker:
+    mov rax,[rbp-336]
+    cmp rax,0xD9
+    je .eoi
+    cmp rax,0x01
+    je .markerloop
+    cmp rax,0xD0
+    jb .segment
+    cmp rax,0xD8
+    jbe .markerloop
+.segment:
+    mov rax,[rbp-40]
+    add rax,2
+    cmp rax,[rbp-16]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-40]
+    movzx eax,byte [rcx]
+    shl eax,8
+    movzx edx,byte [rcx+1]
+    or eax,edx
+    mov [rbp-344],rax              ; longueur segment
+    cmp rax,2
+    jb .fail
+    mov rax,[rbp-40]
+    add rax,[rbp-344]
+    cmp rax,[rbp-16]
+    ja .fail
+    mov [rbp-352],rax              ; fin segment
+    mov rax,[rbp-40]
+    add rax,2
+    mov [rbp-360],rax              ; debut donnees
+    mov rax,[rbp-336]
+    cmp rax,0xDB
+    je .dqt
+    cmp rax,0xC4
+    je .dht
+    cmp rax,0xDD
+    je .dri
+    cmp rax,0xC0
+    je .sofbase
+    cmp rax,0xC1
+    je .sofbase
+    cmp rax,0xC2
+    je .sofprog
+    cmp rax,0xDA
+    je .sos
+    cmp rax,0xEE
+    je .app14
+    ; autres segments (APPn, COM, DNL...) : sauter
+    mov rax,[rbp-352]
+    mov [rbp-40],rax
+    jmp .markerloop
+.app14:
+    cmp qword [rbp-344],14
+    jb .skipseg
+    mov rcx,[rbp-8]
+    add rcx,[rbp-360]
+    cmp dword [rcx],0x626F6441     ; "Adob"
+    jne .skipseg
+    cmp byte [rcx+4],'e'
+    jne .skipseg
+    movzx eax,byte [rcx+11]
+    mov [rbp-152],rax
+.skipseg:
+    mov rax,[rbp-352]
+    mov [rbp-40],rax
+    jmp .markerloop
+.dri:
+    cmp qword [rbp-344],4
+    jb .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-360]
+    movzx eax,byte [rcx]
+    shl eax,8
+    movzx edx,byte [rcx+1]
+    or eax,edx
+    mov [rbp-104],rax
+    jmp .skipseg
+.dqt:
+    mov rax,[rbp-360]
+    mov [rbp-368],rax
+.dqtloop:
+    mov rax,[rbp-368]
+    cmp rax,[rbp-352]
+    jae .skipseg
+    mov rcx,[rbp-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [rbp-368]
+    mov [rbp-376],rax
+    shr rax,4
+    mov [rbp-384],rax              ; precision
+    mov rax,[rbp-376]
+    and eax,15
+    cmp eax,3
+    ja .fail
+    mov [rbp-392],rax              ; tq
+    xor r10d,r10d
+.dqtvals:
+    cmp r10d,64
+    jae .dqtloop
+    mov [rbp-400],r10
+    cmp qword [rbp-384],0
+    jne .dqt16
+    mov rax,[rbp-368]
+    cmp rax,[rbp-352]
+    jae .fail
+    mov rcx,[rbp-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [rbp-368]
+    jmp .dqtstore
+.dqt16:
+    mov rax,[rbp-368]
+    add rax,2
+    cmp rax,[rbp-352]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-368]
+    movzx eax,byte [rcx]
+    shl eax,8
+    movzx edx,byte [rcx+1]
+    or eax,edx
+    add qword [rbp-368],2
+.dqtstore:
+    mov [rbp-408],rax
+    lea rcx,[jpgZigzag]
+    mov rax,[rbp-400]
+    movzx eax,byte [rcx+rax]
+    mov rcx,[rbp-392]
+    shl rcx,6
+    add rcx,rax
+    mov rdx,[rbp-32]
+    mov rdx,[rdx+INF_WORKPTR]
+    mov rax,[rbp-408]
+    mov [rdx+rcx*2+JPG_QUANT],ax
+    mov r10,[rbp-400]
+    inc r10
+    jmp .dqtvals
+.dht:
+    mov rax,[rbp-360]
+    mov [rbp-368],rax
+.dhtloop:
+    mov rax,[rbp-368]
+    cmp rax,[rbp-352]
+    jae .skipseg
+    mov rcx,[rbp-8]
+    movzx eax,byte [rcx+rax]
+    inc qword [rbp-368]
+    mov [rbp-376],rax
+    shr rax,4
+    mov [rbp-384],rax              ; classe
+    cmp rax,1
+    ja .fail
+    mov rax,[rbp-376]
+    and eax,15
+    cmp eax,3
+    ja .fail
+    mov [rbp-392],rax              ; id
+    mov rax,[rbp-368]
+    add rax,16
+    cmp rax,[rbp-352]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-368]
+    mov [rbp-400],rcx              ; counts ptr
+    xor r10d,r10d
+    xor edx,edx
+.dhtsum:
+    cmp r10d,16
+    jae .dhtsumdone
+    movzx eax,byte [rcx+r10]
+    add rdx,rax
+    inc r10d
+    jmp .dhtsum
+.dhtsumdone:
+    mov [rbp-408],rdx
+    cmp rdx,256
+    ja .fail
+    add qword [rbp-368],16
+    mov rax,[rbp-368]
+    add rax,rdx
+    cmp rax,[rbp-352]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-368]
+    mov [rbp-416],rcx              ; symbols ptr
+    mov rax,[rbp-392]
+    imul rax,4096
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    cmp qword [rbp-384],0
+    jne .dhtac
+    lea rcx,[rcx+rax+JPG_HDC]
+    jmp .dhtbuild
+.dhtac:
+    lea rcx,[rcx+rax+JPG_HAC]
+.dhtbuild:
+    mov rdx,[rbp-400]
+    mov r8,[rbp-416]
+    call JpegHuffBuild
+    mov rax,[rbp-408]
+    add [rbp-368],rax
+    jmp .dhtloop
+.sofprog:
+    mov qword [rbp-96],1
+.sofbase:
+    cmp qword [rbp-296],0
+    jne .fail
+    cmp qword [rbp-344],8
+    jb .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-360]
+    cmp byte [rcx],8
+    jne .fail
+    movzx eax,byte [rcx+1]
+    shl eax,8
+    movzx edx,byte [rcx+2]
+    or eax,edx
+    mov [rbp-80],rax               ; hauteur
+    movzx eax,byte [rcx+3]
+    shl eax,8
+    movzx edx,byte [rcx+4]
+    or eax,edx
+    mov [rbp-72],rax               ; largeur
+    movzx eax,byte [rcx+5]
+    mov [rbp-88],rax
+    cmp qword [rbp-72],0
+    je .fail
+    cmp qword [rbp-80],0
+    je .fail
+    cmp qword [rbp-72],32768
+    ja .fail
+    cmp qword [rbp-80],32768
+    ja .fail
+    mov rax,[rbp-72]
+    imul rax,[rbp-80]
+    cmp rax,67108864                ; v23 plafond 64 Mpx
+    ja .fail
+    cmp qword [rbp-88],1
+    jb .fail
+    cmp qword [rbp-88],4
+    ja .fail
+    mov rax,[rbp-88]
+    lea rax,[rax*2+rax]
+    add rax,8
+    cmp rax,[rbp-344]
+    ja .fail
+    mov qword [rbp-112],1
+    mov qword [rbp-120],1
+    xor r10d,r10d
+.sofcomp:
+    cmp r10,[rbp-88]
+    jae .sofcompdone
+    mov [rbp-368],r10
+    mov rcx,r10
+    call JpegCompPtr
+    mov [rbp-376],rax
+    mov rcx,[rbp-8]
+    add rcx,[rbp-360]
+    add rcx,6
+    mov rax,[rbp-368]
+    lea rax,[rax*2+rax]
+    add rcx,rax
+    movzx eax,byte [rcx]
+    mov rdx,[rbp-376]
+    mov [rdx],rax
+    movzx eax,byte [rcx+1]
+    mov [rbp-384],rax
+    shr rax,4
+    cmp rax,1
+    jb .fail
+    cmp rax,4
+    ja .fail
+    mov rdx,[rbp-376]
+    mov [rdx+8],rax
+    cmp rax,[rbp-112]
+    jbe .hmaxok
+    mov [rbp-112],rax
+.hmaxok:
+    mov rax,[rbp-384]
+    and eax,15
+    cmp rax,1
+    jb .fail
+    cmp rax,4
+    ja .fail
+    mov rdx,[rbp-376]
+    mov [rdx+16],rax
+    cmp rax,[rbp-120]
+    jbe .vmaxok
+    mov [rbp-120],rax
+.vmaxok:
+    movzx eax,byte [rcx+2]
+    cmp eax,3
+    ja .fail
+    mov rdx,[rbp-376]
+    mov [rdx+24],rax
+    mov qword [rdx+64],0
+    mov r10,[rbp-368]
+    inc r10
+    jmp .sofcomp
+.sofcompdone:
+    jmp JpegSofAlloc
+.sos:
+    ; v23 anti-amplification : baseline = 1 seul scan, progressif
+    ; plafond 64 scans. Sans ca, des SOS minimaux repetes redeco-
+    ; dent toute l'image sur du bourrage JpegFill (bits 1 a EOF).
+    inc qword [rbp-312]
+    cmp qword [rbp-96],0
+    jne .sosprogcap
+    cmp qword [rbp-312],1
+    ja .fail
+    jmp .soscapok
+.sosprogcap:
+    cmp qword [rbp-312],64
+    ja .fail
+.soscapok:
+    cmp qword [rbp-296],0
+    je .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-360]
+    movzx eax,byte [rcx]
+    mov [rbp-160],rax
+    cmp rax,1
+    jb .fail
+    cmp rax,4
+    ja .fail
+    mov rax,[rbp-160]
+    shl rax,1
+    add rax,6
+    cmp rax,[rbp-344]
+    ja .fail
+    xor r10d,r10d
+.soscomp:
+    cmp r10,[rbp-160]
+    jae .soscompdone
+    mov [rbp-368],r10
+    mov rcx,[rbp-8]
+    add rcx,[rbp-360]
+    add rcx,1
+    lea rax,[r10*2]
+    add rcx,rax
+    movzx eax,byte [rcx]
+    mov [rbp-376],rax              ; id cherche
+    movzx eax,byte [rcx+1]
+    mov [rbp-384],rax
+    ; trouver composant
+    xor r11d,r11d
+.findcomp:
+    cmp r11,[rbp-88]
+    jae .fail
+    mov rcx,r11
+    mov [rbp-392],r11
+    call JpegCompPtr
+    mov rdx,[rbp-376]
+    cmp [rax],rdx
+    je .foundcomp
+    mov r11,[rbp-392]
+    inc r11
+    jmp .findcomp
+.foundcomp:
+    mov [rbp-400],rax
+    lea rcx,[rbp-264]
+    mov rax,[rbp-368]
+    mov rdx,[rbp-392]
+    mov [rcx+rax*8],rdx
+    mov rax,[rbp-384]
+    shr rax,4
+    cmp rax,3
+    ja .fail
+    mov rcx,[rbp-400]
+    mov [rcx+32],rax
+    mov rax,[rbp-384]
+    and eax,15
+    cmp eax,3
+    ja .fail
+    mov rcx,[rbp-400]
+    mov [rcx+40],rax
+    mov r10,[rbp-368]
+    inc r10
+    jmp .soscomp
+.soscompdone:
+    mov rcx,[rbp-8]
+    add rcx,[rbp-360]
+    mov rax,[rbp-160]
+    shl rax,1
+    add rcx,rax
+    movzx eax,byte [rcx+1]
+    mov [rbp-168],rax
+    movzx eax,byte [rcx+2]
+    mov [rbp-176],rax
+    movzx eax,byte [rcx+3]
+    mov [rbp-384],rax
+    shr rax,4
+    mov [rbp-184],rax
+    mov rax,[rbp-384]
+    and eax,15
+    mov [rbp-192],rax
+    cmp qword [rbp-96],0
+    je .sosbase
+    cmp qword [rbp-168],63
+    ja .fail
+    mov rax,[rbp-168]
+    cmp rax,[rbp-176]
+    ja .fail
+    cmp qword [rbp-176],63
+    ja .fail
+    cmp qword [rbp-168],0
+    je .sosdecode
+    cmp qword [rbp-160],1
+    jne .fail
+    jmp .sosdecode
+.sosbase:
+    mov qword [rbp-168],0
+    mov qword [rbp-176],63
+    mov qword [rbp-184],0
+    mov qword [rbp-192],0
+.sosdecode:
+    mov rax,[rbp-352]
+    mov [rbp-40],rax
+    mov qword [rbp-48],0
+    mov qword [rbp-56],0
+    mov qword [rbp-64],0
+    call JpegDecodeScan
+    test eax,eax
+    jz .fail
+    mov qword [rbp-304],1
+    jmp .markerloop
+.eoi:
+    cmp qword [rbp-304],0
+    je .fail
+    jmp JpegFinish
+.fail:
+    xor eax,eax
+    jmp .ret
+.outsmall:
+    mov eax,2
+    jmp .ret
+.worksmall:
+    mov eax,3
+.ret:
+    add rsp,1024
+    pop r12
+    pop rbp
+    ret
+
+; Suite DecodeJpegNative : choix echelle, allocation plans/coefficients
+JpegSofAlloc:
+    ; denominateur : plus grand parmi 8/4/2/1 gardant cote long >= thumb
+    mov rax,[rbp-72]
+    cmp rax,[rbp-80]
+    jae .longok
+    mov rax,[rbp-80]
+.longok:
+    mov [rbp-368],rax
+    mov qword [rbp-128],1
+    mov rax,[rbp-368]
+    shr rax,1
+    cmp rax,[rbp-24]
+    jb .scaleok
+    mov qword [rbp-128],2
+    mov rax,[rbp-368]
+    shr rax,2
+    cmp rax,[rbp-24]
+    jb .scaleok
+    mov qword [rbp-128],4
+    mov rax,[rbp-368]
+    shr rax,3
+    cmp rax,[rbp-24]
+    jb .scaleok
+    mov qword [rbp-128],8
+.scaleok:
+    mov rax,[rbp-72]
+    add rax,[rbp-128]
+    dec rax
+    xor edx,edx
+    div qword [rbp-128]
+    mov [rbp-136],rax
+    mov rax,[rbp-80]
+    add rax,[rbp-128]
+    dec rax
+    xor edx,edx
+    div qword [rbp-128]
+    mov [rbp-144],rax
+    mov rax,[rbp-32]
+    mov edx,[rbp-72]
+    mov [rax+INF_SRCW],edx
+    mov edx,[rbp-80]
+    mov [rax+INF_SRCH],edx
+    mov edx,[rbp-136]
+    mov [rax+INF_OUTW],edx
+    mov edx,[rbp-144]
+    mov [rax+INF_OUTH],edx
+    mov edx,[rbp-128]
+    mov [rax+INF_SCALE],edx
+    mov dword [rax+INF_FMT],'J'
+    mov rax,[rbp-136]
+    imul rax,[rbp-144]
+    shl rax,2
+    mov rcx,[rbp-32]
+    cmp rax,[rcx+INF_OUTCAP]
+    ja DecodeJpegNative.outsmall
+    ; MCU counts
+    mov rax,[rbp-112]
+    shl rax,3
+    mov [rbp-368],rax
+    mov rax,[rbp-72]
+    add rax,[rbp-368]
+    dec rax
+    xor edx,edx
+    div qword [rbp-368]
+    mov [rbp-320],rax
+    mov rax,[rbp-120]
+    shl rax,3
+    mov [rbp-368],rax
+    mov rax,[rbp-80]
+    add rax,[rbp-368]
+    dec rax
+    xor edx,edx
+    div qword [rbp-368]
+    mov [rbp-328],rax
+    ; tailles par composant, total work
+    mov qword [rbp-376],JPG_PLANES
+    xor r10d,r10d
+.sizeloop:
+    cmp r10,[rbp-88]
+    jae .sizedone
+    mov [rbp-384],r10
+    mov rcx,r10
+    call JpegCompPtr
+    mov [rbp-392],rax
+    ; compW = ceil(srcW*h/Hmax), blocksX=ceil(compW/8)
+    mov rax,[rbp-72]
+    mov rcx,[rbp-392]
+    imul rax,[rcx+8]
+    add rax,[rbp-112]
+    dec rax
+    xor edx,edx
+    div qword [rbp-112]
+    add rax,7
+    shr rax,3
+    mov rcx,[rbp-392]
+    mov [rcx+48],rax
+    mov rax,[rbp-80]
+    imul rax,[rcx+16]
+    add rax,[rbp-120]
+    dec rax
+    xor edx,edx
+    div qword [rbp-120]
+    add rax,7
+    shr rax,3
+    mov rcx,[rbp-392]
+    mov [rcx+56],rax
+    mov rax,[rbp-320]
+    imul rax,[rcx+8]
+    mov [rcx+104],rax
+    mov rax,[rbp-328]
+    imul rax,[rcx+16]
+    mov [rcx+112],rax
+    mov rax,8
+    xor edx,edx
+    div qword [rbp-128]
+    mov [rbp-400],rax              ; n
+    mov rcx,[rbp-392]
+    mov rax,[rcx+104]
+    imul rax,[rbp-400]
+    mov [rcx+80],rax
+    mov rax,[rcx+112]
+    imul rax,[rbp-400]
+    mov [rcx+88],rax
+    mov rax,[rcx+80]
+    imul rax,[rcx+88]
+    add [rbp-376],rax
+    cmp qword [rbp-96],0
+    je .sizeprogdone
+    mov rax,[rcx+104]
+    imul rax,[rcx+112]
+    shl rax,7
+    add [rbp-376],rax
+.sizeprogdone:
+    mov r10,[rbp-384]
+    inc r10
+    jmp .sizeloop
+.sizedone:
+    mov rax,[rbp-376]
+    mov rcx,[rbp-32]
+    cmp rax,[rcx+INF_WORKSIZE]
+    jbe .workok
+    mov [rcx+INF_WORKNEED],rax
+    jmp DecodeJpegNative.worksmall
+.workok:
+    ; assigner pointeurs + zero plans/coefficients
+    mov rax,[rbp-32]
+    mov rax,[rax+INF_WORKPTR]
+    add rax,JPG_PLANES
+    mov [rbp-376],rax
+    xor r10d,r10d
+.assignloop:
+    cmp r10,[rbp-88]
+    jae .assigndone
+    mov [rbp-384],r10
+    mov rcx,r10
+    call JpegCompPtr
+    mov [rbp-392],rax
+    mov rcx,[rbp-376]
+    mov [rax+72],rcx
+    mov rax,[rax+80]
+    mov rcx,[rbp-392]
+    imul rax,[rcx+88]
+    mov [rbp-400],rax
+    ; zero plan
+    mov rdi,[rbp-376]
+    mov rcx,rax
+    xor eax,eax
+    rep stosb
+    mov rax,[rbp-400]
+    add [rbp-376],rax
+    cmp qword [rbp-96],0
+    je .assignnext
+    mov rcx,[rbp-392]
+    mov rax,[rbp-376]
+    mov [rcx+96],rax
+    mov rax,[rcx+104]
+    imul rax,[rcx+112]
+    shl rax,7
+    mov [rbp-400],rax
+    mov rdi,[rbp-376]
+    mov rcx,rax
+    xor eax,eax
+    rep stosb
+    mov rax,[rbp-400]
+    add [rbp-376],rax
+.assignnext:
+    ; pas d'echantillonnage conversion
+    ; pas plan = h/Hmax, v/Vmax (independant du denominateur DCT)
+    mov rcx,[rbp-392]
+    mov rax,[rcx+8]
+    shl rax,16
+    xor edx,edx
+    div qword [rbp-112]
+    mov rcx,[rbp-392]
+    mov [rcx+120],rax
+    mov rax,[rcx+16]
+    shl rax,16
+    xor edx,edx
+    div qword [rbp-120]
+    mov rcx,[rbp-392]
+    mov [rcx+128],rax
+    mov r10,[rbp-384]
+    inc r10
+    jmp .assignloop
+.assigndone:
+    mov qword [rbp-296],1
+    mov rax,[rbp-352]
+    mov [rbp-40],rax
+    jmp DecodeJpegNative.markerloop
+
+; JPG_LOAD8 dest, sOffset, rowOffset, masque : 8 echantillons du
+; composant (x=r13) expands en 8 int32 dans ymm dest. Lit exactement
+; 8>>s octets (jamais hors plan, limite vectorielle precalculee).
+%macro JPG_LOAD8 4
+    mov rax,r13
+    mov rcx,[rbp-%2]
+    shr rax,cl
+    add rax,[rbp-%3]
+    cmp qword [rbp-%2],0
+    jne %%dup
+    vmovq xmm%1,[rax]
+    jmp %%exp
+%%dup:
+    cmp qword [rbp-%2],1
+    jne %%dup4
+    vmovd xmm%1,[rax]
+    jmp %%shuf
+%%dup4:
+    movzx eax,word [rax]
+    vmovd xmm%1,eax
+%%shuf:
+    vpshufb xmm%1,xmm%1,%4
+%%exp:
+    vpmovzxbd ymm%1,xmm%1
+%endmacro
+
+; Suite DecodeJpegNative : IDCT progressif + conversion BGRA
+JpegFinish:
+    cmp qword [rbp-96],0
+    je .convert
+    xor r10d,r10d
+.fincomp:
+    cmp r10,[rbp-88]
+    jae .convert
+    mov [rbp-368],r10
+    mov rcx,r10
+    call JpegCompPtr
+    mov [rbp-376],rax
+    mov qword [rbp-384],0          ; by
+.finby:
+    mov rax,[rbp-376]
+    mov rax,[rax+112]
+    cmp [rbp-384],rax
+    jae .finbydone
+    mov qword [rbp-392],0          ; bx
+.finbx:
+    mov rax,[rbp-376]
+    mov rax,[rax+104]
+    cmp [rbp-392],rax
+    jae .finbxdone
+    mov rcx,[rbp-376]
+    mov rdx,[rbp-392]
+    mov r8,[rbp-384]
+    call JpegCoeffPtr
+    mov [rbp-400],rax
+    ; dequantiser seulement le coin n x n utile a l'IDCT reduite
+    mov rax,[r12-32]
+    mov rax,[rax+INF_WORKPTR]
+    add rax,JPG_BLOCK
+    mov [rbp-408],rax
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [rax],ymm0
+    vmovdqu [rax+32],ymm0
+    vmovdqu [rax+64],ymm0
+    vmovdqu [rax+96],ymm0
+    vmovdqu [rax+128],ymm0
+    vmovdqu [rax+160],ymm0
+    vmovdqu [rax+192],ymm0
+    vmovdqu [rax+224],ymm0
+    vzeroupper
+    mov rax,8
+    xor edx,edx
+    div qword [rbp-128]
+    mov [rbp-424],rax              ; n
+    mov rax,[rbp-376]
+    mov rax,[rax+24]
+    shl rax,7
+    mov rcx,[r12-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    lea rcx,[rcx+rax+JPG_QUANT]
+    mov [rbp-432],rcx              ; quant
+    xor r10d,r10d                  ; y
+.deqy:
+    cmp r10,[rbp-424]
+    jae .deqdone
+    xor r11d,r11d                  ; x
+.deqx:
+    cmp r11,[rbp-424]
+    jae .deqxdone
+    mov rax,r10
+    shl rax,3
+    add rax,r11
+    mov rcx,[rbp-400]
+    movsx eax,word [rcx+rax*2]
+    mov rcx,[rbp-432]
+    mov rdx,r10
+    shl rdx,3
+    add rdx,r11
+    movzx edx,word [rcx+rdx*2]
+    imul rax,rdx
+    mov rcx,[rbp-408]
+    mov rdx,r10
+    shl rdx,3
+    add rdx,r11
+    mov [rcx+rdx*4],eax
+    inc r11
+    jmp .deqx
+.deqxdone:
+    inc r10
+    jmp .deqy
+.deqdone:
+    mov rcx,[rbp-376]
+    mov rdx,[rbp-392]
+    mov r8,[rbp-384]
+    mov r9,[rbp-408]
+    call JpegIdctBlock
+    inc qword [rbp-392]
+    jmp .finbx
+.finbxdone:
+    inc qword [rbp-384]
+    jmp .finby
+.finbydone:
+    mov r10,[rbp-368]
+    inc r10
+    jmp .fincomp
+.convert:
+    ; v19 : mode couleur decide une fois, aucun appel par pixel,
+    ; accumulateurs d'echantillonnage incrementaux, sortie en registres.
+    push rbx
+    push r13
+    push r14
+    push r15
+    ; mode : 0 gris 1 RGB 2 YCbCr 3 YCCK 4 CMYK
+    mov qword [rbp-632],2
+    cmp qword [rbp-88],1
+    je .modegray
+    cmp qword [rbp-88],3
+    je .mode3
+    cmp qword [rbp-88],4
+    je .mode4
+    jmp .convfail
+.modegray:
+    mov qword [rbp-632],0
+    jmp .precomp
+.mode3:
+    cmp qword [rbp-152],0
+    je .modergb
+    xor ecx,ecx
+    call JpegCompPtr
+    cmp qword [rax],'R'
+    jne .precomp
+    mov ecx,1
+    call JpegCompPtr
+    cmp qword [rax],'G'
+    jne .precomp
+    mov ecx,2
+    call JpegCompPtr
+    cmp qword [rax],'B'
+    jne .precomp
+.modergb:
+    mov qword [rbp-632],1
+    jmp .precomp
+.mode4:
+    cmp qword [rbp-152],2
+    je .modeycck
+    mov qword [rbp-632],4
+    jmp .precomp
+.modeycck:
+    mov qword [rbp-632],3
+.precomp:
+    xor r10d,r10d
+.preloop:
+    cmp r10,[rbp-88]
+    jae .predone
+    mov [rbp-376],r10
+    mov rcx,r10
+    call JpegCompPtr
+    lea rcx,[rbp-560]
+    mov rdx,[rbp-376]
+    mov [rcx+rdx*8],rax
+    mov rcx,[rax+120]
+    lea rdx,[rbp-592]
+    mov rax,[rbp-376]
+    mov [rdx+rax*8],rcx
+    lea rcx,[rbp-560]
+    mov rdx,[rbp-376]
+    mov rax,[rcx+rdx*8]
+    mov rcx,[rax+80]
+    lea rdx,[rbp-624]
+    mov rax,[rbp-376]
+    mov [rdx+rax*8],rcx
+    mov r10,[rbp-376]
+    inc r10
+    jmp .preloop
+.predone:
+    ; v20 : eligibilite conversion AVX2 8 pixels (modes gris/RGB/YCbCr).
+    ; Pas d'echantillonnage admis : 65536 (s=0), 32768 (s=1), 16384
+    ; (s=2), soit rapports h/Hmax de 1, 1/2, 1/4 (420/422/444/411...).
+    ; [rbp-672]=limite x vectorielle (multiple de 8), [rbp-720..]=s[3].
+    ; La limite garantit, pour chaque composant, index+octets lus
+    ; <= planeW : aucun clamp scalaire contourne, aucune lecture hors
+    ; plan ; le reste de ligne passe par la boucle scalaire v19.
+    mov qword [rbp-672],0
+    mov qword [rbp-720],0
+    mov qword [rbp-712],0
+    mov qword [rbp-704],0
+    cmp qword [rbp-632],2
+    ja .vecskip                    ; YCCK/CMYK : scalaire
+    mov rax,[rbp-136]              ; outW
+    mov [rbp-672],rax
+    xor r10d,r10d                  ; composant i
+.vecloop:
+    cmp qword [rbp-632],0
+    jne .vec3
+    cmp r10,1
+    jae .vecdone                   ; gris : 1 composant
+    jmp .veccomp
+.vec3:
+    cmp r10,3
+    jae .vecdone
+.veccomp:
+    lea rcx,[rbp-592]
+    mov rax,[rcx+r10*8]            ; pas i
+    xor edx,edx                    ; s
+    cmp rax,65536
+    je .vecsok
+    mov edx,1
+    cmp rax,32768
+    je .vecsok
+    mov edx,2
+    cmp rax,16384
+    je .vecsok
+    mov qword [rbp-672],0          ; pas non admis (1/3, 2/3, 3/4...)
+    jmp .vecskip
+.vecsok:
+    lea rcx,[rbp-720]
+    mov [rcx+r10*8],rdx            ; s[i]
+    lea rcx,[rbp-624]
+    mov rax,[rcx+r10*8]            ; planeW i
+    mov r8d,8                      ; octets lus = 8>>s
+    mov rcx,rdx
+    shr r8,cl                      ; 8>>s
+    sub rax,r8
+    js .vecinelig                  ; planeW < octets lus
+    inc rax                        ; planeW-(8>>s)+1
+    mov rcx,rdx
+    shl rax,cl                     ; limite x pour ce composant
+    cmp rax,[rbp-672]
+    jae .vecnext
+    mov [rbp-672],rax
+.vecnext:
+    inc r10
+    jmp .vecloop
+.vecinelig:
+    mov qword [rbp-672],0
+    jmp .vecskip
+.vecdone:
+    and qword [rbp-672],-8         ; groupes de 8 seulement
+.vecskip:
+    mov r14,[rbp-136]              ; outW
+    mov r15,[rbp-632]              ; mode
+    mov qword [rbp-368],0          ; y
+.yloop:
+    mov rax,[rbp-368]
+    cmp rax,[rbp-144]
+    jae .alldone
+    xor r10d,r10d
+.rowptrs:
+    cmp r10,[rbp-88]
+    jae .rowdone
+    lea rcx,[rbp-560]
+    mov rax,[rcx+r10*8]
+    mov [rbp-384],rax
+    mov rax,[rbp-368]
+    mov rcx,[rbp-384]
+    imul rax,[rcx+128]
+    shr rax,16
+    cmp rax,[rcx+88]
+    jb .cyok
+    mov rax,[rcx+88]
+    dec rax
+.cyok:
+    imul rax,[rcx+80]
+    add rax,[rcx+72]
+    lea rcx,[rbp-432]
+    mov [rcx+r10*8],rax
+    inc r10
+    jmp .rowptrs
+.rowdone:
+    mov rax,[rbp-368]
+    imul rax,r14
+    mov rcx,[rbp-32]
+    mov rbx,[rcx+INF_OUTPTR]
+    lea rbx,[rbx+rax*4]
+    mov qword [rbp-640],0
+    mov qword [rbp-648],0
+    mov qword [rbp-656],0
+    mov qword [rbp-664],0
+    xor r13d,r13d                  ; x
+    ; v20 : conversion AVX2 par groupes de 8 pixels, puis fin de
+    ; ligne scalaire (accumulateurs resynchronises en .vxdone).
+    cmp qword [rbp-672],0
+    je .xloop
+    mov rax,[rbp-720]
+    shl rax,4
+    lea rcx,[jpgDupMask]
+    vmovdqu xmm13,[rcx+rax]
+    mov rax,[rbp-712]
+    shl rax,4
+    vmovdqu xmm14,[rcx+rax]
+    mov rax,[rbp-704]
+    shl rax,4
+    vmovdqu xmm15,[rcx+rax]
+    vpbroadcastd ymm9,[jpgAlphaD]
+    vpxor ymm10,ymm10,ymm10
+    vpbroadcastd ymm11,[jpgC255d]
+    vpbroadcastd ymm12,[jpgC128d]
+    vpbroadcastd ymm5,[jpgK91881]
+    vpbroadcastd ymm6,[jpgK22554]
+    vpbroadcastd ymm7,[jpgK46802]
+    vpbroadcastd ymm8,[jpgK116130]
+.vxloop:
+    cmp r13,[rbp-672]
+    jae .vxdone
+    JPG_LOAD8 0,720,432,xmm13
+    cmp r15,0
+    je .vxgray
+    JPG_LOAD8 1,712,424,xmm14
+    JPG_LOAD8 2,704,416,xmm15
+    cmp r15,1
+    je .vxrgb
+    ; YCbCr : memes formules entieres que le scalaire v19, en int32
+    vpsubd ymm1,ymm1,ymm12         ; cb-128
+    vpsubd ymm2,ymm2,ymm12         ; cr-128
+    vpmulld ymm3,ymm2,ymm5
+    vpsrad ymm3,ymm3,16
+    vpaddd ymm3,ymm3,ymm0          ; R = Y + (cr*91881>>16)
+    vpmulld ymm4,ymm1,ymm6
+    vpmulld ymm2,ymm2,ymm7
+    vpaddd ymm4,ymm4,ymm2
+    vpsrad ymm4,ymm4,16
+    vpsubd ymm4,ymm0,ymm4          ; G = Y - ((cb*22554+cr*46802)>>16)
+    vpmulld ymm2,ymm1,ymm8
+    vpsrad ymm2,ymm2,16
+    vpaddd ymm2,ymm2,ymm0          ; B = Y + (cb*116130>>16)
+    vpmaxsd ymm2,ymm2,ymm10
+    vpminsd ymm2,ymm2,ymm11
+    vpmaxsd ymm4,ymm4,ymm10
+    vpminsd ymm4,ymm4,ymm11
+    vpmaxsd ymm3,ymm3,ymm10
+    vpminsd ymm3,ymm3,ymm11
+    jmp .vxpack
+.vxgray:
+    vmovdqa ymm2,ymm0
+    vmovdqa ymm4,ymm0
+    vmovdqa ymm3,ymm0
+    jmp .vxpack
+.vxrgb:
+    vmovdqa ymm4,ymm1              ; G
+    vmovdqa ymm3,ymm0              ; R (B deja en ymm2)
+.vxpack:
+    vpslld ymm4,ymm4,8
+    vpslld ymm3,ymm3,16
+    vpor ymm2,ymm2,ymm4
+    vpor ymm2,ymm2,ymm3
+    vpor ymm2,ymm2,ymm9
+    vmovdqu [rbx+r13*4],ymm2
+    add r13,8
+    jmp .vxloop
+.vxdone:
+    vzeroupper
+    mov rax,r13
+    imul rax,[rbp-592]
+    mov [rbp-640],rax
+    cmp r15,0
+    je .xloop
+    mov rax,r13
+    imul rax,[rbp-584]
+    mov [rbp-648],rax
+    mov rax,r13
+    imul rax,[rbp-576]
+    mov [rbp-656],rax
+.xloop:
+    cmp r13,r14
+    jae .xdone
+    ; echantillon 0
+    mov rax,[rbp-640]
+    shr rax,16
+    mov rcx,[rbp-624]
+    dec rcx
+    cmp rax,rcx
+    cmova rax,rcx
+    mov rcx,[rbp-432]
+    movzx eax,byte [rcx+rax]
+    mov [rbp-496],rax
+    mov rax,[rbp-592]
+    add [rbp-640],rax
+    cmp qword [rbp-88],1
+    je .samplesdone
+    mov rax,[rbp-648]
+    shr rax,16
+    mov rcx,[rbp-616]
+    dec rcx
+    cmp rax,rcx
+    cmova rax,rcx
+    mov rcx,[rbp-424]
+    movzx eax,byte [rcx+rax]
+    mov [rbp-488],rax
+    mov rax,[rbp-584]
+    add [rbp-648],rax
+    mov rax,[rbp-656]
+    shr rax,16
+    mov rcx,[rbp-608]
+    dec rcx
+    cmp rax,rcx
+    cmova rax,rcx
+    mov rcx,[rbp-416]
+    movzx eax,byte [rcx+rax]
+    mov [rbp-480],rax
+    mov rax,[rbp-576]
+    add [rbp-656],rax
+    cmp qword [rbp-88],4
+    jne .samplesdone
+    mov rax,[rbp-664]
+    shr rax,16
+    mov rcx,[rbp-600]
+    dec rcx
+    cmp rax,rcx
+    cmova rax,rcx
+    mov rcx,[rbp-408]
+    movzx eax,byte [rcx+rax]
+    mov [rbp-472],rax
+    mov rax,[rbp-568]
+    add [rbp-664],rax
+.samplesdone:
+    cmp r15,0
+    je .gray
+    cmp r15,1
+    je .rgb
+    cmp r15,4
+    je .cmyk
+    ; YCbCr inline, formule identique v18
+    mov rcx,[rbp-488]
+    sub rcx,128                    ; cb
+    mov rdx,[rbp-480]
+    sub rdx,128                    ; cr
+    mov rax,rdx
+    imul rax,91881
+    sar rax,16
+    add rax,[rbp-496]
+    mov [rbp-504],rax              ; R
+    mov rax,rcx
+    imul rax,22554
+    mov r8,rdx
+    imul r8,46802
+    add rax,r8
+    sar rax,16
+    mov r8,[rbp-496]
+    sub r8,rax
+    mov [rbp-512],r8               ; G
+    mov rax,rcx
+    imul rax,116130
+    sar rax,16
+    add rax,[rbp-496]
+    mov [rbp-520],rax              ; B
+    cmp r15,3
+    jne .store
+    ; YCCK : *K/255, division remplacee par multiplication exacte 0..255
+    mov rax,[rbp-504]
+    imul rax,[rbp-472]
+    mov rcx,rax
+    shr rcx,8
+    add rax,rcx
+    add rax,128
+    shr rax,8
+    mov [rbp-504],rax
+    mov rax,[rbp-512]
+    imul rax,[rbp-472]
+    mov rcx,rax
+    shr rcx,8
+    add rax,rcx
+    add rax,128
+    shr rax,8
+    mov [rbp-512],rax
+    mov rax,[rbp-520]
+    imul rax,[rbp-472]
+    mov rcx,rax
+    shr rcx,8
+    add rax,rcx
+    add rax,128
+    shr rax,8
+    mov [rbp-520],rax
+    jmp .store
+.gray:
+    mov rax,[rbp-496]
+    mov [rbp-504],rax
+    mov [rbp-512],rax
+    mov [rbp-520],rax
+    jmp .store
+.rgb:
+    mov rax,[rbp-496]
+    mov [rbp-504],rax
+    mov rax,[rbp-488]
+    mov [rbp-512],rax
+    mov rax,[rbp-480]
+    mov [rbp-520],rax
+    jmp .store
+.cmyk:
+    mov rax,[rbp-496]
+    imul rax,[rbp-472]
+    mov rcx,rax
+    shr rcx,8
+    add rax,rcx
+    add rax,128
+    shr rax,8
+    mov [rbp-504],rax
+    mov rax,[rbp-488]
+    imul rax,[rbp-472]
+    mov rcx,rax
+    shr rcx,8
+    add rax,rcx
+    add rax,128
+    shr rax,8
+    mov [rbp-512],rax
+    mov rax,[rbp-480]
+    imul rax,[rbp-472]
+    mov rcx,rax
+    shr rcx,8
+    add rax,rcx
+    add rax,128
+    shr rax,8
+    mov [rbp-520],rax
+.store:
+    mov rax,[rbp-520]
+    xor ecx,ecx
+    cmp rax,0
+    cmovl rax,rcx
+    mov ecx,255
+    cmp rax,255
+    cmovg rax,rcx
+    mov edx,eax
+    mov rax,[rbp-512]
+    xor ecx,ecx
+    cmp rax,0
+    cmovl rax,rcx
+    mov ecx,255
+    cmp rax,255
+    cmovg rax,rcx
+    shl eax,8
+    or edx,eax
+    mov rax,[rbp-504]
+    xor ecx,ecx
+    cmp rax,0
+    cmovl rax,rcx
+    mov ecx,255
+    cmp rax,255
+    cmovg rax,rcx
+    shl eax,16
+    or edx,eax
+    or edx,0xFF000000
+    mov [rbx+r13*4],edx
+    inc r13
+    jmp .xloop
+.xdone:
+    inc qword [rbp-368]
+    jmp .yloop
+.convfail:
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    jmp DecodeJpegNative.fail
+.alldone:
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    mov eax,1
+    jmp DecodeJpegNative.ret
+
+; JpegYcbcrToRgb : echantillons [rbp-496..] cadre JPEG -> R/G/B [rbp-504..]
+; ATTENTION offsets : v0=[rbp-496] v1=[rbp-488] v2=[rbp-480] v3=[rbp-472]
+; R/G/B ecrivent [rbp-504]/[rbp-512]/[rbp-520] (hors echantillons)
+JpegYcbcrToRgb:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    mov rax,r12
+    mov rcx,[rax-488]
+    sub rcx,128
+    mov [rbp-8],rcx                ; cb
+    mov rcx,[rax-480]
+    sub rcx,128
+    mov [rbp-16],rcx               ; cr
+    mov rax,[rbp-16]
+    imul rax,91881
+    sar rax,16
+    add rax,[r12-496]
+    mov [r12-504],rax
+    mov rax,[rbp-8]
+    imul rax,22554
+    mov rcx,[rbp-16]
+    imul rcx,46802
+    add rax,rcx
+    sar rax,16
+    mov rcx,[r12-496]
+    sub rcx,rax
+    mov [r12-512],rcx
+    mov rax,[rbp-8]
+    imul rax,116130
+    sar rax,16
+    add rax,[r12-496]
+    mov [r12-520],rax
+    leave
+    ret
+
+; ---------------------------------------------------------------- EXIF
+; ExifFindThumb(rcx=buf, rdx=len, r8=sortie {offset dword, longueur dword})
+; -> eax 1 si vignette JPEG embarquee (IFD1 tags 0201/0202) trouvee.
+ExifRd16:
+    movzx eax,word [rcx]
+    test edx,edx
+    jz .done
+    xchg al,ah
+.done:
+    ret
+ExifRd32:
+    mov eax,[rcx]
+    test edx,edx
+    jz .done
+    bswap eax
+.done:
+    ret
+
+ExifFindThumb:
+    push rbp
+    mov rbp,rsp
+    sub rsp,256
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    cmp rdx,4
+    jb .fail
+    cmp word [rcx],0xD8FF
+    jne .fail
+    mov qword [rbp-32],2           ; pos segment
+.segloop:
+    mov rax,[rbp-32]
+    add rax,4
+    cmp rax,[rbp-16]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-32]
+    cmp byte [rcx],0xFF
+    jne .fail
+    movzx eax,byte [rcx+1]
+    mov [rbp-40],rax               ; marqueur
+    cmp eax,0xDA
+    je .fail
+    cmp eax,0xD9
+    je .fail
+    cmp eax,0xD0
+    jb .seglen
+    cmp eax,0xD8
+    jbe .standalone
+    cmp eax,0x01
+    je .standalone
+.seglen:
+    movzx eax,byte [rcx+2]
+    shl eax,8
+    movzx edx,byte [rcx+3]
+    or eax,edx
+    mov [rbp-48],rax               ; longueur segment
+    cmp rax,2
+    jb .fail
+    cmp qword [rbp-40],0xE1
+    jne .nextseg
+    cmp rax,8
+    jb .nextseg
+    mov rcx,[rbp-8]
+    add rcx,[rbp-32]
+    cmp dword [rcx+4],0x66697845   ; "Exif"
+    jne .nextseg
+    cmp word [rcx+8],0
+    jne .nextseg
+    ; TIFF a pos+10
+    mov rax,[rbp-32]
+    add rax,10
+    mov [rbp-56],rax               ; offset TIFF
+    mov rax,[rbp-16]
+    sub rax,[rbp-56]
+    mov [rbp-64],rax               ; disponible depuis TIFF
+    cmp rax,8
+    jb .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    cmp word [rcx],0x4949          ; "II"
+    je .little
+    cmp word [rcx],0x4D4D          ; "MM"
+    jne .fail
+    mov qword [rbp-72],1
+    jmp .tiffok
+.little:
+    mov qword [rbp-72],0
+.tiffok:
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    add rcx,2
+    mov rdx,[rbp-72]
+    call ExifRd16
+    cmp eax,42
+    jne .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    add rcx,4
+    mov rdx,[rbp-72]
+    call ExifRd32
+    mov [rbp-80],rax               ; offset IFD0
+    ; IFD0 -> offset IFD1
+    mov rax,[rbp-80]
+    add rax,2
+    cmp rax,[rbp-64]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    add rcx,[rbp-80]
+    mov rdx,[rbp-72]
+    call ExifRd16
+    mov [rbp-88],rax               ; nombre entrees IFD0
+    cmp rax,256
+    ja .fail
+    mov rax,[rbp-88]
+    imul rax,12
+    add rax,[rbp-80]
+    add rax,2
+    mov [rbp-96],rax               ; offset champ IFD suivant
+    add rax,4
+    cmp rax,[rbp-64]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    add rcx,[rbp-96]
+    mov rdx,[rbp-72]
+    call ExifRd32
+    test eax,eax
+    jz .fail
+    mov [rbp-104],rax              ; offset IFD1
+    add rax,2
+    cmp rax,[rbp-64]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    add rcx,[rbp-104]
+    mov rdx,[rbp-72]
+    call ExifRd16
+    mov [rbp-88],rax
+    cmp rax,256
+    ja .fail
+    mov qword [rbp-112],0          ; jpeg offset
+    mov qword [rbp-120],0          ; jpeg longueur
+    mov qword [rbp-128],0          ; i
+.ifd1loop:
+    mov rax,[rbp-128]
+    cmp rax,[rbp-88]
+    jae .ifd1done
+    mov rax,[rbp-104]
+    add rax,2
+    mov rcx,[rbp-128]
+    imul rcx,12
+    add rax,rcx
+    mov [rbp-136],rax              ; offset entree
+    add rax,12
+    cmp rax,[rbp-64]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    add rcx,[rbp-136]
+    mov rdx,[rbp-72]
+    call ExifRd16
+    mov [rbp-144],rax              ; tag
+    cmp rax,0x0201
+    je .tagval
+    cmp rax,0x0202
+    je .tagval
+    jmp .ifd1next
+.tagval:
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    add rcx,[rbp-136]
+    add rcx,2
+    mov rdx,[rbp-72]
+    call ExifRd16
+    mov [rbp-152],rax              ; type
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    add rcx,[rbp-136]
+    add rcx,8
+    cmp qword [rbp-152],3
+    je .val16
+    mov rdx,[rbp-72]
+    call ExifRd32
+    jmp .valdone
+.val16:
+    mov rdx,[rbp-72]
+    call ExifRd16
+.valdone:
+    cmp qword [rbp-144],0x0201
+    je .storeoff
+    mov [rbp-120],rax
+    jmp .ifd1next
+.storeoff:
+    mov [rbp-112],rax
+.ifd1next:
+    inc qword [rbp-128]
+    jmp .ifd1loop
+.ifd1done:
+    cmp qword [rbp-112],0
+    je .fail
+    cmp qword [rbp-120],64
+    jb .fail
+    mov rax,[rbp-112]
+    add rax,[rbp-120]
+    cmp rax,[rbp-64]
+    ja .fail
+    mov rcx,[rbp-8]
+    add rcx,[rbp-56]
+    add rcx,[rbp-112]
+    cmp word [rcx],0xD8FF
+    jne .fail
+    mov rax,[rbp-56]
+    add rax,[rbp-112]
+    mov rcx,[rbp-24]
+    mov [rcx],eax
+    mov rax,[rbp-120]
+    mov [rcx+4],eax
+    mov eax,1
+    leave
+    ret
+.nextseg:
+    mov rax,[rbp-48]
+    add rax,2
+    add [rbp-32],rax
+    jmp .segloop
+.standalone:
+    add qword [rbp-32],2
+    jmp .segloop
+.fail:
+    xor eax,eax
+    leave
+    ret

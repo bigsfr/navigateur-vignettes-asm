@@ -1,0 +1,10101 @@
+; ============================================================================
+; Navigateur de vignettes - assembleur x86-64 NASM, Win32 natif, aucun runtime
+; HASWELL UNIQUEMENT (i5-4590 de Jerome, 4 coeurs/4 threads, AVX2/FMA3/BMI2/
+; CRC32C/MOVBE/LZCNT/POPCNT, L1 32K+32K, L2 256K/coeur, L3 6 Mo, DDR3-1333 actuellement
+; 32 Go double canal 21,3 Go/s (barrettes DDR3-1600, XMP a activer)). Aucun chemin autre architecture : CPUID au
+; demarrage, refus propre si non-Haswell. RTX 4070 Ti sur PCIe 3.0 x16 :
+; transferts CPU->GPU = goulot, donc vignettes gardees en RAM et BitBlt,
+; jamais de re-upload par frame (voir README, choix GDI vs Direct2D).
+; Lecture seule : les fichiers ne sont JAMAIS modifies.
+; v21 : gros dossiers bornes. Cause du plantage Camera (9315 images,
+; log sans EXCEPTION ni perf) : la phase 2 decodait les 9315 vignettes
+; et conservait 9315 HBITMAP sans aucune borne (~700 Mio, quota GDI
+; ~10000 objets approche), cache disque ecrit sans borne en session.
+; v21 : decodage limite a la fenetre visible + prechargement borne
+; (decode integral seulement si <=1024 images), cache RAM vignettes
+; borne avec eviction, workers persistants rearmes au scroll/resize,
+; handler d'exception durci (buffer statique, formatage manuel, aucun
+; verrou/allocation/wsprintf), watchdog log, scroll thumb 32 bits.
+; v22 : BUG PEINTURE v21 (log Jerome : 0 peinture reussie, images
+; decodees jamais affichees). PaintGrid appelait BeginPaint sans
+; recharger rcx apres SendMessageA(hwndNames) : registre volatil relu
+; apres un call, BeginPaint recevait un hwnd quelconque, hdc invalide,
+; CreateCompatibleBitmap echouait a chaque peinture. v20 avait le meme
+; defaut latent, masque par la valeur residuelle de rcx. Correctif :
+; rcx=[rbp-8] avant BeginPaint, gardes hdc/dimensions, etat double
+; buffer nettoye apres echec, retry par le timer 500 ms, log avec
+; code erreur et dimensions. Echecs vignettes instrumentes (raison,
+; erreur systeme, dimensions source, signature) et repli signature
+; pour les .jpg qui sont en fait PNG/GIF.
+; v23 : watchdog v22 bloque 10 s sur *.webp.jpg/*.webp (downloads).
+; Signature RIFF/WEBP et ftyp AVIF/HEIC reconnue explicitement dans
+; les deux dispatchs AVANT tout decodeur : placeholder immediat
+; raison=7, jamais envoyee au decodeur JPEG/PNG/GIF. Bornes
+; d'iteration anti-boucle ajoutees aux boucles de parsing.
+; v24 : log v23 sain (downloads 551 decodees en 563 ms, Camera
+; 2829/s) mais seulement 4 peintures sur downloads, 1 sur Camera, et
+; Jerome voit quelques images puis un ecran fige. Cause prouvee dans
+; le code : le message batch/fin de decodage (WM_APP_THUMB wParam=0,
+; poste tous les 64 et a la fin par le worker) ne faisait que
+; UpdateStatus, AUCUNE invalidation de la grille. Seules les cellules
+; visibles au moment exact de leur fin de decodage invalidaient leur
+; rect via dirtyRect ; tout le reste (cellules decodees avant le
+; premier paint quand visEnd=0, placeholders devenus prets, fin de
+; fenetre) n'etait jamais repeint. Correctif : drapeau needPaint pose
+; par chaque worker, consomme par le timer grille 16 ms en
+; invalidation complete coalescee ~96 ms, peinture finale complete
+; sur message batch/fin, filet de securite timer principal 500 ms
+; sur progression, compteurs visibles pretes/peintes journalises.
+; v25 : GEOMETRIE DECALEE A DROITE (capture Jerome maximised 1920,
+; Facebook 84/84 pretes, contenu colle au bord droit x>=1267, immense
+; blanc a gauche, noms tronques a gauche). Cause prouvee : PaintGrid
+; copiait rcPaint aux offsets +16/+20/+24/+28 de PAINTSTRUCT, alors
+; que rcPaint commence a +12 (hdc 8 octets + fErase 4 octets).
+; Rect lu decale d'un champ : left=top, top=right, right=bottom.
+; Une invalidation complete 1599x963 etait lue 0,1599,963,garbage :
+; classee "partielle", blit partiel a destination transposee/hors
+; ecran, jamais de blit complet. Les cellules etaient dessinees au
+; bon endroit dans le double buffer mais blittees aux mauvaises
+; coordonnees. Correctif : offsets +12/+16/+20/+24, validation
+; rcPaint dans le client sinon peinture complete, log coordonnees
+; premiere/derniere cellule peinte + gridStartX.
+; v26 : AVIF MAISON PHASE 1 (avif.inc, Jerome : "AVIF maison, on prend
+; le temps", libdav1d refusee). Parseur ISOBMFF (ftyp/meta/pitm/iinf/
+; iloc v0-2/iprp/ipco/ispe/av1C/ipma/iref alpha, extents contigus,
+; construction idat) + parseur OBU AV1 (sequence header, frame header
+; intra complet jusqu'au film grain, localisation des tuiles), 100%
+; assembleur, aucune librairie. Aucun pixel decode a ce stade : les
+; deux dispatchs reconnaissent le brand avif/avis, lisent le fichier
+; entier borne, journalisent "avif : ..." (dimensions, profondeur,
+; chroma, item, OBU, tuiles) puis placeholder raison=7 honnete.
+; HEIC/autres ftyp : comportement v25 inchange (placeholder immediat,
+; relecture complete seulement si major brand ambigu mif1/miaf/msf1).
+; Prouve par harnais Linux tests/avif : corpus 47 fichiers (reels
+; libaom + synthetiques), 36 corruptions, 300 fuzz, accord complet
+; avec le parseur de reference Python. Phases restantes : entropie
+; CDF, intra, transforms/coefficients, loop filters, couleur/alpha
+; (voir PLAN-AVIF-WEBP.md).
+; v27 (log v26 dossier Tmp : 145 reconnus, 45 decodees, 100
+; placeholders, 8 echecs journalises seulement) :
+; 1. Bilan placeholders par generation dans le log perf : total,
+;    raisons 0-7, sous-codes raison 3, top 12 extensions + autres.
+;    Agregation par scan des entrees etat=2 au moment du perf (aucun
+;    cout chemin chaud, aucun atomique supplementaire).
+; 2. PNG captures raison=3 : corpus 96 variants (tests/png) pixel-
+;    exact 95/96 + 1 semantique tRNS ; bug reel trouve et corrige :
+;    IDAT vide intercale rejete (PngNextByte relisait le CRC). Sans
+;    les fichiers de Jerome, cause des captures NON prouvee : detail
+;    PNG (sous-code/profondeur/type/entrelace) journalise en v27.
+; 3. WebP lossy ajimg raison=3 : le dispatch ne testait que le
+;    premier chunk ; VP8X+ALPH+VP8 partait au decodeur VP8L. Retour
+;    decodeur 4 = sans decodeur -> raison=7 (VP8, VP8X+VP8, anime),
+;    prouve tests/webp 9/9. VP8 lossy maison : plan chiffre dans
+;    PLAN-AVIF-WEBP.md, pas de faux decodeur.
+; 4. AVIF erreur=3 = bornes de boites : padding final <8 octets
+;    tolere, diagnostic boite/pos/taille/fin journalise (30 cas
+;    tests/avif/test_v27.py, accord reference).
+; 5. Peinture moy 18 ms max 169 ms (Tmp) : invalidations completes
+;    redondantes supprimees par signature visible (terminales
+;    peintes + plage), finale unique garantie, compteurs
+;    pleines/partielles/supprimees dans le log perf. Coalescence
+;    96 ms et filet 500 ms conserves, rcPaint +12 inchange.
+; v28 (crash v27 chez Jerome, log Tmp generation 3, mort apres 2 AVIF,
+; aucune ligne EXCEPTION) : cause prouvee par revue du diff + binaire.
+; DecodeViaDecoder : le zero de info etendu a 128 o a [rbp-160]
+; couvrait [rbp-40] pointeur de fonction decodeur et [rbp-48] retry :
+; premier cache-miss decodable = call 0. Les AVIF contournent cette
+; voie, d'ou les 2 lignes avant la mort. Correctif : cadre 320 o,
+; info 128 o a [rbp-288..rbp-161], disjoint des locaux et du shadow.
+; Handler : le second worker fautif appelait ExitProcess avant que le
+; premier ecrive sa ligne EXCEPTION (garde excOnce) : il attend
+; maintenant excDone (borne ~2 s) ; ligne minimale ecrite avant
+; VirtualQuery ; log ouvert en FILE_APPEND_DATA (append atomique).
+; Toujours 100% assembleur, imports des memes DLL seulement.
+; Correctifs post-v28 (log Tmp : .svg=77 .webp=9 .png=8 .avif=3 .jpg=1,
+; raisons 2=77 3=10 7=11 ; sans bump de version, integration parent) :
+; 1. PNG captures detail=395266 src=0x0 : sous-code 2 pose des IHDR
+;    survivait a tout echec pre-zlib. Reproduit par harnais capacites
+;    reelles (tests/png/test_captures_v28.py) : captures RGBA valides
+;    1920/2560/3840 decodent en 2-3 essais, donc ni buffers ni grow ;
+;    l'echec Jerome est pre-IDAT (chunk tronque ou dimensions, src
+;    non pose). Correctifs : srcW/H poses des IHDR, sous-codes
+;    distincts 1-17 par point d'echec, bornes chunks pre-IDAT,
+;    limite dimension 16384 -> 65535 (plafond 64 Mpx conserve),
+;    registres preserves PNG/JPEG repares (push r12 ecrase par buf,
+;    rsi/rdi non sauves : appelant C corrompu au retry, prouve).
+; 2. WebP ajimg raison=3 : classification robuste webp.inc (borne
+;    RIFF, ALPH/EXIF/garbage tronque apres VP8 = retour 4 raison=7,
+;    EXIF tronque apres VP8L = decode), detail 27-31 + canvas VP8X,
+;    detail/src copies aussi sur raison=7 et buffer, detail WebP
+;    immediat sur les deux voies (extension .webp route S signature
+;    et .jpg deguise DecodeJpegEntry, voie 'W' dans les deux cas).
+; 3. .jpg=1 raison=3 non journalise : limite globale 8 lignes
+;    d'echec (2 AVIF + 1 WebP + 5 PNG = 8, jpg apres). Journalisation
+;    par raison (16 lignes max par raison) + detail JPEG 18-25
+;    (SOF arithmetique/lossless/precision designe avec marqueur,
+;    precision, ncomp, dimensions) : le prochain log le designera.
+; Bilan raison3 : sous-codes 0-31 en 4 lignes, legendes exactes.
+; v29 : SVG MAISON (svg.inc, 8046 lignes, aucune librairie) : XML
+; tolerant, svg/viewBox/preserveAspectRatio, g/a/use interne, rect/
+; circle/ellipse/line/polyline/polygon/path MLHVC SQTAZ, fill/stroke
+; couleurs+opacites, style="", heritage, transforms, AA 4x4 a la
+; taille vignette (fit boite). Non supporte (texte, gradients,
+; filtres, image, style en feuille, dasharray...) = retour 4 ->
+; raison=7 + detail SVG 1-15 journalise. Routage : extension .svg
+; forcee + signature XML (<...svg tete 32 o), voie 'V' (perf natif).
+; Corpus tests/svg 81 cas, 59 compares reference Python, fuzz 600.
+; Correctifs post-v29 (crash Tmp generation 3 confirme par Jerome : log
+; coupe en plein decodage apres ~17 echecs journalises, aucune ligne
+; EXCEPTION, aucun watchdog, aucun perf) : le watchdog v21 vivait dans
+; le timer UI 500 ms avec heartbeat 5 s seulement - mort avant 5 s ou
+; UI gelee = silence total, indiscernable d'un crash. Desormais :
+; watchdog thread dedie (survit a un gel UI), ligne "en cours" toutes
+; les 500 ms les 10 premieres secondes puis 5 s (index + duree par
+; worker, chemins au blocage), debut SVG journalise borne 128/gen,
+; bilan perf/placeholders PARTIEL a l'interruption (changement de
+; dossier, fermeture, blocage watchdog), SetThreadStackGuarantee 64 Kio
+; sur UI/workers/scan/watchdog (un stack overflow recursif SVG tue le
+; handler faute de pile pour l'exception), ligne EXCEPTION minimale
+; ecrite avant toute lecture de l'enregistrement, cap SVG 8 Mio cote
+; main + retries voie V bornes a 2. Limite honnete : un fastfail
+; Windows (0xC0000409) contourne toujours le handler ; les lignes
+; "en cours"/"svg debut" sont alors la boite noire.
+; Convention interne : push rbp / mov rbp,rsp / sub rsp,N (N multiple de 16)
+; => rsp%16==0 avant tout call. Registres sauves en slots locaux, jamais de
+; push asymetrique. Aucun registre volatil relu apres un call.
+; Build : nasm -f win64 main.asm -o main.obj
+;         golink /entry WinMain main.obj kernel32.dll user32.dll gdi32.dll
+;                shell32.dll comctl32.dll
+; ============================================================================
+BITS 64
+default rel
+
+%define APP_VERSION "v29" ; source unique : titre fenetre + log demarrage + nom d'exe
+%define MAXENT 16384
+%define ENTRY_SIZE 384
+%define E_STATE 0
+%define E_ROUTE 4
+%define E_THUMB 8
+%define E_SIZE 16
+%define E_PATH 32
+%define WM_APP_SCAN_DONE 0x8001
+%define WM_APP_THUMB 0x8002
+%define WS_OVERLAPPEDWINDOW 0x00CF0000
+%define WS_CHILD 0x40000000
+%define WS_VISIBLE 0x10000000
+%define WS_BORDER 0x00800000
+%define WS_VSCROLL 0x00200000
+%define WS_CLIPCHILDREN 0x02000000
+%define WS_TABSTOP 0x00010000
+%define WM_ERASEBKGND 0x0014
+%define WM_KEYDOWN 0x0100
+%define WM_MOUSEMOVE 0x0200
+%define WM_MOUSEWHEEL 0x020A
+%define WM_VSCROLL 0x0115
+%define SB_VERT 1
+%define SIF_RANGE 0x0001
+%define SIF_PAGE 0x0002
+%define SIF_POS 0x0004
+%define VK_PRIOR 0x21
+%define VK_NEXT 0x22
+%define VK_END 0x23
+%define VK_HOME 0x24
+%define VK_LEFT 0x25
+%define VK_UP 0x26
+%define VK_RIGHT 0x27
+%define VK_DOWN 0x28
+%define TVS_HASBUTTONS 0x0001
+%define TVS_HASLINES 0x0002
+%define TVS_LINESATROOT 0x0004
+%define TVS_SHOWSELALWAYS 0x0020
+%define TVIF_TEXT 0x0001
+%define TVIF_PARAM 0x0004
+%define TVIF_CHILDREN 0x0040
+%define TVM_INSERTITEMA 0x1100
+%define TVM_DELETEITEM 0x1101
+%define TVM_GETNEXTITEM 0x110A
+%define TVGN_CHILD 4
+%define TVN_SELCHANGEDA 0xFFFFFE6E
+%define TVN_ITEMEXPANDINGA 0xFFFFFE6B ; -405 (TVN_FIRST-5) ; v3 avait -403=GETDISPINFO, expansion jamais traitee
+%define BS_AUTOCHECKBOX 0x0003
+%define BM_GETCHECK 0x00F0
+%define BM_SETCHECK 0x00F1
+%define BST_CHECKED 1
+%define INVALID_HANDLE_VALUE -1
+%define FILE_ATTRIBUTE_DIRECTORY 0x10
+%define GENERIC_READ 0x80000000
+%define FILE_SHARE_READ 1
+%define OPEN_EXISTING 3
+%define MEM_COMMIT 0x1000
+%define MEM_RESERVE 0x2000
+%define MEM_RELEASE 0x8000
+%define PAGE_READWRITE 4
+%define HEAP_ZERO_MEMORY 8
+%define SW_SHOW 5
+%define CW_USEDEFAULT 0x80000000
+%define IDC_ARROW 32512
+%define IDI_APPLICATION 32512
+%define SRCCOPY 0x00CC0020
+%define HALFTONE 4
+%define TRANSPARENT_BK 1
+%define DT_CENTER 0x00000001
+%define DT_SINGLELINE 0x00000020
+%define DT_NOPREFIX 0x00000800
+%define DT_END_ELLIPSIS 0x00008000
+%define GRID_MARGIN 8
+%define CACHE_INDEX_SIZE 262144
+%define CACHE_INDEX_MASK 262143
+%define CELL_W_EXTRA 16
+%define CELL_H_EXTRA 40
+; v21 bornes gros dossiers
+%define DECODE_ALL_MAX 1024
+%define WINDOW_MAX 1536
+%define MAXREADY 1024
+%define CACHE_RAM_MAX 167772160
+%define CACHE_DISK_MAX 536870912
+
+extern GetModuleHandleA, ExitProcess, CreateFileA, ReadFile, WriteFile
+extern CloseHandle, FindFirstFileA, FindNextFileA, FindClose
+extern lstrlenA, lstrcpyA, lstrcatA, lstrcmpiA, lstrcpynA
+extern GetTickCount64, GetLastError, SetUnhandledExceptionFilter
+extern GetCurrentThreadId, VirtualQuery, SetThreadStackGuarantee
+extern FlushFileBuffers, MoveFileA, GetFileAttributesA, GetLogicalDrives
+extern GetModuleFileNameA, VirtualAlloc, VirtualFree
+extern GetProcessHeap, HeapAlloc, HeapFree
+extern CreateThread, WaitForSingleObject, Sleep
+extern RegisterClassExA, CreateWindowExA, DefWindowProcA, ShowWindow
+extern UpdateWindow, GetMessageA, TranslateMessage, DispatchMessageA
+extern PostQuitMessage, SendMessageA, PostMessageA, SetWindowTextA
+extern InvalidateRect, RedrawWindow, LoadCursorA, LoadIconA, BeginPaint, EndPaint
+extern GetClientRect, GetWindowRect, MessageBoxA, wsprintfA, MoveWindow, SetTimer
+extern SetFocus, GetFocus, SetScrollInfo, SetScrollPos, GetScrollInfo
+extern GetDC, ReleaseDC, CreateCompatibleDC, CreateCompatibleBitmap
+extern DeleteDC, SelectObject, BitBlt, StretchBlt, DeleteObject
+extern CreateSolidBrush, FillRect, SetBkMode, SetTextColor, TextOutA
+extern DrawTextA, GetObjectA, FrameRect
+extern SetStretchBltMode, SetBrushOrgEx, CreateBitmap, SetDIBits, GetSysColorBrush
+extern GetFileSizeEx, GetDIBits
+extern ShellExecuteA
+extern QueryPerformanceCounter, QueryPerformanceFrequency
+extern CreateDirectoryA, DeleteFileA
+extern InitCommonControlsEx
+
+section .data
+szClass db "NavigateurVignettesAsm",0
+szGridClass db "NavigateurGrilleAsm",0
+szTitle db "Navigateur de vignettes ",APP_VERSION," (assembleur x64 Haswell) - lecture seule",0
+szTree db "SysTreeView32",0
+szButton db "BUTTON",0
+szStatic db "STATIC",0
+szNoms db "Noms",0
+szDefDir db "E:\pnperso",0
+szReady db "Choisissez un dossier dans l'arbre a gauche.",0
+szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2, CRC32). Aucun mode de compatibilite.",0
+szErrTitle db "Navigateur de vignettes",0
+szLogName db "navigateur.log",0
+szLogOld db "navigateur.log.old",0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-24] demarrage (non recursif, 340 formats reconnus, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/SVG, SVG non supporte raison=7 detail, WEBP-lossy/anime raison=7, AVIF phase1 parse conteneur+OBU sans pixels placeholder raison=7, bilan placeholders par extension/raison, aucun GDI+ ni shell pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
+szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
+szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
+szFmtTreeRoots db "arbre : controle cree, %u lecteurs racines inseres",13,10,0
+szFmtTreeErr db "arbre : ECHEC creation controle SysTreeView32 code=%u",13,10,0
+szFmtExpand db "arbre expansion : %s -> %u sous-dossiers",13,10,0
+szFmtStatus db "%u fichiers | %u vignettes pretes | %u echecs | scan %u ms | %u vignettes/s | dossier : %s",0
+szFmtAvif db "avif : %s %ux%u depth=%u chroma=%u (0 mono 1=420 2=422 3=444) item=%u octets obu=%u tuiles=%ux%u localisees=%u (phase1 parse maison, placeholder raison=7, pixels pas encore decodes)",13,10,0
+szFmtAvifErr db "avif : %s parse erreur=%u boite=%c%c%c%c pos=%u taille=%u fin=%u (placeholder raison=7, 3=bornes de boites)",13,10,0
+szFmtFail db "echec vignette (placeholder) : %s route=%c taille=%u raison=%u erreur=%u src=%ux%u sig=%08X detail=%u/0x%08X (raisons 1=ouverture 2=signature 3=decodeur 4=buffer 5=vignette 6=lecture 7=sans decodeur ; detail=sous-code|contexte<<8, sous-codes au bilan raison3)",13,10,0
+szCacheDirName db "cache-vignettes\",0
+szFmtCacheFile db "%s%08X%08X.v18",0
+szCacheExt db ".v18",0
+szHexDigits db "0123456789ABCDEF",0
+szFmtCachePattern db "%s*.v18",0
+szFmtCachePath db "%s%s",0
+szFmtCacheLog db "cache disque : %s fichiers=%u taille=%u Mio purge=%u fichiers (borne 512 Mio)",13,10,0
+szFmtCacheIndex db "cache index RAM v25 : %u cles presentes, table %u slots, complet=%u (miss RAM = aucun acces disque)",13,10,0
+szFmtPerf2 db "perf phases us/vignette : cache=%u (hits=%u miss=%u stores=%u) decode=%u resize-natif=%u store=%u",13,10,0
+szFmtPerf3 db "perf voies : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u placeholders=%u",13,10,0
+szFmtPerf4 db "perf decode us histo : <100:%u 100-500:%u 500-1k:%u 1-2.5k:%u 2.5-5k:%u 5-10k:%u 10-25k:%u >25k:%u",13,10,0
+szFmtPerf5 db "perf peinture : %u peintures (pleines=%u partielles=%u supprimees=%u), moy %u us, max %u us",13,10,0
+szFmtBilan db "bilan placeholders : total=%u raisons 0=%u 1=%u 2=%u 3=%u 4=%u 5=%u 6=%u 7=%u (1=ouverture 2=signature 3=decodeur 4=buffer 5=vignette 6=lecture 7=sans decodeur)",13,10,0
+szFmtBilanDetail0 db "bilan placeholders raison3 detail 0-7 : 0=%u 1=%u 2=%u 3=%u 4=%u 5=%u 6=%u 7=%u (0 inconnu 1 PNG signature 2 PNG chunk pre-IDAT tronque 3 PNG IEND sans IDAT 4 PNG IHDR court 5 PNG dims zero 6 PNG dim>65535 7 PNG >64Mpx)",13,10,0
+szFmtBilanDetail1 db "bilan placeholders raison3 detail 8-15 : 8=%u 9=%u 10=%u 11=%u 12=%u 13=%u 14=%u 15=%u (8 PNG entrelace 9 PNG type 10 PNG profondeur 11 PNG zlib 12 PNG inflate 13 PNG filtre 14 PNG EOF IDAT 15 PNG huffman)",13,10,0
+szFmtBilanDetail2 db "bilan placeholders raison3 detail 16-23 : 16=%u 17=%u 18=%u 19=%u 20=%u 21=%u 22=%u 23=%u (16 outCap 17 workCap 18 JPEG marqueur/EOI 19 JPEG segment 20 JPEG SOF/precision 21 JPEG dims/ncomp/sampling 22 JPEG DQT/DHT 23 JPEG SOS)",13,10,0
+szFmtBilanDetail3 db "bilan placeholders raison3 detail 24-31 : 24=%u 25=%u 26=%u 27=%u 28=%u 29=%u 30=%u 31=%u (24 JPEG scan 25 JPEG finition 26 GIF/autre 27 WebP sans decodeur 28 WebP conteneur 29 WebP chunk tronque 30 WebP VP8L en-tete 31 WebP VP8L decode)",13,10,0
+szBilanDetailFmts dq szFmtBilanDetail0,szFmtBilanDetail1,szFmtBilanDetail2,szFmtBilanDetail3
+szBilanExtHead db "bilan placeholders par extension : ",0
+szFmtBilanExt db ".%s=%u ",0
+szFmtBilanExtSans db "%s=%u ",0
+szFmtBilanAutres db "autres=%u ",0
+szFmtBilanDistinct db "(extensions distinctes>=%u)",13,10,0
+szSansExt db "(sans)",0
+szFmtTarget db "perf objectif 200/s : budget decode+cache+store <= 20000 us/vignette/thread (4 threads), mesure=%u us",13,10,0
+szFmtPerfRoute db "perf us/vignette par voie : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u",13,10,0
+szFmtPerfRate db "perf debit par voie vignettes/s : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u (4 threads, hors peinture)",13,10,0
+szFmtPerf db "perf : %u vignettes decodees, %u ms, %u vignettes/s, cache RAM ~%u Mio, premier affichage %u ms",13,10,0
+szFmtScan db "scan dossier : %s",13,10,0
+szFmtCount db "scan termine : %u reconnus, %u fichiers vus, %u dossiers, %u ms",13,10,0
+szFmtFirst db "premier fichier reconnu : %s",13,10,0
+szFmtRatio db "ratio premier fichier : %s source %ux%u vignette %ux%u route=%c",13,10,0
+szFmtScanErr db "scan erreur FindFirstFile code=%u motif=%s",13,10,0
+szNoFile db "aucun fichier reconnu dans ce dossier (affichage non recursif) : selectionnez un sous-dossier dans l'arbre a gauche",13,10,0
+szFmtWorkerStart db "worker %u demarre generation %u",13,10,0
+szFmtWorkerEnd db "worker %u termine generation %u",13,10,0
+szFmtWatch db "watchdog : generation=%u count=%u decodees=%u echecs=%u pretes=%u actifs=%u vis=%u-%u",13,10,0
+szFmtWatchBlocked db "watchdog BLOQUE : aucun progres depuis %u ms, actifs=%u (fichiers en cours ci-dessous)",13,10,0
+szFmtWatchThread db "watchdog thread %u index=%u depuis=%u ms fichier=%s",13,10,0
+szFmtCurrent db "en cours : generation=%u decodees=%u echecs=%u actifs=%u w0=#%d/%u ms w1=#%d/%u ms w2=#%d/%u ms w3=#%d/%u ms",13,10,0
+szFmtPerfPartial db "perf PARTIEL (%s) : %u decodees, %u echecs, sur %u reconnus, %u ms, %u vignettes/s (generation interrompue ou bloquee, bilan ci-dessous partiel)",13,10,0
+szMotifScan db "changement de dossier",0
+szMotifClose db "fermeture",0
+szMotifWatch db "watchdog bloque",0
+szFmtSvgStart db "svg debut : worker=%u index=%u taille=%u fichier=%s",13,10,0
+szWatchdogFail db "watchdog : ECHEC CreateThread, surveillance degradee",13,10,0
+szFmtEvict db "cache RAM : %u vignettes evincees, %u pretes, ~%u Mio (bornes %u vignettes / 160 Mio)",13,10,0
+szFmtDropped db "scan : capacite %u atteinte, %u images ignorees (degradation propre)",13,10,0
+szFmtLongPath db "scan : %u chemins >= 260 caracteres ignores (degradation propre)",13,10,0
+szFmtCacheFull db "cache disque : borne 512 Mio atteinte en session, stores suspendus (decodage continue)",13,10,0
+szFmtQuiesce db "scan : attente quiescence workers=%u peinture=%u avant reutilisation des entrees",13,10,0
+szScanFail db "scan : ECHEC CreateThread ScanThread, dossier non charge",13,10,0
+szWorkerFail db "scan : ECHEC CreateThread worker, decodage degrade",13,10,0
+szClose db "fermeture demandee : generation incrementee, workers arretes, log ferme proprement",13,10,0
+szFmtPaintFinal db "peinture finale generation %u : %u peintures, visibles peintes %u/%u pretes, decodees %u echecs %u",13,10,0
+szFmtPaintCells db "peinture cellules : premiere x=%u y=%u, derniere x=%u y=%u, gridStartX=%u, rcPaint %u,%u-%u,%u, partielle=%u",13,10,0
+szFmtPaintFail db "peinture : echec double buffer GDI erreur=%u client=%ux%u hdc=%u, retry timer 500 ms",13,10,0
+szCacheIndexVer db "v22"
+szExcBegin db "EXCEPTION debut (handler entre, detail suit)",0
+szExcHead db "EXCEPTION code=",0
+szExcAddr db " adresse=",0
+szExcMod db " moduleBase=",0
+szExcOff db " offset=",0
+szExcAcc db " acces=",0
+szExcThread db " thread=",0
+szExcSlot db " slot=",0
+szExcRip db " rip=",0
+szExcRsp db " rsp=",0
+szExcRax db " rax=",0
+szExcRcx db " rcx=",0
+szExcRdx db " rdx=",0
+szExcFile db " fichier=",0
+szExcTf db "EXCEPTION threadFile",0
+szStar db "\*",0
+szSlash db "\",0
+szDot db ".",0
+szDotDot db "..",0
+szOpen db "open",0
+szEmpty db 0
+; IID_IShellItemImageFactory {bcc18b79-ba16-442f-80c4-8a59c30c463b}
+iidShellImg dd 0xbcc18b79
+ dw 0xba16,0x442f
+ db 0x80,0xc4,0x8a,0x59,0xc3,0x0c,0x46,0x3b
+%include "formats.inc"
+
+section .bss
+alignb 64
+entries resb MAXENT*ENTRY_SIZE
+order resd MAXENT
+alignb 64
+hInst resq 1
+hwndMain resq 1
+hwndTree resq 1
+hwndGrid resq 1
+hwndStatus resq 1
+hwndNames resq 1
+hLog resq 1
+gdiToken resq 1
+count resd 1
+doneCount resd 1
+failCount resd 1
+queuePos resd 1
+queuePos2 resd 1
+visStart resd 1
+visEnd resd 1
+firstThumbMs resd 1
+cacheBytes resq 1
+decodeStart resq 1
+generation resd 1
+thumbSize resd 1
+scrollY resd 1
+selIndex resd 1
+scanMs resd 1
+voyantOn resd 1
+working resd 1
+curDir resb 260
+exeDir resb 260
+logPath resb 300
+threadFile resb 4*260
+threadIdx resd 4                ; index en cours par worker, -1 = libre
+threadBlockedIdx resd 4         ; dernier index signale bloque par worker
+alignb 8
+threadStartTick resq 4          ; GetTickCount64 de prise du fichier
+scanStart resq 1
+seenCount resd 1
+dirCount resd 1
+firstName resb 260
+gridRows resd 1
+gridCols resd 1
+gridStartX resd 1
+gridPageRows resd 1
+maxScrollY resd 1
+wheelRem resd 1
+backDC resq 1
+backBmp resq 1
+backOld resq 1
+backW resd 1
+backH resd 1
+thumbDC resq 1
+dirtyValid resd 1
+dirtyRect resd 4
+lastDone resd 1
+lastFail resd 1
+lastCount resd 1
+paintedW resd 1
+paintedH resd 1
+paintedCols resd 1
+logCols resd 1
+logRows resd 1
+logMax resd 1
+failLogCount resd 1
+failLogByReason resd 8 ; lignes echec journalisees par raison (max 16)
+; v18 instrumentation + cache + buffers par thread
+alignb 64
+statsStart:
+cntCache resd 1
+cntExif resd 1
+cntJpeg resd 1
+cntPng resd 1
+cntGif resd 1
+cntNative resd 1
+cacheHits resd 1
+cacheMiss resd 1
+cacheStores resd 1
+alignb 8
+usCache resq 1
+usDecode resq 1
+usStore resq 1
+usResize resq 1
+resizeCount resq 1
+paintCount resq 1
+paintUs resq 1
+paintMaxUs resq 1
+paintFullCount resq 1
+paintPartialCount resq 1
+paintSuppressed resq 1
+histo resq 8
+usRouteCache resq 1
+usRouteExif resq 1
+usRouteJpeg resq 1
+usRoutePng resq 1
+usRouteGif resq 1
+usRouteNative resq 1
+statsEnd:
+cacheReady resd 1
+cacheDiskBytes resq 1
+cacheDir resb 300
+; v20 serialisation generations + index cache RAM
+cacheIndexReady resd 1
+cacheIndexComplete resd 1
+cacheIndexCount resd 1
+scanLock resd 1
+reqLock resd 1
+workersActive resd 1
+paintActive resd 1
+scanQuiesce resd 1
+scanGen resd 1
+scanReqDir resb 260
+qpcFreq resq 1
+scanMtime resq 1
+selBrush resq 1
+alignb 64
+scratch resb 4*270336
+threadWorkPtr resq 4
+threadWorkCap resq 4
+threadPixPtr resq 4
+threadPixCap resq 4
+threadFileBufPtr resq 4
+threadFileBufCap resq 4
+alignb 64
+extHashPtr resq 1024
+extHashVal resd 1024
+extHashRoute resb 1024
+; v21 etat robustesse
+logLock resd 1
+excOnce resd 1
+excDone resd 1
+mainThreadId resd 1
+scanThreadId resd 1
+workerThreadIds resd 4
+readyCount resd 1
+activeDecode resd 1
+windowGen resd 1
+perfLogged resd 1
+svgClaimLog resd 1              ; debuts SVG journalises cette generation
+droppedCount resd 1
+longPathCount resd 1
+cacheStoreFullLogged resd 1
+paintFailLogged resd 1
+paintRetry resd 1
+needPaint resd 1
+paintForce resd 1
+visTerminalPainted resd 1
+paintedVisStart resd 1
+paintedVisEnd resd 1
+paintTick resd 1
+paintVisReady resd 1
+paintVisTotal resd 1
+finalPaintGen resd 1
+paintFirstX resd 1
+paintFirstY resd 1
+paintLastX resd 1
+paintLastY resd 1
+paintCellsLogged resd 1
+lastProgressVal resd 1
+alignb 8
+lastProgressTick resq 1
+lastWatchdogTick resq 1
+lastCurrentTick resq 1
+lastEvictLogTick resq 1
+excCode resq 1
+excAddr resq 1
+excCtx resq 1
+excLen resq 1
+excBuf resb 2048
+alignb 64
+cacheIndexKeys resq CACHE_INDEX_SIZE
+cacheIndexState resb CACHE_INDEX_SIZE
+
+section .text
+global WinMain
+
+; ---------------------------------------------------------------- log
+; LogLine(rcx=texte) : ecriture directe non bufferisee, serialisee par
+; spinlock (v21 : sans verrou, les WriteFile concurrents sur le meme
+; handle se partageaient le pointeur de fichier et des lignes etaient
+; ecrasees). Le handler d'exception ne prend JAMAIS ce verrou ; des
+; qu'une exception est en cours (excOnce), les logs normaux sont
+; abandonnes pour ne pas ecraser la ligne EXCEPTION.
+LogLine:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    mov [rbp-8],rcx
+    cmp qword [hLog],0
+    je .done
+    cmp dword [excOnce],0
+    jne .done
+.acquire:
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [logLock],edx
+    je .got
+    pause
+    jmp .acquire
+.got:
+    cmp dword [excOnce],0
+    jne .release
+    mov rcx,[rbp-8]
+    call lstrlenA
+    mov [rbp-16],rax
+    mov rcx,[hLog]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-16]
+    lea r9,[rbp-24]
+    mov qword [rsp+32],0
+    call WriteFile
+.release:
+    mov dword [logLock],0
+.done:
+    leave
+    ret
+
+; ATTENTION v3 : le buffer de sortie doit etre AU-DESSUS du shadow space
+; et des arguments pile (rsp+64 mini), sinon wsprintfA ecrase ses propres
+; arguments avec le texte produit (bug v2 : compteurs = fragments ASCII).
+; LogFmt2(rcx=format, rdx=val1, r8=val2) valeurs sauvees avant lea
+LogFmt2:
+    push rbp
+    mov rbp,rsp
+    sub rsp,672
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    lea rcx,[rbp-544]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-16]
+    mov r9,[rbp-24]
+    call wsprintfA
+    lea rcx,[rbp-544]
+    call LogLine
+    leave
+    ret
+
+; LogFmt4(rcx=format, rdx=v1, r8=v2, r9=v3, [rsp+32]=v4)
+LogFmt4:
+    push rbp
+    mov rbp,rsp
+    sub rsp,672
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,[rbp+48]
+    mov [rbp-40],rax
+    lea rcx,[rbp-544]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-16]
+    mov r9,[rbp-24]
+    mov rax,[rbp-32]
+    mov [rsp+32],rax
+    mov rax,[rbp-40]
+    mov [rsp+40],rax
+    call wsprintfA
+    lea rcx,[rbp-544]
+    call LogLine
+    leave
+    ret
+
+; LogFmt5(rcx=format, rdx=v1, r8=v2, r9=v3, [rsp+32]=v4, [rsp+40]=v5)
+LogFmt5:
+    push rbp
+    mov rbp,rsp
+    sub rsp,672
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,[rbp+48]
+    mov [rbp-40],rax
+    mov rax,[rbp+56]
+    mov [rbp-48],rax
+    lea rcx,[rbp-544]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-16]
+    mov r9,[rbp-24]
+    mov rax,[rbp-32]
+    mov [rsp+32],rax
+    mov rax,[rbp-40]
+    mov [rsp+40],rax
+    mov rax,[rbp-48]
+    mov [rsp+48],rax
+    call wsprintfA
+    lea rcx,[rbp-544]
+    call LogLine
+    leave
+    ret
+
+; LogFmt6(rcx=format, rdx=v1, r8=v2, r9=v3, [rsp+32]=v4,[rsp+40]=v5,[rsp+48]=v6,[rsp+56]=v7,[rsp+64]=v8,[rsp+72]=v9)
+LogFmt6:
+    push rbp
+    mov rbp,rsp
+    sub rsp,704
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,[rbp+48]
+    mov [rbp-40],rax
+    mov rax,[rbp+56]
+    mov [rbp-48],rax
+    mov rax,[rbp+64]
+    mov [rbp-56],rax
+    mov rax,[rbp+72]
+    mov [rbp-64],rax
+    mov rax,[rbp+80]
+    mov [rbp-72],rax
+    mov rax,[rbp+88]
+    mov [rbp-80],rax
+    mov rax,[rbp+96]
+    mov [rbp-88],rax
+    lea rcx,[rbp-576]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-16]
+    mov r9,[rbp-24]
+    mov rax,[rbp-32]
+    mov [rsp+32],rax
+    mov rax,[rbp-40]
+    mov [rsp+40],rax
+    mov rax,[rbp-48]
+    mov [rsp+48],rax
+    mov rax,[rbp-56]
+    mov [rsp+56],rax
+    mov rax,[rbp-64]
+    mov [rsp+64],rax
+    mov rax,[rbp-72]
+    mov [rsp+72],rax
+    mov rax,[rbp-80]
+    mov [rsp+80],rax
+    mov rax,[rbp-88]
+    mov [rsp+88],rax
+    call wsprintfA
+    lea rcx,[rbp-576]
+    call LogLine
+    leave
+    ret
+
+
+; LogFmt8(rcx=format, rdx=v1, r8=v2, r9=v3, [rsp+32..72]=v4..v8)
+LogFmt8:
+    push rbp
+    mov rbp,rsp
+    sub rsp,768
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,[rbp+48]
+    mov [rbp-40],rax
+    mov rax,[rbp+56]
+    mov [rbp-48],rax
+    mov rax,[rbp+64]
+    mov [rbp-56],rax
+    mov rax,[rbp+72]
+    mov [rbp-64],rax
+    mov rax,[rbp+80]
+    mov [rbp-72],rax
+    lea rcx,[rbp-640]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-16]
+    mov r9,[rbp-24]
+    mov rax,[rbp-32]
+    mov [rsp+32],rax
+    mov rax,[rbp-40]
+    mov [rsp+40],rax
+    mov rax,[rbp-48]
+    mov [rsp+48],rax
+    mov rax,[rbp-56]
+    mov [rsp+56],rax
+    mov rax,[rbp-64]
+    mov [rsp+64],rax
+    mov rax,[rbp-72]
+    mov [rsp+72],rax
+    call wsprintfA
+    lea rcx,[rbp-640]
+    call LogLine
+    leave
+    ret
+
+; LogFmt10(rcx=format, rdx=v1, r8=v2, r9=v3, [rsp+32..80]=v4..v10) v25
+LogFmt10:
+    push rbp
+    mov rbp,rsp
+    sub rsp,832
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,[rbp+48]
+    mov [rbp-40],rax
+    mov rax,[rbp+56]
+    mov [rbp-48],rax
+    mov rax,[rbp+64]
+    mov [rbp-56],rax
+    mov rax,[rbp+72]
+    mov [rbp-64],rax
+    mov rax,[rbp+80]
+    mov [rbp-72],rax
+    mov rax,[rbp+88]
+    mov [rbp-80],rax
+    mov rax,[rbp+96]
+    mov [rbp-88],rax
+    lea rcx,[rbp-704]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-16]
+    mov r9,[rbp-24]
+    mov rax,[rbp-32]
+    mov [rsp+32],rax
+    mov rax,[rbp-40]
+    mov [rsp+40],rax
+    mov rax,[rbp-48]
+    mov [rsp+48],rax
+    mov rax,[rbp-56]
+    mov [rsp+56],rax
+    mov rax,[rbp-64]
+    mov [rsp+64],rax
+    mov rax,[rbp-72]
+    mov [rsp+72],rax
+    mov rax,[rbp-80]
+    mov [rsp+80],rax
+    mov rax,[rbp-88]
+    mov [rsp+88],rax
+    call wsprintfA
+    lea rcx,[rbp-704]
+    call LogLine
+    leave
+    ret
+
+; LogFmt12(rcx=format, rdx=v1, r8=v2, r9=v3, [rsp+32..104]=v4..v12)
+; post-v29 : ligne "en cours" du watchdog (12 valeurs).
+LogFmt12:
+    push rbp
+    mov rbp,rsp
+    sub rsp,896
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,[rbp+48]
+    mov [rbp-40],rax
+    mov rax,[rbp+56]
+    mov [rbp-48],rax
+    mov rax,[rbp+64]
+    mov [rbp-56],rax
+    mov rax,[rbp+72]
+    mov [rbp-64],rax
+    mov rax,[rbp+80]
+    mov [rbp-72],rax
+    mov rax,[rbp+88]
+    mov [rbp-80],rax
+    mov rax,[rbp+96]
+    mov [rbp-88],rax
+    mov rax,[rbp+104]
+    mov [rbp-96],rax
+    mov rax,[rbp+112]
+    mov [rbp-104],rax
+    lea rcx,[rbp-768]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-16]
+    mov r9,[rbp-24]
+    mov rax,[rbp-32]
+    mov [rsp+32],rax
+    mov rax,[rbp-40]
+    mov [rsp+40],rax
+    mov rax,[rbp-48]
+    mov [rsp+48],rax
+    mov rax,[rbp-56]
+    mov [rsp+56],rax
+    mov rax,[rbp-64]
+    mov [rsp+64],rax
+    mov rax,[rbp-72]
+    mov [rsp+72],rax
+    mov rax,[rbp-80]
+    mov [rsp+80],rax
+    mov rax,[rbp-88]
+    mov [rsp+88],rax
+    mov rax,[rbp-96]
+    mov [rsp+96],rax
+    mov rax,[rbp-104]
+    mov [rsp+104],rax
+    call wsprintfA
+    lea rcx,[rbp-768]
+    call LogLine
+    leave
+    ret
+
+; ExcHandler v21 durci. Faiblesses v20 : wsprintfA + lstrlenA sur pile
+; (1152 o), toujours threadFile[0] quel que soit le thread fautif, aucun
+; module/offset/acces, et un second defaut dans le handler (pile
+; corrompue, debordement du buffer wsprintf par un %s non termine)
+; tuait le processus sans aucune ligne - exactement le symptome Camera.
+; v21 : buffer statique prealloue, formatage manuel borne, aucun verrou,
+; aucune allocation, aucun wsprintf/lstrlen, cadre pile minimal (192 o,
+; aide si stack overflow), garde de reentrance atomique, une seule
+; WriteFile non bufferisee + FlushFileBuffers. Ligne : code, adresse,
+; base module + offset (VirtualQuery), type/adresse d'acces si AV,
+; thread fautif + slot worker, registres RIP/RSP/RAX/RCX/RDX du
+; contexte, fichier courant du slot, puis les 4 threadFile.
+; Limite honnete : un fastfail (corruption de tas 0xC0000409) contourne
+; SetUnhandledExceptionFilter par construction Windows ; le watchdog
+; (fichiers en cours toutes les 5 s) couvre alors la localisation.
+; Helpers feuilles : registres volatils seulement, excLen borne a 2000.
+ExcAppendChar:                  ; al = caractere
+    mov rcx,[excLen]
+    cmp rcx,2000
+    jae .full
+    lea rdx,[excBuf]
+    mov [rdx+rcx],al
+    inc rcx
+    mov [excLen],rcx
+.full:
+    ret
+ExcAppendStr:                   ; rsi = chaine terminee par 0, max 300
+    xor ecx,ecx
+.loop:
+    cmp ecx,300
+    jae .done
+    movzx eax,byte [rsi+rcx]
+    test eax,eax
+    jz .done
+    cmp eax,13
+    je .done
+    cmp eax,10
+    je .done
+    push rcx
+    push rsi
+    call ExcAppendChar
+    pop rsi
+    pop rcx
+    inc rcx
+    jmp .loop
+.done:
+    ret
+ExcAppendHexVal:                ; rax = valeur, ecx = nombre de chiffres
+    mov r9,rax                  ; valeur preservee (volatile, aucun call
+    mov r8,rcx                  ; autre que ExcAppendChar qui garde r8/r9)
+    dec r8
+    shl r8,2                    ; decalage du chiffre de poids fort
+.loop:
+    mov rdx,r9
+    mov rcx,r8
+    shr rdx,cl
+    and edx,15
+    lea rcx,[szHexDigits]
+    movzx eax,byte [rcx+rdx]
+    call ExcAppendChar          ; ecrase rax/rcx/rdx seulement
+    sub r8,4
+    jns .loop
+    ret
+ExcAppendDec:                   ; rax = valeur non signee 32 bits
+    sub rsp,40
+    lea rsi,[rsp+32]
+    mov byte [rsi],0
+    mov ecx,10
+    test rax,rax
+    jnz .loop
+    dec rsi
+    mov byte [rsi],'0'
+    jmp .emit
+.loop:
+    test rax,rax
+    jz .emit
+    xor edx,edx
+    div rcx
+    add edx,'0'
+    dec rsi
+    mov [rsi],dl
+    jmp .loop
+.emit:
+    call ExcAppendStr
+    add rsp,40
+    ret
+ExcWriteBuf:                    ; v28 WriteFile+Flush excBuf, sans verrou
+    cmp qword [hLog],0
+    je .done
+    cmp qword [excLen],0
+    je .done
+    sub rsp,56
+    mov rcx,[hLog]
+    lea rdx,[excBuf]
+    mov r8,[excLen]
+    lea r9,[rsp+40]
+    mov qword [rsp+32],0
+    call WriteFile
+    mov rcx,[hLog]
+    call FlushFileBuffers
+    add rsp,56
+.done:
+    ret
+ExcHandler:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx             ; EXCEPTION_POINTERS*
+    ; garde de reentrance : un second defaut dans le handler sort
+    ; immediatement (la premiere ligne, si ecrite, reste la reference)
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [excOnce],edx
+    je .first
+    ; v28 : second defaut simultane : attendre que le premier thread
+    ; ecrive sa ligne EXCEPTION (excDone), borne ~2 s, au lieu de
+    ; ExitProcess immediat qui masquait la ligne (crash v27).
+    mov qword [rbp-56],200
+.waitfirst:
+    cmp dword [excDone],0
+    jne .giveup
+    mov ecx,10
+    call Sleep
+    dec qword [rbp-56]
+    jnz .waitfirst
+.giveup:
+    mov ecx,0xC0000005
+    call ExitProcess
+.first:
+    ; post-v29 : ligne minimale AVANT toute lecture de
+    ; EXCEPTION_POINTERS/RECORD : si le handler meurt ensuite
+    ; (pile, VirtualQuery, WriteFile), au moins cette ligne reste.
+    ; Le log est en FILE_APPEND_DATA + FILE_FLAG_WRITE_THROUGH :
+    ; chaque WriteFile est synchrone disque, aucun buffer a perdre.
+    mov qword [excLen],0
+    lea rsi,[szExcBegin]
+    call ExcAppendStr
+    mov eax,13
+    call ExcAppendChar
+    mov eax,10
+    call ExcAppendChar
+    call ExcWriteBuf
+    mov qword [excLen],0
+    mov rax,[rbp-8]
+    test rax,rax
+    jz .write
+    mov rax,[rax]               ; EXCEPTION_RECORD*
+    test rax,rax
+    jz .write
+    mov [rbp-16],rax
+    mov eax,[rax]
+    mov [excCode],rax
+    mov rax,[rbp-16]
+    mov rax,[rax+16]            ; ExceptionAddress
+    mov [excAddr],rax
+    mov rax,[rbp-8]
+    mov rax,[rax+8]             ; CONTEXT*
+    mov [excCtx],rax
+    lea rsi,[szExcHead]
+    call ExcAppendStr
+    mov rax,[excCode]
+    mov ecx,8
+    call ExcAppendHexVal
+    lea rsi,[szExcAddr]
+    call ExcAppendStr
+    mov rax,[excAddr]
+    mov ecx,16
+    call ExcAppendHexVal
+    ; v28 ligne minimale durable avant VirtualQuery (peut bloquer)
+    mov eax,13
+    call ExcAppendChar
+    mov eax,10
+    call ExcAppendChar
+    call ExcWriteBuf
+    mov qword [excLen],0
+    lea rsi,[szExcHead]
+    call ExcAppendStr
+    mov rax,[excCode]
+    mov ecx,8
+    call ExcAppendHexVal
+    lea rsi,[szExcAddr]
+    call ExcAppendStr
+    mov rax,[excAddr]
+    mov ecx,16
+    call ExcAppendHexVal
+    ; module : VirtualQuery(adresse) -> AllocationBase a +8
+    mov qword [rbp-24],0
+    mov rcx,[excAddr]
+    lea rdx,[rbp-128]           ; MEMORY_BASIC_INFORMATION (48 o)
+    mov r8,48
+    call VirtualQuery
+    test rax,rax
+    jz .nomod
+    mov rax,[rbp-128+8]
+    mov [rbp-24],rax
+.nomod:
+    lea rsi,[szExcMod]
+    call ExcAppendStr
+    mov rax,[rbp-24]
+    mov ecx,16
+    call ExcAppendHexVal
+    lea rsi,[szExcOff]
+    call ExcAppendStr
+    mov rax,[excAddr]
+    sub rax,[rbp-24]
+    mov ecx,16
+    call ExcAppendHexVal
+    ; acces fautif si NumberParameters >= 2 (AV : type + adresse)
+    mov rax,[rbp-16]
+    cmp dword [rax+24],2
+    jb .noacc
+    lea rsi,[szExcAcc]
+    call ExcAppendStr
+    mov rax,[rbp-16]
+    mov rax,[rax+32]            ; 0 lecture, 1 ecriture, 8 execution
+    cmp rax,1
+    je .accw
+    cmp rax,8
+    je .accx
+    mov eax,'R'
+    jmp .accemit
+.accw:
+    mov eax,'W'
+    jmp .accemit
+.accx:
+    mov eax,'X'
+.accemit:
+    call ExcAppendChar
+    mov eax,'@'
+    call ExcAppendChar
+    mov rax,[rbp-16]
+    mov rax,[rax+40]
+    mov ecx,16
+    call ExcAppendHexVal
+.noacc:
+    call GetCurrentThreadId
+    mov [rbp-32],rax
+    lea rsi,[szExcThread]
+    call ExcAppendStr
+    mov rax,[rbp-32]
+    call ExcAppendDec
+    ; slot : 0..3 worker, 8 scan, 9 principal, -1 inconnu
+    mov qword [rbp-40],-1
+    mov eax,[rbp-32]
+    cmp eax,[mainThreadId]
+    jne .notmain
+    mov qword [rbp-40],9
+.notmain:
+    cmp eax,[scanThreadId]
+    jne .notscan
+    mov qword [rbp-40],8
+.notscan:
+    xor ecx,ecx
+.slotloop:
+    cmp ecx,4
+    jae .slotdone
+    lea rax,[workerThreadIds]
+    mov eax,[rax+rcx*4]
+    cmp eax,[rbp-32]
+    jne .slotnext
+    mov [rbp-40],rcx
+.slotnext:
+    inc rcx
+    jmp .slotloop
+.slotdone:
+    lea rsi,[szExcSlot]
+    call ExcAppendStr
+    mov rax,[rbp-40]
+    cmp rax,0
+    jge .slotpos
+    mov eax,'-'
+    call ExcAppendChar
+    mov eax,'1'
+    call ExcAppendChar
+    jmp .regs
+.slotpos:
+    call ExcAppendDec
+.regs:
+    cmp qword [excCtx],0
+    je .file
+    lea rsi,[szExcRip]
+    call ExcAppendStr
+    mov rax,[excCtx]
+    mov rax,[rax+0xF8]          ; CONTEXT.Rip
+    mov ecx,16
+    call ExcAppendHexVal
+    lea rsi,[szExcRsp]
+    call ExcAppendStr
+    mov rax,[excCtx]
+    mov rax,[rax+0x98]          ; Rsp
+    mov ecx,16
+    call ExcAppendHexVal
+    lea rsi,[szExcRax]
+    call ExcAppendStr
+    mov rax,[excCtx]
+    mov rax,[rax+0x78]          ; Rax
+    mov ecx,16
+    call ExcAppendHexVal
+    lea rsi,[szExcRcx]
+    call ExcAppendStr
+    mov rax,[excCtx]
+    mov rax,[rax+0x80]          ; Rcx
+    mov ecx,16
+    call ExcAppendHexVal
+    lea rsi,[szExcRdx]
+    call ExcAppendStr
+    mov rax,[excCtx]
+    mov rax,[rax+0x88]          ; Rdx
+    mov ecx,16
+    call ExcAppendHexVal
+.file:
+    lea rsi,[szExcFile]
+    call ExcAppendStr
+    mov rax,[rbp-40]
+    cmp rax,0
+    jl .nofile
+    cmp rax,3
+    ja .nofile
+    imul rax,260
+    lea rsi,[threadFile]
+    add rsi,rax
+    call ExcAppendStr
+    jmp .allfiles
+.nofile:
+    mov eax,'-'
+    call ExcAppendChar
+.allfiles:
+    mov eax,13
+    call ExcAppendChar
+    mov eax,10
+    call ExcAppendChar
+    xor r10d,r10d
+.tfloop:
+    cmp r10d,4
+    jae .write
+    lea rsi,[szExcTf]
+    call ExcAppendStr
+    mov eax,r10d
+    add eax,'0'
+    call ExcAppendChar
+    mov eax,'='
+    call ExcAppendChar
+    mov rax,r10
+    imul rax,260
+    lea rsi,[threadFile]
+    add rsi,rax
+    push r10
+    call ExcAppendStr
+    pop r10
+    mov eax,13
+    call ExcAppendChar
+    mov eax,10
+    call ExcAppendChar
+    inc r10d
+    jmp .tfloop
+.write:
+    call ExcWriteBuf
+    mov dword [excDone],1
+.done:
+    xor eax,eax                 ; EXCEPTION_CONTINUE_SEARCH
+    leave
+    ret
+
+CpuCheck:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    mov [rbp-8],rbx
+    mov eax,7
+    xor ecx,ecx
+    cpuid
+    ; EBX: BMI1 bit3, AVX2 bit5, BMI2 bit8
+    mov eax,ebx
+    and eax,(1<<3)|(1<<5)|(1<<8)
+    cmp eax,(1<<3)|(1<<5)|(1<<8)
+    jne .no
+    mov eax,1
+    cpuid
+    ; ECX: SSE4.2 bit20, POPCNT23, AES25, OSXSAVE27, AVX28, F16C29, RDRAND30
+    mov eax,ecx
+    and eax,(1<<20)|(1<<23)|(1<<27)|(1<<28)
+    cmp eax,(1<<20)|(1<<23)|(1<<27)|(1<<28)
+    jne .no
+    xor ecx,ecx
+    xgetbv
+    and eax,6
+    cmp eax,6
+    jne .no
+    mov eax,0x80000001
+    cpuid
+    test ecx,1<<5
+    jz .no
+    mov rbx,[rbp-8]
+    mov eax,1
+    leave
+    ret
+.no:
+    mov rbx,[rbp-8]
+    xor eax,eax
+    leave
+    ret
+
+; ------------------------------------------------------------ utilitaires
+; StrCopyBounded(rcx=dst, rdx=src, r8=max)
+StrCopyBounded:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    call lstrcpynA
+    leave
+    ret
+
+; ---------------------------------------------------------------- v18 perf
+; NowUs -> rax microsecondes (QueryPerformanceCounter)
+NowUs:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    lea rcx,[rbp-16]
+    call QueryPerformanceCounter
+    cmp qword [qpcFreq],0
+    je .zero
+    mov rax,[rbp-16]
+    xor edx,edx
+    div qword [qpcFreq]
+    mov [rbp-24],rax
+    mov rax,rdx
+    mov rcx,1000000
+    mul rcx
+    div qword [qpcFreq]
+    mov rcx,[rbp-24]
+    imul rcx,1000000
+    add rax,rcx
+    leave
+    ret
+.zero:
+    xor eax,eax
+    leave
+    ret
+
+; ScratchBuf(rcx=entree) -> rax buffer 256 Kio du thread (tid en +340)
+ScratchBuf:
+    mov eax,[rcx+340]
+    and eax,3
+    imul rax,270336
+    lea rcx,[scratch]
+    add rax,rcx
+    ret
+
+; BuildExtHash : table de hachage des extensions (scan rapide)
+BuildExtHash:
+    push rbp
+    mov rbp,rsp
+    sub rsp,128
+    lea rax,[fmtTable]
+    mov [rbp-8],rax
+.loop:
+    mov rax,[rbp-8]
+    lea rcx,[fmtTableEnd]
+    cmp rax,rcx
+    jae .done
+    mov [rbp-16],rax
+    ; longueur + hash FNV-1a 32
+    mov eax,2166136261
+    mov [rbp-24],rax
+    xor r10d,r10d
+.hashloop:
+    mov rcx,[rbp-16]
+    movzx eax,byte [rcx+r10]
+    test eax,eax
+    jz .hashdone
+    xor [rbp-24],rax
+    mov rax,[rbp-24]
+    imul rax,16777619
+    mov [rbp-24],rax
+    inc r10
+    jmp .hashloop
+.hashdone:
+    mov [rbp-32],r10
+    mov rax,[rbp-24]
+    and eax,1023
+    mov [rbp-40],rax
+.probe:
+    lea rcx,[extHashPtr]
+    mov rax,[rbp-40]
+    cmp qword [rcx+rax*8],0
+    je .insert
+    inc qword [rbp-40]
+    and qword [rbp-40],1023
+    jmp .probe
+.insert:
+    lea rcx,[extHashPtr]
+    mov rax,[rbp-40]
+    mov rdx,[rbp-16]
+    mov [rcx+rax*8],rdx
+    lea rcx,[extHashVal]
+    mov rdx,[rbp-24]
+    mov [rcx+rax*4],edx
+    mov rcx,[rbp-16]
+    add rcx,[rbp-32]
+    movzx edx,byte [rcx+1]
+    lea rcx,[extHashRoute]
+    mov [rcx+rax],dl
+    mov rax,[rbp-32]
+    add rax,2
+    add [rbp-8],rax
+    jmp .loop
+.done:
+    leave
+    ret
+
+
+; ------------------------------------------------------------ index cache RAM v20
+; Table de hachage ouverte (adressage ouvert, sondage lineaire) des cles
+; presentes dans cache-vignettes\. Construite pendant l'enumeration unique
+; de PruneCache au demarrage, mise a jour apres chaque CacheStore reussi,
+; purge retire ses cles. Etats par slot : 0 vide, 1 occupe, 2 tombe
+; (purge), 3 reserve en cours d'insertion (publication atomique).
+; Consultation RAM avant tout acces disque : absent + index complet =>
+; miss sans CreateFile. Si la table sature (complet=0), repli disque v19.
+; Aucun nouvel import : instructions atomiques x86 uniquement.
+; CacheIndexSlot(rcx=cle) -> rax slot (feuille, volatils seulement)
+CacheIndexSlot:
+    mov rax,rcx
+    mov rdx,rcx
+    shr rdx,33
+    xor rax,rdx
+    mov rdx,rax
+    shr rdx,29
+    xor rax,rdx
+    and rax,CACHE_INDEX_MASK
+    ret
+
+; CacheIndexContains(rcx=cle) -> eax 1 present / 0 absent
+CacheIndexContains:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],rcx
+    call CacheIndexSlot
+    mov [rbp-16],rax
+    mov qword [rbp-24],0
+.loop:
+    cmp qword [rbp-24],CACHE_INDEX_SIZE
+    jae .absent
+    lea rcx,[cacheIndexState]
+    mov rax,[rbp-16]
+    movzx eax,byte [rcx+rax]
+    test eax,eax
+    jz .absent
+    cmp eax,1
+    jne .next
+    lea rcx,[cacheIndexKeys]
+    mov rax,[rbp-16]
+    mov rax,[rcx+rax*8]
+    cmp rax,[rbp-8]
+    je .present
+.next:
+    inc qword [rbp-16]
+    and qword [rbp-16],CACHE_INDEX_MASK
+    inc qword [rbp-24]
+    jmp .loop
+.present:
+    mov eax,1
+    leave
+    ret
+.absent:
+    xor eax,eax
+    leave
+    ret
+
+; CacheIndexInsert(rcx=cle) -> eax 1 nouveau / 0 deja present / -1 plein
+; Sursaut concurrent : reservation du slot par lock cmpxchg (etat 3),
+; ecriture de la cle, publication par lock xchg (etat 1). Un lecteur qui
+; croise un etat 3 continue son sondage : au pire faux negatif transitoire
+; (decodage refait), jamais faux positif.
+CacheIndexInsert:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],rcx
+    mov qword [rbp-48],0        ; v21 : borne anti-livelock
+.restart:
+    inc qword [rbp-48]
+    cmp qword [rbp-48],100000
+    jae .full
+    mov rcx,[rbp-8]
+    call CacheIndexSlot
+    mov [rbp-16],rax
+    mov qword [rbp-24],0
+    mov qword [rbp-32],-1
+.loop:
+    cmp qword [rbp-24],CACHE_INDEX_SIZE
+    jae .exhausted
+    lea rcx,[cacheIndexState]
+    mov rax,[rbp-16]
+    movzx eax,byte [rcx+rax]
+    test eax,eax
+    jz .claimempty
+    cmp eax,2
+    je .tomb
+    cmp eax,3
+    je .claimed
+    lea rcx,[cacheIndexKeys]
+    mov rax,[rbp-16]
+    mov rax,[rcx+rax*8]
+    cmp rax,[rbp-8]
+    je .already
+    jmp .next
+.tomb:
+    cmp qword [rbp-32],-1
+    jne .next
+    mov rax,[rbp-16]
+    mov [rbp-32],rax
+    jmp .next
+.claimed:
+    pause
+    jmp .restart
+.next:
+    inc qword [rbp-16]
+    and qword [rbp-16],CACHE_INDEX_MASK
+    inc qword [rbp-24]
+    jmp .loop
+.claimempty:
+    mov rax,[rbp-16]
+    cmp qword [rbp-32],-1
+    je .claim
+    mov rax,[rbp-32]
+    jmp .claim
+.exhausted:
+    cmp qword [rbp-32],-1
+    je .full
+    mov rax,[rbp-32]
+.claim:
+    mov [rbp-40],rax
+    lea rcx,[cacheIndexState]
+    add rcx,rax
+    movzx eax,byte [rcx]
+    mov dl,3
+    lock cmpxchg [rcx],dl
+    jne .restart
+    lea rcx,[cacheIndexKeys]
+    mov rax,[rbp-40]
+    mov rdx,[rbp-8]
+    mov [rcx+rax*8],rdx
+    lea rcx,[cacheIndexState]
+    add rcx,rax
+    mov al,1
+    lock xchg [rcx],al
+    lock inc dword [cacheIndexCount]
+    mov eax,1
+    leave
+    ret
+.already:
+    xor eax,eax
+    leave
+    ret
+.full:
+    mov dword [cacheIndexComplete],0
+    mov eax,-1
+    leave
+    ret
+
+; CacheIndexRemove(rcx=cle) -> eax 1 retire / 0 absent (purge demarrage)
+CacheIndexRemove:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],rcx
+    call CacheIndexSlot
+    mov [rbp-16],rax
+    mov qword [rbp-24],0
+.loop:
+    cmp qword [rbp-24],CACHE_INDEX_SIZE
+    jae .absent
+    lea rcx,[cacheIndexState]
+    mov rax,[rbp-16]
+    movzx eax,byte [rcx+rax]
+    test eax,eax
+    jz .absent
+    cmp eax,1
+    jne .next
+    lea rcx,[cacheIndexKeys]
+    mov rax,[rbp-16]
+    mov rax,[rcx+rax*8]
+    cmp rax,[rbp-8]
+    je .found
+.next:
+    inc qword [rbp-16]
+    and qword [rbp-16],CACHE_INDEX_MASK
+    inc qword [rbp-24]
+    jmp .loop
+.found:
+    lea rcx,[cacheIndexState]
+    mov rax,[rbp-16]
+    add rcx,rax
+    mov al,2
+    lock xchg [rcx],al
+    lock dec dword [cacheIndexCount]
+    mov eax,1
+    leave
+    ret
+.absent:
+    xor eax,eax
+    leave
+    ret
+
+; ParseCacheName(rcx=nom) -> rax cle, edx 1 si "16 hex .v18" exact sinon 0
+; Feuille, registres volatils seulement.
+ParseCacheName:
+    xor r10d,r10d
+    xor eax,eax
+.loop:
+    cmp r10d,16
+    jae .ext
+    movzx r8d,byte [rcx+r10]
+    cmp r8d,'0'
+    jb .bad
+    cmp r8d,'9'
+    jbe .digit
+    cmp r8d,'A'
+    jb .bad
+    cmp r8d,'F'
+    jbe .upper
+    cmp r8d,'a'
+    jb .bad
+    cmp r8d,'f'
+    ja .bad
+    lea r9d,[r8-('a'-10)]
+    jmp .mix
+.digit:
+    lea r9d,[r8-'0']
+    jmp .mix
+.upper:
+    lea r9d,[r8-('A'-10)]
+.mix:
+    shl rax,4
+    or rax,r9
+    inc r10d
+    jmp .loop
+.ext:
+    cmp dword [rcx+16],0x3831762E
+    jne .bad
+    cmp byte [rcx+20],0
+    jne .bad
+    mov edx,1
+    ret
+.bad:
+    xor eax,eax
+    xor edx,edx
+    ret
+
+; ------------------------------------------------------------ cache disque
+; Cle FNV-1a 64 : chemin minuscule + taille + date + taille vignette.
+; Fichier : en-tete 32 o (magic NV18, w, h, thumbSize) + BGRA brut.
+; Validation stricte magic/dimensions/taille exacte : un fichier partiel
+; ou perime est un miss, jamais une image fausse.
+CacheKey:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],rcx
+    mov rax,14695981039346656037
+    mov rcx,1099511628211
+    mov [rbp-16],rcx
+    mov r11,[rbp-8]
+    add r11,E_PATH
+    xor r10d,r10d
+.pathloop:
+    movzx edx,byte [r11+r10]
+    test edx,edx
+    jz .pathdone
+    cmp edx,'A'
+    jb .mix
+    cmp edx,'Z'
+    ja .mix
+    add edx,32
+.mix:
+    xor rax,rdx
+    imul rax,[rbp-16]
+    inc r10
+    jmp .pathloop
+.pathdone:
+    mov rdx,[rbp-8]
+    mov rdx,[rdx+E_SIZE]
+    mov ecx,8
+.mixsize:
+    xor al,dl
+    imul rax,[rbp-16]
+    shr rdx,8
+    dec ecx
+    jnz .mixsize
+    mov rdx,[rbp-8]
+    mov rdx,[rdx+24]
+    mov ecx,8
+.mixmtime:
+    xor al,dl
+    imul rax,[rbp-16]
+    shr rdx,8
+    dec ecx
+    jnz .mixmtime
+    mov edx,[thumbSize]
+    mov ecx,4
+.mixthumb:
+    xor al,dl
+    imul rax,[rbp-16]
+    shr rdx,8
+    dec ecx
+    jnz .mixthumb
+    leave
+    ret
+
+; CachePathKey(rcx=cle, rdx=buffer 320) v20 : hex manuel, aucun wsprintf
+CachePathKey:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-24],rcx
+    mov [rbp-16],rdx
+    mov [rbp-32],rsi
+    mov [rbp-40],rdi
+    mov rdi,[rbp-16]
+    lea rsi,[cacheDir]
+    xor ecx,ecx
+.copy:
+    movzx eax,byte [rsi+rcx]
+    test eax,eax
+    jz .copydone
+    mov [rdi+rcx],al
+    inc rcx
+    jmp .copy
+.copydone:
+    lea rdi,[rdi+rcx]
+    mov rax,[rbp-24]
+    mov r10d,15
+.hex:
+    mov rdx,rax
+    and edx,15
+    lea rcx,[szHexDigits]
+    movzx edx,byte [rcx+rdx]
+    mov [rdi+r10],dl
+    shr rax,4
+    dec r10d
+    jns .hex
+    lea rsi,[szCacheExt]
+    xor ecx,ecx
+.ext:
+    movzx eax,byte [rsi+rcx]
+    mov [rdi+rcx+16],al
+    test eax,eax
+    jz .done
+    inc rcx
+    jmp .ext
+.done:
+    mov rsi,[rbp-32]
+    mov rdi,[rbp-40]
+    leave
+    ret
+
+; BgraToBitmap(rcx=buf, edx=w, r8d=h) -> HBITMAP
+BgraToBitmap:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    lea rdi,[rbp-128]
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [rdi],ymm0
+    vmovdqu [rdi+32],ymm0
+    vzeroupper
+    mov dword [rdi],40
+    mov eax,[rbp-16]
+    mov [rdi+4],eax
+    mov eax,[rbp-24]
+    neg eax
+    mov [rdi+8],eax
+    mov word [rdi+12],1
+    mov word [rdi+14],32
+    xor ecx,ecx
+    call GetDC
+    mov [rbp-32],rax
+    test rax,rax
+    jz .fail
+    mov rcx,rax
+    mov edx,[rbp-16]
+    mov r8d,[rbp-24]
+    call CreateCompatibleBitmap
+    mov [rbp-40],rax
+    test rax,rax
+    jz .relfail
+    mov rcx,[rbp-32]
+    mov rdx,[rbp-40]
+    xor r8d,r8d
+    mov r9d,[rbp-24]
+    mov rax,[rbp-8]
+    mov [rsp+32],rax
+    lea rax,[rbp-128]
+    mov [rsp+40],rax
+    mov qword [rsp+48],0
+    call SetDIBits
+    mov [rbp-48],rax
+    mov rcx,[rbp-32]
+    xor edx,edx
+    call ReleaseDC
+    cmp qword [rbp-48],0
+    jne .dibok
+    mov rcx,[rbp-40]
+    call DeleteObject
+    xor eax,eax
+    leave
+    ret
+.dibok:
+    mov rax,[rbp-40]
+    leave
+    ret
+.relfail:
+    mov rcx,[rbp-32]
+    xor edx,edx
+    call ReleaseDC
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; CacheLoad(rcx=entree) -> HBITMAP ou 0
+; v19 : une seule ReadFile en-tete+pixels dans le scratch du thread.
+CacheLoad:
+    push rbp
+    mov rbp,rsp
+    sub rsp,640
+    mov [rbp-8],rcx
+    mov qword [rbp-16],0
+    cmp dword [cacheReady],0
+    je .fail
+    mov rcx,[rbp-8]
+    call CacheKey
+    mov [rbp-80],rax
+    cmp dword [cacheIndexReady],0
+    je .disk
+    cmp dword [cacheIndexComplete],0
+    je .disk
+    mov rcx,rax
+    call CacheIndexContains
+    test eax,eax
+    jz .fail
+.disk:
+    mov rcx,[rbp-80]
+    lea rdx,[rbp-400]
+    call CachePathKey
+    lea rcx,[rbp-400]
+    mov edx,GENERIC_READ
+    mov r8d,3
+    xor r9d,r9d
+    mov qword [rsp+32],OPEN_EXISTING
+    mov qword [rsp+40],0x08000000  ; FILE_FLAG_SEQUENTIAL_SCAN
+    mov qword [rsp+48],0
+    call CreateFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    je .fail
+    mov [rbp-16],rax
+    mov rcx,rax
+    lea rdx,[rbp-24]
+    call GetFileSizeEx
+    test eax,eax
+    jz .closefail
+    cmp qword [rbp-24],36
+    jb .closefail
+    cmp qword [rbp-24],262176
+    ja .closefail
+    mov rcx,[rbp-8]
+    call ScratchBuf
+    mov [rbp-64],rax
+    mov rcx,[rbp-16]
+    mov rdx,rax
+    mov r8,[rbp-24]
+    lea r9,[rbp-48]
+    mov qword [rsp+32],0
+    call ReadFile
+    test eax,eax
+    jz .closefail
+    mov rax,[rbp-24]
+    cmp [rbp-48],rax
+    jne .closefail
+    mov rcx,[rbp-16]
+    call CloseHandle
+    mov qword [rbp-16],0
+    mov rax,[rbp-64]
+    cmp dword [rax],0x3831564E
+    jne .fail
+    mov eax,[rax+4]
+    mov [rbp-32],rax
+    mov rax,[rbp-64]
+    mov eax,[rax+8]
+    mov [rbp-40],rax
+    cmp qword [rbp-32],1
+    jb .fail
+    cmp qword [rbp-32],256
+    ja .fail
+    cmp qword [rbp-40],1
+    jb .fail
+    cmp qword [rbp-40],256
+    ja .fail
+    mov rax,[rbp-64]
+    mov eax,[rax+12]
+    cmp eax,[thumbSize]
+    jne .fail
+    mov rax,[rbp-32]
+    imul rax,[rbp-40]
+    shl rax,2
+    add rax,32
+    cmp rax,[rbp-24]
+    jne .fail
+    mov rcx,[rbp-64]
+    add rcx,32
+    mov edx,[rbp-32]
+    mov r8d,[rbp-40]
+    call BgraToBitmap
+    test rax,rax
+    jz .fail
+    mov [rbp-72],rax
+    mov rcx,[rbp-8]
+    mov eax,[rbp-32]
+    mov [rcx+328],eax
+    mov eax,[rbp-40]
+    mov [rcx+332],eax
+    lock inc dword [cacheHits]
+    mov rax,[rbp-72]
+    leave
+    ret
+.closefail:
+    mov rcx,[rbp-16]
+    call CloseHandle
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; CacheStore(rcx=entree, rdx=HBITMAP ignore)
+; v19 : BGRA deja dans scratch+32 (MakeThumb), en-tete a scratch,
+; un seul WriteFile, aucun GetDIBits/GetObject/GetDC.
+CacheStore:
+    push rbp
+    mov rbp,rsp
+    sub rsp,640
+    mov [rbp-8],rcx
+    cmp dword [cacheReady],0
+    je .done
+    cmp qword [cacheDiskBytes],CACHE_DISK_MAX
+    jb .spaceok
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [cacheStoreFullLogged],edx
+    jne .done
+    lea rcx,[szFmtCacheFull]
+    call LogLine
+    jmp .done
+.spaceok:
+    mov rcx,[rbp-8]
+    mov eax,[rcx+328]
+    mov [rbp-24],rax
+    mov eax,[rcx+332]
+    mov [rbp-32],rax
+    cmp qword [rbp-24],1
+    jb .done
+    cmp qword [rbp-24],256
+    ja .done
+    cmp qword [rbp-32],1
+    jb .done
+    cmp qword [rbp-32],256
+    ja .done
+    mov rcx,[rbp-8]
+    call ScratchBuf
+    mov [rbp-40],rax
+    mov dword [rax],0x3831564E
+    mov ecx,[rbp-24]
+    mov [rax+4],ecx
+    mov ecx,[rbp-32]
+    mov [rax+8],ecx
+    mov ecx,[thumbSize]
+    mov [rax+12],ecx
+    mov qword [rax+16],0
+    mov qword [rax+24],0
+    mov rcx,[rbp-8]
+    call CacheKey
+    mov [rbp-16],rax
+    mov rcx,rax
+    lea rdx,[rbp-400]
+    call CachePathKey
+    lea rcx,[rbp-400]
+    mov edx,0x40000000
+    mov r8d,1
+    xor r9d,r9d
+    mov qword [rsp+32],2
+    mov qword [rsp+40],0x80
+    mov qword [rsp+48],0
+    call CreateFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    je .done
+    mov [rbp-64],rax
+    mov rax,[rbp-24]
+    imul rax,[rbp-32]
+    shl rax,2
+    add rax,32
+    mov [rbp-80],rax
+    mov rcx,[rbp-64]
+    mov rdx,[rbp-40]
+    mov r8,rax
+    lea r9,[rbp-72]
+    mov qword [rsp+32],0
+    call WriteFile
+    mov [rbp-48],rax
+    mov rcx,[rbp-64]
+    call CloseHandle
+    cmp qword [rbp-48],0
+    je .done
+    mov rax,[rbp-72]
+    cmp rax,[rbp-80]
+    jne .done
+    mov rcx,[rbp-16]
+    call CacheIndexInsert
+    lock inc dword [cacheStores]
+    test eax,eax
+    jz .done
+    mov rax,[rbp-80]
+    lock add [cacheDiskBytes],rax
+.done:
+    leave
+    ret
+
+; PruneCache : borne 512 Mio, purge approximative ordre d'enumeration
+PruneCache:
+    push rbp
+    mov rbp,rsp
+    sub rsp,2048
+    mov qword [rbp-8],0
+    mov qword [rbp-16],0
+    mov qword [rbp-24],0
+    mov dword [cacheIndexComplete],1
+    lea rcx,[rbp-1400]
+    lea rdx,[szFmtCachePattern]
+    lea r8,[cacheDir]
+    call wsprintfA
+    lea rcx,[rbp-1400]
+    lea rdx,[rbp-1024]
+    call FindFirstFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    je .log
+    mov [rbp-32],rax
+.countloop:
+    lea rax,[rbp-1024]
+    test dword [rax],FILE_ATTRIBUTE_DIRECTORY
+    jnz .countnext
+    inc qword [rbp-16]
+    mov eax,[rax+32]
+    mov edx,[rbp-1024+28]
+    shl rdx,32
+    or rax,rdx
+    add [rbp-8],rax
+    lea rcx,[rbp-1024+44]
+    call ParseCacheName
+    test edx,edx
+    jz .countnext
+    mov rcx,rax
+    call CacheIndexInsert
+.countnext:
+    mov rcx,[rbp-32]
+    lea rdx,[rbp-1024]
+    call FindNextFileA
+    test eax,eax
+    jnz .countloop
+    mov rcx,[rbp-32]
+    call FindClose
+    mov rax,[rbp-8]
+    mov [cacheDiskBytes],rax
+    cmp rax,536870912
+    jbe .log
+    lea rcx,[rbp-1400]
+    lea rdx,[rbp-1024]
+    call FindFirstFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    je .log
+    mov [rbp-32],rax
+.purgeloop:
+    cmp qword [rbp-8],402653184
+    jbe .purgedone
+    lea rax,[rbp-1024]
+    test dword [rax],FILE_ATTRIBUTE_DIRECTORY
+    jnz .purgenext
+    lea rcx,[rbp-1024+44]
+    call ParseCacheName
+    mov [rbp-40],rax
+    mov [rbp-48],rdx
+    lea rcx,[rbp-1720]
+    lea rdx,[szFmtCachePath]
+    lea r8,[cacheDir]
+    lea r9,[rbp-1024+44]
+    call wsprintfA
+    lea rcx,[rbp-1720]
+    call DeleteFileA
+    test eax,eax
+    jz .purgenext
+    cmp qword [rbp-48],0
+    je .purgeremoved
+    mov rcx,[rbp-40]
+    call CacheIndexRemove
+.purgeremoved:
+    inc qword [rbp-24]
+    lea rax,[rbp-1024]
+    mov eax,[rax+32]
+    mov edx,[rbp-1024+28]
+    shl rdx,32
+    or rax,rdx
+    sub [rbp-8],rax
+.purgenext:
+    mov rcx,[rbp-32]
+    lea rdx,[rbp-1024]
+    call FindNextFileA
+    test eax,eax
+    jnz .purgeloop
+.purgedone:
+    mov rcx,[rbp-32]
+    call FindClose
+    mov rax,[rbp-8]
+    mov [cacheDiskBytes],rax
+.log:
+    mov dword [cacheIndexReady],1
+    lea rcx,[szFmtCacheLog]
+    lea rdx,[cacheDir]
+    mov r8,[rbp-16]
+    mov rax,[rbp-8]
+    shr rax,20
+    mov r9,rax
+    mov rax,[rbp-24]
+    mov [rsp+32],rax
+    call LogFmt5
+    lea rcx,[szFmtCacheIndex]
+    mov edx,[cacheIndexCount]
+    mov r8d,CACHE_INDEX_SIZE
+    mov r9d,[cacheIndexComplete]
+    mov qword [rsp+32],0
+    call LogFmt4
+    leave
+    ret
+
+; RouteForName(rcx=nom) -> eax route 'N','G','S' ou 0 (hash, aucun appel
+; par extension candidate ; verification exacte sur collision)
+RouteForName:
+    push rbp
+    mov rbp,rsp
+    sub rsp,160
+    mov [rbp-8],rcx
+    xor edx,edx
+    mov [rbp-24],rdx
+.scan:
+    mov rcx,[rbp-8]
+    mov al,[rcx+rdx]
+    test al,al
+    jz .have
+    cmp al,'.'
+    jne .next
+    lea rax,[rdx+1]
+    mov [rbp-24],rax
+.next:
+    inc rdx
+    jmp .scan
+.have:
+    cmp qword [rbp-24],0
+    je .none
+    mov rax,[rbp-8]
+    add rax,[rbp-24]
+    mov [rbp-32],rax
+    lea rdi,[rbp-96]
+    mov rsi,[rbp-32]
+    xor ecx,ecx
+    mov eax,2166136261
+    mov [rbp-40],rax
+.copy:
+    cmp ecx,15
+    jae .copydone
+    mov al,[rsi+rcx]
+    test al,al
+    jz .copydone
+    cmp al,'A'
+    jb .store
+    cmp al,'Z'
+    ja .store
+    add al,32
+.store:
+    mov [rdi+rcx],al
+    movzx eax,al
+    xor [rbp-40],rax
+    mov rax,[rbp-40]
+    imul rax,16777619
+    mov [rbp-40],rax
+    inc rcx
+    jmp .copy
+.copydone:
+    test ecx,ecx
+    jz .none
+    mov byte [rdi+rcx],0
+    mov rax,[rbp-40]
+    and eax,1023
+    mov [rbp-48],rax
+    mov qword [rbp-56],0
+.probe:
+    cmp qword [rbp-56],1024
+    jae .none
+    lea rcx,[extHashPtr]
+    mov rax,[rbp-48]
+    cmp qword [rcx+rax*8],0
+    je .none
+    lea rcx,[extHashVal]
+    mov eax,[rcx+rax*4]
+    cmp eax,[rbp-40]
+    jne .probe_next
+    lea rcx,[rbp-96]
+    lea rdx,[extHashPtr]
+    mov rax,[rbp-48]
+    mov rdx,[rdx+rax*8]
+    call lstrcmpiA
+    test eax,eax
+    jnz .probe_next
+    lea rcx,[extHashRoute]
+    mov rax,[rbp-48]
+    movzx eax,byte [rcx+rax]
+    leave
+    ret
+.probe_next:
+    inc qword [rbp-48]
+    and qword [rbp-48],1023
+    inc qword [rbp-56]
+    jmp .probe
+.none:
+    xor eax,eax
+    leave
+    ret
+
+; AddFile(rcx=chemin complet, rdx=nom, r8d=route, r9=taille)
+AddFile:
+    push rbp
+    mov rbp,rsp
+    sub rsp,160
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-56],r9
+    mov eax,[generation]
+    cmp eax,[scanGen]
+    jne .done
+    mov eax,[count]
+    cmp eax,MAXENT
+    jb .room
+    inc dword [droppedCount]
+    jmp .done
+.room:
+    mov [rbp-32],rax
+    imul rax,ENTRY_SIZE
+    lea rcx,[entries]
+    add rcx,rax
+    mov [rbp-40],rcx
+    ; zero entree AVX2 : 384 o = 12 stores 32 o
+    vpxor ymm0,ymm0,ymm0
+    xor edx,edx
+.zero:
+    vmovdqu [rcx+rdx],ymm0
+    add rdx,32
+    cmp rdx,ENTRY_SIZE
+    jb .zero
+    vzeroupper
+    mov rcx,[rbp-40]
+    mov dword [rcx+E_STATE],0
+    mov eax,[rbp-24]
+    mov [rcx+E_ROUTE],eax
+    mov rax,[rbp-56]
+    mov [rcx+E_SIZE],rax
+    mov rcx,[rbp-40]
+    mov rax,[scanMtime]
+    mov [rcx+24],rax
+    lea rcx,[rcx+E_PATH]
+    mov rdx,[rbp-8]
+    mov r8,260
+    call lstrcpynA
+    ; offset du nom de base (peinture sans scan par cellule)
+    mov rcx,[rbp-40]
+    lea rsi,[rcx+E_PATH]
+    xor edx,edx
+    xor r10d,r10d
+.nameoff:
+    movzx eax,byte [rsi+r10]
+    test eax,eax
+    jz .nameoffdone
+    cmp eax,'\'
+    jne .nameoffnext
+    lea rdx,[r10+1]
+.nameoffnext:
+    inc r10
+    jmp .nameoff
+.nameoffdone:
+    mov rcx,[rbp-40]
+    mov [rcx+344],edx
+    inc dword [count]
+    mov eax,[count]
+    and eax,511
+    jnz .done
+    mov rcx,[hwndMain]
+    mov edx,WM_APP_SCAN_DONE
+    xor r8d,r8d
+    xor r9d,r9d
+    call PostMessageA
+.done:
+    leave
+    ret
+
+; ScanDir(rcx=dossier, edx=recursif, r8d=profondeur)
+; WIN32_FIND_DATAA = 592 o sur pile locale [rbp-1024]
+ScanDir:
+    push rbp
+    mov rbp,rsp
+    sub rsp,1632
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    cmp r8d,12
+    ja .done
+    ; motif = dossier + \* (borne : longueur verifiee avant copie)
+    mov rcx,[rbp-8]
+    call lstrlenA
+    test rax,rax
+    jz .done
+    cmp rax,256
+    jae .done
+    mov [rbp-56],rax            ; longueur dossier
+    lea rcx,[rbp-320]
+    mov rdx,[rbp-8]
+    mov r8,260
+    call lstrcpynA
+    lea rcx,[rbp-320]
+    mov rax,[rbp-56]
+    cmp byte [rcx+rax-1],'\'
+    je .star
+    mov byte [rcx+rax],'\'
+    inc rax
+.star:
+    mov byte [rcx+rax],'*'
+    mov byte [rcx+rax+1],0
+    lea rcx,[rbp-320]
+    lea rdx,[rbp-1024]
+    call FindFirstFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    jne .found
+    call GetLastError
+    lea rcx,[szFmtScanErr]
+    mov edx,eax
+    lea r8,[rbp-320]
+    call LogFmt2
+    jmp .done
+.found:
+    mov [rbp-32],rax
+.loop:
+    mov eax,[generation]
+    cmp eax,[scanGen]
+    jne .abortclose
+    lea rax,[rbp-1024]
+    lea rcx,[rax+44]
+    mov [rbp-40],rcx
+    mov rcx,[rbp-40]
+    lea rdx,[szDot]
+    call lstrcmpiA
+    test eax,eax
+    jz .next
+    mov rcx,[rbp-40]
+    lea rdx,[szDotDot]
+    call lstrcmpiA
+    test eax,eax
+    jz .next
+    ; chemin complet [rbp-1300], borne stricte < 260 (v21)
+    mov rcx,[rbp-40]
+    call lstrlenA
+    mov [rbp-64],rax            ; longueur nom
+    mov rax,[rbp-56]
+    lea rcx,[rbp-320]
+    cmp byte [rcx+rax-1],'\'
+    je .noslash
+    inc rax
+.noslash:
+    add rax,[rbp-64]
+    cmp rax,259
+    ja .toolong
+    lea rcx,[rbp-1300]
+    mov rdx,[rbp-8]
+    mov r8,260
+    call lstrcpynA
+    lea rcx,[rbp-1300]
+    mov rax,[rbp-56]
+    cmp byte [rcx+rax-1],'\'
+    je .catname
+    mov byte [rcx+rax],'\'
+    inc rax
+.catname:
+    lea rdi,[rcx+rax]
+    mov rsi,[rbp-40]
+    xor ecx,ecx
+.copyname:
+    movzx eax,byte [rsi+rcx]
+    mov [rdi+rcx],al
+    test eax,eax
+    jz .namedone
+    inc rcx
+    jmp .copyname
+.namedone:
+    jmp .havepath
+.toolong:
+    inc dword [longPathCount]
+    jmp .next
+.havepath:
+    lea rax,[rbp-1024]
+    mov eax,[rax]
+    test eax,FILE_ATTRIBUTE_DIRECTORY
+    jz .file
+    inc dword [dirCount]
+    jmp .next
+.file:
+    inc dword [seenCount]
+    mov rcx,[rbp-40]
+    call RouteForName
+    test eax,eax
+    jz .next
+    mov [rbp-48],rax
+    cmp dword [count],0
+    jne .notfirst
+    lea rcx,[firstName]
+    mov rdx,[rbp-40]
+    mov r8,260
+    call lstrcpynA
+.notfirst:
+    lea rax,[rbp-1024]
+    mov rcx,[rax+20]
+    mov [scanMtime],rcx
+    mov r9d,[rax+32]
+    mov eax,[rax+28]
+    shl rax,32
+    or r9,rax
+    lea rcx,[rbp-1300]
+    mov rdx,[rbp-40]
+    mov r8,[rbp-48]
+    call AddFile
+.next:
+    mov rcx,[rbp-32]
+    lea rdx,[rbp-1024]
+    call FindNextFileA
+    test eax,eax
+    jnz .loop
+.abortclose:
+    mov rcx,[rbp-32]
+    call FindClose
+.done:
+    leave
+    ret
+
+; ------------------------------------------------------------ vignettes
+; MakeThumb(rcx=BGRA, edx=w, r8d=h, r9=entree ou 0) -> rax HBITMAP
+; v17 : ratio strict, redimensionnement BILINEAIRE (plus de plus-proche-voisin)
+MakeThumb:
+    push rbp
+    mov rbp,rsp
+    sub rsp,4352
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-88],r9
+    cmp edx,0
+    jle .fail
+    cmp r8d,0
+    jle .fail
+    ; dimensions cible conserve ratio
+    mov eax,[thumbSize]
+    mov [rbp-32],rax
+    mov [rbp-40],rax
+    mov eax,[rbp-16]
+    cmp eax,[rbp-24]
+    jae .wide
+    mov eax,[thumbSize]
+    imul eax,[rbp-16]
+    xor edx,edx
+    div dword [rbp-24]
+    test eax,eax
+    jnz .setw
+    mov eax,1
+.setw:
+    mov [rbp-32],rax
+    jmp .alloc
+.wide:
+    mov eax,[thumbSize]
+    imul eax,[rbp-24]
+    xor edx,edx
+    div dword [rbp-16]
+    test eax,eax
+    jnz .seth
+    mov eax,1
+.seth:
+    mov [rbp-40],rax
+.alloc:
+    cmp qword [rbp-88],0
+    je .nodims
+    mov rcx,[rbp-88]
+    mov eax,[rbp-16]
+    mov [rcx+320],eax
+    mov eax,[rbp-24]
+    mov [rcx+324],eax
+    mov eax,[rbp-32]
+    mov [rcx+328],eax
+    mov eax,[rbp-40]
+    mov [rcx+332],eax
+.nodims:
+    call NowUs
+    mov [rbp-264],rax
+    cmp qword [rbp-88],0
+    je .valloc
+    mov rcx,[rbp-88]
+    call ScratchBuf
+    add rax,32                     ; v19 : place en-tete cache, store 1 WriteFile
+    mov [rbp-56],rax
+    jmp .resize
+.valloc:
+    mov rax,[rbp-32]
+    imul rax,[rbp-40]
+    shl rax,2
+    mov [rbp-48],rax
+    xor ecx,ecx
+    mov rdx,rax
+    mov r8,MEM_COMMIT|MEM_RESERVE
+    mov r9,PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jz .fail
+    mov [rbp-56],rax
+.resize:
+    ; v19 : identite = copie AVX2 ; sinon table X precalculee une fois
+    ; (plus aucune division par pixel) + bilineaire SWAR B/R packes.
+    ; Meme geometrie centres alignes et correction bandes v18 :
+    ; ligne du bas ponderee fy, ligne du haut (256-fy).
+    mov rax,[rbp-16]
+    cmp rax,[rbp-32]
+    jne .table
+    mov rax,[rbp-24]
+    cmp rax,[rbp-40]
+    jne .table
+    mov rsi,[rbp-8]
+    mov rdi,[rbp-56]
+    mov rcx,[rbp-32]
+    imul rcx,[rbp-40]
+    shl rcx,2
+    xor eax,eax
+.idcopy:
+    lea rdx,[rax+32]
+    cmp rdx,rcx
+    ja .idtail
+    vmovdqu ymm0,[rsi+rax]
+    vmovdqu [rdi+rax],ymm0
+    add rax,32
+    jmp .idcopy
+.idtail:
+    cmp rax,rcx
+    jae .iddone
+    mov edx,[rsi+rax]
+    mov [rdi+rax],edx
+    add rax,4
+    jmp .idtail
+.iddone:
+    vzeroupper
+    jmp .ydone
+.table:
+    ; table X a rbp-4096 : x0 dword[256], x1 dword[256] @+1024, fx dword[256] @+2048
+    xor r11d,r11d
+.xtab:
+    cmp r11,[rbp-32]
+    jae .xtabdone
+    mov rax,r11
+    lea rax,[rax*2+1]
+    imul rax,[rbp-16]
+    shl rax,7
+    xor edx,edx
+    div qword [rbp-32]
+    sub rax,128
+    jns .xtpos
+    xor eax,eax
+.xtpos:
+    mov rcx,[rbp-16]
+    dec rcx
+    shl rcx,8
+    cmp rax,rcx
+    jbe .xtok
+    mov rax,rcx
+.xtok:
+    mov rcx,rax
+    shr rcx,8
+    lea rdx,[rbp-4096]
+    mov [rdx+r11*4],ecx
+    and eax,255
+    mov [rdx+r11*4+2048],eax
+    lea rax,[rcx+1]
+    cmp rax,[rbp-16]
+    jb .xt1ok
+    mov rax,[rbp-16]
+    dec rax
+.xt1ok:
+    mov [rdx+r11*4+1024],eax
+    inc r11
+    jmp .xtab
+.xtabdone:
+    xor r10d,r10d                  ; y
+.yloop:
+    cmp r10,[rbp-40]
+    jae .ydone
+    mov rax,r10
+    lea rax,[rax*2+1]
+    imul rax,[rbp-24]
+    shl rax,7
+    xor edx,edx
+    div qword [rbp-40]
+    sub rax,128
+    jns .ypos
+    xor eax,eax
+.ypos:
+    mov rcx,[rbp-24]
+    dec rcx
+    shl rcx,8
+    cmp rax,rcx
+    jbe .yok
+    mov rax,rcx
+.yok:
+    mov rcx,rax
+    shr rcx,8
+    mov [rbp-112],rcx              ; y0
+    and eax,255
+    mov [rbp-128],rax              ; fy
+    lea rax,[rcx+1]
+    cmp rax,[rbp-24]
+    jb .y1ok
+    mov rax,[rbp-24]
+    dec rax
+.y1ok:
+    mov [rbp-120],rax              ; y1
+    mov rsi,[rbp-8]
+    mov rax,[rbp-112]
+    imul rax,[rbp-16]
+    lea r8,[rsi+rax*4]             ; ligne src y0
+    mov rax,[rbp-120]
+    imul rax,[rbp-16]
+    lea r9,[rsi+rax*4]             ; ligne src y1
+    mov rax,r10
+    imul rax,[rbp-32]
+    mov rdi,[rbp-56]
+    lea rcx,[rdi+rax*4]            ; ligne dst
+    mov [rbp-136],rcx
+    xor r11d,r11d                  ; x
+.xloop:
+    cmp r11,[rbp-32]
+    jae .xdone
+    lea rdx,[rbp-4096]
+    mov eax,[rdx+r11*4]            ; x0
+    mov esi,[rdx+r11*4+1024]       ; x1
+    mov edi,[rdx+r11*4+2048]       ; fx
+    ; coins
+    mov edx,[r8+rax*4]             ; p00
+    mov [rbp-160],rdx
+    mov edx,[r8+rsi*4]             ; p10
+    mov [rbp-168],rdx
+    mov edx,[r9+rax*4]             ; p01
+    mov [rbp-176],rdx
+    mov edx,[r9+rsi*4]             ; p11
+    mov [rbp-184],rdx
+    ; horizontal haut B/R packes
+    mov eax,[rbp-160]
+    and eax,0x00FF00FF
+    mov edx,256
+    sub edx,edi
+    imul eax,edx
+    mov esi,[rbp-168]
+    and esi,0x00FF00FF
+    imul esi,edi
+    add eax,esi
+    add eax,0x00800080
+    shr eax,8
+    and eax,0x00FF00FF
+    mov [rbp-200],rax              ; BR haut
+    mov eax,[rbp-176]
+    and eax,0x00FF00FF
+    imul eax,edx
+    mov esi,[rbp-184]
+    and esi,0x00FF00FF
+    imul esi,edi
+    add eax,esi
+    add eax,0x00800080
+    shr eax,8
+    and eax,0x00FF00FF
+    mov [rbp-208],rax              ; BR bas
+    ; vertical B/R
+    mov rax,[rbp-128]              ; fy
+    mov edx,256
+    sub edx,eax
+    mov eax,[rbp-200]
+    imul eax,edx
+    mov esi,[rbp-208]
+    imul esi,[rbp-128]
+    add eax,esi
+    add eax,0x00800080
+    shr eax,8
+    and eax,0x00FF00FF
+    mov [rbp-192],rax
+    ; G scalaire
+    mov eax,[rbp-160]
+    shr eax,8
+    and eax,255
+    mov edx,256
+    sub edx,edi
+    imul eax,edx
+    mov esi,[rbp-168]
+    shr esi,8
+    and esi,255
+    imul esi,edi
+    add eax,esi
+    add eax,128
+    shr eax,8
+    mov [rbp-200],rax
+    mov eax,[rbp-176]
+    shr eax,8
+    and eax,255
+    imul eax,edx
+    mov esi,[rbp-184]
+    shr esi,8
+    and esi,255
+    imul esi,edi
+    add eax,esi
+    add eax,128
+    shr eax,8
+    mov edx,256
+    sub rdx,[rbp-128]
+    imul rax,[rbp-128]
+    mov rsi,[rbp-200]
+    imul rsi,rdx
+    add rax,rsi
+    add rax,128
+    shr rax,8
+    shl eax,8
+    or rax,[rbp-192]
+    or eax,0xFF000000
+    mov rcx,[rbp-136]
+    mov [rcx+r11*4],eax
+    inc r11
+    jmp .xloop
+.xdone:
+    inc r10
+    jmp .yloop
+.ydone:
+    call NowUs
+    sub rax,[rbp-264]
+    lock add [usResize],rax
+    lock inc qword [resizeCount]
+    ; BITMAPINFO a [rbp-256]
+    lea rdi,[rbp-256]
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [rdi],ymm0
+    vmovdqu [rdi+32],ymm0
+    vzeroupper
+    mov dword [rdi],40
+    mov eax,[rbp-32]
+    mov [rdi+4],eax
+    mov eax,[rbp-40]
+    neg eax
+    mov [rdi+8],eax
+    mov word [rdi+12],1
+    mov word [rdi+14],32
+    xor ecx,ecx
+    call GetDC
+    mov [rbp-72],rax
+    test rax,rax
+    jz .dcfail
+    mov rcx,rax
+    mov edx,[rbp-32]
+    mov r8d,[rbp-40]
+    call CreateCompatibleBitmap
+    mov [rbp-80],rax
+    test rax,rax
+    jz .cleanup
+    mov rcx,[rbp-72]
+    mov rdx,[rbp-80]
+    xor r8d,r8d
+    mov r9d,[rbp-40]
+    mov rax,[rbp-56]
+    mov [rsp+32],rax
+    lea rax,[rbp-256]
+    mov [rsp+40],rax
+    mov qword [rsp+48],0
+    call SetDIBits
+    test eax,eax
+    jnz .cleanup
+    mov rcx,[rbp-80]
+    call DeleteObject
+    mov qword [rbp-80],0
+.cleanup:
+    mov rcx,[rbp-72]
+    xor edx,edx
+    call ReleaseDC
+    cmp qword [rbp-88],0
+    jne .noscratchfree
+    mov rcx,[rbp-56]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+.noscratchfree:
+    mov rax,[rbp-80]
+    leave
+    ret
+.dcfail:
+    cmp qword [rbp-88],0
+    jne .fail
+    mov rcx,[rbp-56]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; ReadWhole(rcx=chemin, rdx=ptr taille) -> rax buffer ou 0
+ReadWhole:
+    push rbp
+    mov rbp,rsp
+    sub rsp,160
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov rcx,[rbp-8]
+    mov edx,GENERIC_READ
+    mov r8,FILE_SHARE_READ
+    xor r9d,r9d
+    mov qword [rsp+32],OPEN_EXISTING
+    mov qword [rsp+40],0
+    mov qword [rsp+48],0
+    call CreateFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    je .fail
+    mov [rbp-24],rax
+    mov rcx,rax
+    lea rdx,[rbp-32]
+    extern GetFileSizeEx
+    call GetFileSizeEx
+    test eax,eax
+    jz .closefail
+    mov rax,[rbp-32]
+    cmp rax,67108864
+    ja .closefail
+    test rax,rax
+    jz .closefail
+    mov rcx,[rbp-16]
+    mov [rcx],rax
+    xor ecx,ecx
+    mov rdx,[rbp-32]
+    mov r8,MEM_COMMIT|MEM_RESERVE
+    mov r9,PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jz .closefail
+    mov [rbp-40],rax
+    mov rcx,[rbp-24]
+    mov rdx,rax
+    mov r8,[rbp-32]
+    lea r9,[rbp-48]
+    mov qword [rsp+32],0
+    call ReadFile
+    mov [rbp-56],rax
+    mov rcx,[rbp-24]
+    call CloseHandle
+    cmp qword [rbp-56],0
+    je .freefail
+    mov rax,[rbp-40]
+    leave
+    ret
+.freefail:
+    mov rcx,[rbp-40]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+.fail:
+    xor eax,eax
+    leave
+    ret
+.closefail:
+    mov rcx,[rbp-24]
+    call CloseHandle
+    xor eax,eax
+    leave
+    ret
+
+; DecodeNative(rcx=entree) -> rax HBITMAP ou 0 (BMP/PPM/PGM/TGA/QOI)
+DecodeNative:
+    push rbp
+    mov rbp,rsp
+    sub rsp,256
+    mov [rbp-8],rcx
+    lea rcx,[rcx+E_PATH]
+    lea rdx,[rbp-16]
+    call ReadWhole
+    test rax,rax
+    jz .fail
+    mov [rbp-24],rax
+    mov rax,[rbp-8]
+    lea rcx,[rax+E_PATH]
+    call RouteForName
+    ; dispatch par signature, extension en secours pour .gra/.iaf
+    ; (en-tete Pi a offset variable selon le commentaire)
+    mov rax,[rbp-8]
+    lea rcx,[rax+E_PATH]
+    mov [rbp-104],rcx
+    call lstrlenA
+    cmp rax,4
+    jb .extdone
+    mov rcx,[rbp-104]
+    lea rcx,[rcx+rax-4]
+    cmp byte [rcx],'.'
+    jne .extdone
+    movzx eax,byte [rcx+1]
+    or eax,0x20
+    cmp eax,'g'
+    jne .extiaf
+    movzx eax,byte [rcx+2]
+    or eax,0x20
+    cmp eax,'r'
+    jne .extdone
+    movzx eax,byte [rcx+3]
+    or eax,0x20
+    cmp eax,'a'
+    je .gra
+    jmp .extdone
+.extiaf:
+    cmp eax,'i'
+    jne .extdone
+    movzx eax,byte [rcx+2]
+    or eax,0x20
+    cmp eax,'a'
+    jne .extdone
+    movzx eax,byte [rcx+3]
+    or eax,0x20
+    cmp eax,'f'
+    je .iafcheck
+.extdone:
+    cmp qword [rbp-16],96
+    jb .notti
+    mov rax,[rbp-24]
+    cmp dword [rax],0x49542A2A
+    je .ti
+.notti:
+    mov rax,[rbp-24]
+    cmp dword [rax+34],0x5453414A
+    je .gra
+.iafcheck:
+    mov rax,[rbp-24]
+    cmp qword [rax],0
+    jne .notiaf
+    mov eax,[rax+8]
+    cmp rax,[rbp-16]
+    jbe .notiaf
+    cmp eax,67108864
+    ja .notiaf
+    ; IAF : en-tete 12 octets (8 zeros + taille decompressee), flux LZSS
+    ; type Okumura, contenu = BMP. Voir README v9.
+    mov [rbp-104],rax
+    mov rcx,[rbp-24]
+    add rcx,12
+    mov rdx,[rbp-16]
+    sub rdx,12
+    mov r8,[rbp-104]
+    call LzssDecompress
+    test rax,rax
+    jz .failfree
+    mov [rbp-112],rax
+    mov rcx,[rbp-24]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+    mov rax,[rbp-112]
+    mov [rbp-24],rax
+    mov rax,[rbp-104]
+    mov [rbp-16],rax
+.notiaf:
+    mov rax,[rbp-24]
+    cmp word [rax],0x4D42
+    je .bmp
+    cmp word [rax],0x3650
+    je .ppm
+    cmp word [rax],0x3550
+    je .ppm
+    cmp dword [rax],0x66696F71
+    je .qoi
+    jmp .tga
+.bmp:
+    mov rax,[rbp-24]
+    mov eax,[rax+10]
+    mov [rbp-32],rax
+    mov rax,[rbp-24]
+    mov eax,[rax+18]
+    mov [rbp-40],rax
+    mov rax,[rbp-24]
+    mov eax,[rax+22]
+    mov [rbp-48],rax
+    mov qword [rbp-56],0
+    cmp qword [rbp-48],0
+    jge .bmpbpp
+    neg qword [rbp-48]
+    mov qword [rbp-56],1
+.bmpbpp:
+    mov rax,[rbp-24]
+    movzx eax,word [rax+28]
+    mov [rbp-64],rax
+    cmp eax,24
+    je .bmpok
+    cmp eax,32
+    je .bmpok
+    cmp eax,8
+    je .bmpok
+    jmp .failfree
+.bmpok:
+    call AllocPixels
+    test rax,rax
+    jz .failfree
+    mov [rbp-72],rax
+    xor r10d,r10d
+.bmpy:
+    cmp r10,[rbp-48]
+    jae .make
+    mov rax,r10
+    cmp qword [rbp-56],0
+    jne .bmpsrc
+    mov rax,[rbp-48]
+    dec rax
+    sub rax,r10
+.bmpsrc:
+    mov [rbp-80],rax
+    ; stride source aligne 4
+    mov rax,[rbp-40]
+    imul rax,[rbp-64]
+    add rax,31
+    shr rax,5
+    shl rax,2
+    imul rax,[rbp-80]
+    add rax,[rbp-32]
+    add rax,[rbp-24]
+    mov [rbp-88],rax
+    xor r11d,r11d
+.bmpx:
+    cmp r11,[rbp-40]
+    jae .bmpxdone
+    cmp qword [rbp-64],8
+    je .bmp8
+    mov rax,[rbp-64]
+    shr rax,3
+    imul rax,r11
+    add rax,[rbp-88]
+    mov ecx,[rax]
+    cmp qword [rbp-64],24
+    jne .bmpstore
+    or ecx,0xFF000000
+    jmp .bmpstore
+.bmp8:
+    mov rax,[rbp-88]
+    movzx eax,byte [rax+r11]
+    ; palette BGRA a buffer+14+taille DIB (54 en general)
+    mov rcx,[rbp-24]
+    mov edx,[rcx+14]
+    lea rcx,[rcx+rdx+14]
+    mov ecx,[rcx+rax*4]
+    or ecx,0xFF000000
+.bmpstore:
+    mov rax,r10
+    imul rax,[rbp-40]
+    add rax,r11
+    mov rdi,[rbp-72]
+    mov [rdi+rax*4],ecx
+    inc r11
+    jmp .bmpx
+.bmpxdone:
+    inc r10
+    jmp .bmpy
+.ppm:
+    ; P6/P5 : entete texte, maxval 255 suppose
+    mov rax,[rbp-24]
+    movzx eax,word [rax]
+    mov [rbp-56],rax
+    lea rax,[rbp-24]
+    ; parseur simple : 3 entiers apres magic
+    mov rsi,[rbp-24]
+    add rsi,2
+    mov [rbp-88],rsi
+    call ParseInt
+    mov [rbp-40],rax
+    call ParseInt
+    mov [rbp-48],rax
+    call ParseInt
+    mov rax,[rbp-88]
+    inc rax
+    mov [rbp-32],rax
+    call AllocPixels
+    test rax,rax
+    jz .failfree
+    mov [rbp-72],rax
+    mov rax,[rbp-40]
+    imul rax,[rbp-48]
+    mov [rbp-80],rax
+    xor r10d,r10d
+.ppml:
+    cmp r10,[rbp-80]
+    jae .make
+    mov rsi,[rbp-32]
+    cmp qword [rbp-56],0x3650
+    je .ppmrgb
+    movzx eax,byte [rsi+r10]
+    mov ecx,eax
+    shl ecx,8
+    or ecx,eax
+    shl ecx,8
+    or ecx,eax
+    or ecx,0xFF000000
+    jmp .ppmstore
+.ppmrgb:
+    lea rax,[r10+r10*2]
+    movzx ecx,byte [rsi+rax]
+    shl ecx,16
+    movzx edx,byte [rsi+rax+1]
+    shl edx,8
+    or ecx,edx
+    movzx edx,byte [rsi+rax+2]
+    or ecx,edx
+    or ecx,0xFF000000
+.ppmstore:
+    mov rdi,[rbp-72]
+    mov [rdi+r10*4],ecx
+    inc r10
+    jmp .ppml
+.qoi:
+    mov rax,[rbp-24]
+    mov eax,[rax+4]
+    bswap eax
+    mov [rbp-40],rax
+    mov rax,[rbp-24]
+    mov eax,[rax+8]
+    bswap eax
+    mov [rbp-48],rax
+    call AllocPixels
+    test rax,rax
+    jz .failfree
+    mov [rbp-72],rax
+    call DecodeQoi
+    test eax,eax
+    jz .failpix
+    jmp .make
+.tga:
+    mov rax,[rbp-24]
+    movzx eax,byte [rax+2]
+    cmp eax,2
+    je .tgaok
+    cmp eax,3
+    je .tgaok
+    cmp eax,10
+    je .tgaok
+    jmp .failfree
+.tgaok:
+    mov [rbp-56],rax
+    mov rax,[rbp-24]
+    movzx eax,word [rax+12]
+    mov [rbp-40],rax
+    mov rax,[rbp-24]
+    movzx eax,word [rax+14]
+    mov [rbp-48],rax
+    mov rax,[rbp-24]
+    movzx eax,byte [rax+16]
+    mov [rbp-64],rax
+    cmp eax,24
+    je .tgabpp
+    cmp eax,32
+    je .tgabpp
+    cmp eax,8
+    je .tgabpp
+    jmp .failfree
+.tgabpp:
+    mov rax,[rbp-24]
+    movzx eax,byte [rax]
+    add rax,18
+    add rax,[rbp-24]
+    mov [rbp-32],rax
+    call AllocPixels
+    test rax,rax
+    jz .failfree
+    mov [rbp-72],rax
+    call DecodeTga
+    test eax,eax
+    jz .failpix
+    jmp .make
+.gra:
+    ; Format Pi (JAST .GRA) : commentaire termine par 1a, bourrage,
+    ; en-tete au premier 00 : +1 mode, +2 ratio, +4 profondeur (4=16c),
+    ; +5 nom compresseur, +9 longueur specifique BE, puis largeur BE,
+    ; hauteur BE, palette 16 triplets RGB (nibble haut), flux Pi.
+    mov rsi,[rbp-24]
+    mov rcx,[rbp-16]
+    cmp rcx,0x170
+    jbe .gra_scan1
+    mov rcx,0x170
+.gra_scan1:
+    xor r10d,r10d
+.gra_find1a:
+    cmp r10,rcx
+    jae .failfree
+    cmp byte [rsi+r10],0x1A
+    je .gra_found1a
+    inc r10
+    jmp .gra_find1a
+.gra_found1a:
+    inc r10
+.gra_find00:
+    cmp r10,[rbp-16]
+    jae .failfree
+    cmp byte [rsi+r10],0
+    je .gra_hdr
+    inc r10
+    jmp .gra_find00
+.gra_hdr:
+    mov [rbp-104],r10
+    lea rax,[rsi+r10]
+    movzx eax,byte [rax+4]
+    cmp eax,4
+    je .gra_depthok
+    cmp eax,0xFF
+    jne .failfree
+.gra_depthok:
+    mov rax,[rbp-24]
+    add rax,[rbp-104]
+    movzx eax,word [rax+9]
+    xchg al,ah
+    movzx rax,ax
+    mov [rbp-112],rax
+    mov rcx,[rbp-104]
+    add rcx,11
+    add rcx,[rbp-112]
+    mov [rbp-120],rcx
+    mov rax,[rbp-24]
+    movzx eax,word [rax+rcx]
+    xchg al,ah
+    movzx rax,ax
+    mov [rbp-40],rax
+    mov rax,[rbp-24]
+    mov rcx,[rbp-120]
+    movzx eax,word [rax+rcx+2]
+    xchg al,ah
+    movzx rax,ax
+    mov [rbp-48],rax
+    cmp qword [rbp-40],0
+    je .failfree
+    cmp qword [rbp-48],0
+    je .failfree
+    cmp qword [rbp-40],8192
+    ja .failfree
+    cmp qword [rbp-48],8192
+    ja .failfree
+    mov rax,[rbp-120]
+    add rax,4
+    mov [rbp-128],rax
+    add rax,48
+    mov [rbp-136],rax
+    cmp rax,[rbp-16]
+    jae .failfree
+    call AllocPixels
+    test rax,rax
+    jz .failfree
+    mov [rbp-72],rax
+    mov rax,[rbp-40]
+    imul rax,[rbp-48]
+    mov [rbp-144],rax
+    xor ecx,ecx
+    mov rdx,rax
+    mov r8,MEM_COMMIT|MEM_RESERVE
+    mov r9,PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jz .failpix
+    mov [rbp-152],rax
+    mov rcx,[rbp-24]
+    add rcx,[rbp-136]
+    mov rdx,[rbp-16]
+    sub rdx,[rbp-136]
+    mov r8,[rbp-40]
+    mov r9,[rbp-48]
+    mov rax,[rbp-152]
+    mov [rsp+32],rax
+    call PiDecode
+    test eax,eax
+    jz .gra_failidx
+    xor r10d,r10d
+.gra_conv:
+    cmp r10,[rbp-144]
+    jae .gra_done
+    mov rax,[rbp-152]
+    movzx eax,byte [rax+r10]
+    and eax,15
+    lea rax,[rax+rax*2]
+    mov rcx,[rbp-24]
+    add rcx,[rbp-128]
+    add rcx,rax
+    movzx eax,byte [rcx]
+    mov edx,eax
+    and edx,0xF0
+    shr eax,4
+    or edx,eax
+    shl edx,16
+    movzx eax,byte [rcx+1]
+    mov r8d,eax
+    and r8d,0xF0
+    shr eax,4
+    or r8d,eax
+    shl r8d,8
+    or edx,r8d
+    movzx eax,byte [rcx+2]
+    mov r8d,eax
+    and r8d,0xF0
+    shr eax,4
+    or r8d,eax
+    or edx,r8d
+    or edx,0xFF000000
+    mov rax,[rbp-72]
+    mov [rax+r10*4],edx
+    inc r10
+    jmp .gra_conv
+.gra_done:
+    mov rcx,[rbp-152]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+    jmp .make
+.gra_failidx:
+    mov rcx,[rbp-152]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+    jmp .failpix
+
+.ti:
+    ; Picture TI-89/92+/V200 (.89i/.9xi/.v2i) : signature **TI89** ou
+    ; **TI92P*, type 0x10 a +72, A5 5A a +80, 4 zeros a +82, taille
+    ; variable BE a +86, hauteur BE a +88, largeur BE a +90, bitmap
+    ; 1 bit MSB d'abord, ceil(largeur/8) octets par ligne, tag 0xDF,
+    ; checksum 2 octets en fin de fichier. Pas de plan de gris dans
+    ; une variable PIC standard. Verifie sur IMAGE.9XI (234x113).
+    mov rax,[rbp-24]
+    cmp byte [rax+72],0x10
+    jne .failfree
+    cmp word [rax+80],0x5AA5
+    jne .failfree
+    movzx eax,word [rax+86]
+    xchg al,ah
+    movzx rax,ax
+    mov [rbp-104],rax
+    lea rcx,[rax+90]
+    cmp rcx,[rbp-16]
+    ja .failfree
+    mov rax,[rbp-24]
+    movzx eax,word [rax+88]
+    xchg al,ah
+    movzx rax,ax
+    mov [rbp-48],rax
+    mov rax,[rbp-24]
+    movzx eax,word [rax+90]
+    xchg al,ah
+    movzx rax,ax
+    mov [rbp-40],rax
+    cmp qword [rbp-40],0
+    je .failfree
+    cmp qword [rbp-48],0
+    je .failfree
+    cmp qword [rbp-40],8192
+    ja .failfree
+    cmp qword [rbp-48],8192
+    ja .failfree
+    mov rax,[rbp-40]
+    add rax,7
+    shr rax,3
+    mov [rbp-112],rax
+    imul rax,[rbp-48]
+    add rax,5
+    cmp rax,[rbp-104]
+    ja .failfree
+    mov rcx,[rbp-24]
+    lea rcx,[rcx+rax+87]
+    cmp byte [rcx],0xDF
+    jne .failfree
+    call AllocPixels
+    test rax,rax
+    jz .failfree
+    mov [rbp-72],rax
+    xor r10d,r10d
+.tiy:
+    cmp r10,[rbp-48]
+    jae .make
+    mov rax,r10
+    imul rax,[rbp-112]
+    mov rcx,[rbp-24]
+    lea rsi,[rcx+rax+92]
+    mov rax,r10
+    imul rax,[rbp-40]
+    mov rdi,[rbp-72]
+    lea rdi,[rdi+rax*4]
+    xor r11d,r11d
+.tix:
+    cmp r11,[rbp-40]
+    jae .tiynext
+    mov rax,r11
+    shr rax,3
+    movzx eax,byte [rsi+rax]
+    mov ecx,r11d
+    and ecx,7
+    mov edx,7
+    sub edx,ecx
+    mov ecx,edx
+    shr eax,cl
+    and eax,1
+    mov edx,0xFFFFFFFF
+    test eax,eax
+    jz .tiput
+    mov edx,0xFF000000
+.tiput:
+    mov [rdi+r11*4],edx
+    inc r11
+    jmp .tix
+.tiynext:
+    inc r10
+    jmp .tiy
+.make:
+    mov rcx,[rbp-72]
+    mov edx,[rbp-40]
+    mov r8d,[rbp-48]
+    mov r9,[rbp-8]
+    call MakeThumb
+    mov [rbp-96],rax
+    mov rcx,[rbp-72]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+    mov rcx,[rbp-24]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+    mov rax,[rbp-96]
+    leave
+    ret
+.failpix:
+    mov rcx,[rbp-72]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+.failfree:
+    mov rcx,[rbp-24]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; LzssDecompress(rcx=src, rdx=srcLen, r8=outSize) -> rax buffer ou 0
+; LZSS type Okumura (format .iaf) : anneau 4096 initialise a zero,
+; r initial 4078, flags LSB->MSB, bit1=litteral, bit0=match 2 octets
+; pos=a|((b&0xF0)<<4) absolue dans l'anneau, len=(b&0x0F)+3.
+; Chaque octet emis est ecrit dans l'anneau. Sequentiel obligatoire.
+; Si sortie = outSize-1 (dernier octet perdu par l'encodeur, cas
+; hiv007.iaf), le dernier octet replique le precedent.
+LzssDecompress:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    xor ecx,ecx
+    mov rdx,[rbp-24]
+    mov r8,MEM_COMMIT|MEM_RESERVE
+    mov r9,PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jz .fail
+    mov [rbp-32],rax
+    xor ecx,ecx
+    mov edx,4096
+    mov r8,MEM_COMMIT|MEM_RESERVE
+    mov r9,PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jz .failout
+    mov [rbp-40],rax
+    mov rsi,[rbp-8]
+    mov rax,rsi
+    add rax,[rbp-16]
+    mov [rbp-48],rax
+    mov rdi,[rbp-32]
+    mov rax,rdi
+    add rax,[rbp-24]
+    mov [rbp-56],rax
+    mov r10,[rbp-40]
+    mov r11d,4078
+.outer:
+    cmp rsi,[rbp-48]
+    jae .done
+    cmp rdi,[rbp-56]
+    jae .done
+    movzx eax,byte [rsi]
+    inc rsi
+    mov [rbp-64],rax
+    mov qword [rbp-72],8
+.bit:
+    cmp rdi,[rbp-56]
+    jae .done
+    mov rax,[rbp-64]
+    mov rcx,rax
+    shr rax,1
+    mov [rbp-64],rax
+    test ecx,1
+    jnz .literal
+    ; match : 2 octets
+    mov rax,[rbp-48]
+    sub rax,rsi
+    cmp rax,2
+    jb .done
+    movzx eax,byte [rsi]
+    movzx edx,byte [rsi+1]
+    add rsi,2
+    mov ecx,edx
+    and ecx,0xF0
+    shl ecx,4
+    or eax,ecx
+    mov [rbp-80],rax
+    and edx,0x0F
+    add edx,3
+    mov [rbp-88],rdx
+    mov qword [rbp-96],0
+.mloop:
+    mov rax,[rbp-96]
+    cmp rax,[rbp-88]
+    jae .nextbit
+    cmp rdi,[rbp-56]
+    jae .done
+    add rax,[rbp-80]
+    and eax,0xFFF
+    movzx ecx,byte [r10+rax]
+    mov [rdi],cl
+    inc rdi
+    mov [r10+r11],cl
+    inc r11d
+    and r11d,0xFFF
+    inc qword [rbp-96]
+    jmp .mloop
+.literal:
+    cmp rsi,[rbp-48]
+    jae .done
+    movzx ecx,byte [rsi]
+    inc rsi
+    mov [rdi],cl
+    inc rdi
+    mov [r10+r11],cl
+    inc r11d
+    and r11d,0xFFF
+.nextbit:
+    dec qword [rbp-72]
+    jnz .bit
+    jmp .outer
+.done:
+    mov rax,rdi
+    sub rax,[rbp-32]
+    mov [rbp-104],rax
+    mov rcx,[rbp-40]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+    mov rax,[rbp-104]
+    cmp rax,[rbp-24]
+    je .ok
+    mov rcx,[rbp-24]
+    dec rcx
+    cmp rax,rcx
+    jne .failout
+    test rax,rax
+    jz .failout
+    mov rcx,[rbp-32]
+    movzx eax,byte [rcx+rax-1]
+    mov rdx,[rbp-24]
+    mov [rcx+rdx-1],al
+.ok:
+    mov rax,[rbp-32]
+    leave
+    ret
+.failout:
+    mov rcx,[rbp-32]
+    xor edx,edx
+    mov r8,MEM_RELEASE
+    call VirtualFree
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; PiDecode(rcx=flux, rdx=len, r8=w, r9=h, [rsp+32]=out indices W*H)
+; Format Pi (JAST .GRA, 16 couleurs) : flux bit a bit MSB d'abord,
+; codes delta + move-to-front sur dtable[16][16], repetitions loc0..4.
+; Algorithme decrit par SuperSakura (doc/gfx/jast-gra-brge-img.md),
+; reimplemente ici. Retour eax=1 si W*H indices emis.
+PiDecode:
+    push rbp
+    mov rbp,rsp
+    sub rsp,640
+    mov [rbp-8],rcx
+    mov rax,rcx
+    add rax,rdx
+    mov [rbp-16],rax
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,[rbp+48]
+    mov [rbp-40],rax
+    mov rax,r8
+    imul rax,r9
+    mov [rbp-56],rax
+    mov qword [rbp-48],0
+    mov qword [rbp-64],0
+    mov qword [rbp-72],0
+    mov qword [rbp-80],0
+    mov qword [rbp-88],255
+    mov qword [rbp-96],1
+    mov rax,[rbp-56]
+    shl rax,2
+    add rax,10000
+    mov [rbp-184],rax
+    xor r10d,r10d
+.dt_i:
+    cmp r10d,16
+    jae .dt_done
+    xor r11d,r11d
+.dt_j:
+    cmp r11d,16
+    jae .dt_next
+    mov eax,r10d
+    add eax,16
+    sub eax,r11d
+    and eax,15
+    mov rcx,r10
+    shl rcx,4
+    add rcx,r11
+    lea rdx,[rbp-512]
+    mov [rdx+rcx],al
+    inc r11d
+    jmp .dt_j
+.dt_next:
+    inc r10d
+    jmp .dt_i
+.dt_done:
+    call .delta
+    call .delta
+    mov qword [rbp-128],1
+    call .repetition
+.main:
+    mov rax,[rbp-48]
+    cmp rax,[rbp-56]
+    jae .ok
+    dec qword [rbp-184]
+    jz .fail
+    cmp qword [rbp-96],0
+    je .deltas
+    mov qword [rbp-128],0
+    call .repetition
+    jmp .main
+.deltas:
+    call .delta
+    call .delta
+    call .readbit
+    test eax,eax
+    jnz .main
+    mov qword [rbp-96],1
+    mov qword [rbp-88],255
+    jmp .main
+.ok:
+    mov eax,1
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+.readbit:
+    cmp qword [rbp-72],0
+    jne .rb_have
+    mov rax,[rbp-8]
+    cmp rax,[rbp-16]
+    jae .rb_zero
+    movzx eax,byte [rax]
+    inc qword [rbp-8]
+    mov [rbp-64],rax
+    jmp .rb_set
+.rb_zero:
+    mov qword [rbp-64],0
+.rb_set:
+    mov qword [rbp-72],8
+.rb_have:
+    mov rax,[rbp-64]
+    shr rax,7
+    and eax,1
+    shl qword [rbp-64],1
+    dec qword [rbp-72]
+    ret
+
+.readbits:
+    mov [rbp-104],rcx
+    mov qword [rbp-120],0
+.rbs_loop:
+    cmp qword [rbp-104],0
+    je .rbs_done
+    call .readbit
+    mov rcx,[rbp-120]
+    shl rcx,1
+    or rcx,rax
+    mov [rbp-120],rcx
+    dec qword [rbp-104]
+    jmp .rbs_loop
+.rbs_done:
+    mov rax,[rbp-120]
+    ret
+
+.delta:
+    mov rax,[rbp-48]
+    cmp rax,[rbp-56]
+    jae .d_ret
+    call .readbit
+    test eax,eax
+    jz .d_zero
+    call .readbit
+    mov [rbp-136],rax
+    jmp .d_emit
+.d_zero:
+    call .readbit
+    test eax,eax
+    jnz .d_01
+    call .readbit
+    add eax,2
+    mov [rbp-136],rax
+    jmp .d_emit
+.d_01:
+    call .readbit
+    test eax,eax
+    jnz .d_011
+    mov ecx,2
+    call .readbits
+    add eax,4
+    mov [rbp-136],rax
+    jmp .d_emit
+.d_011:
+    mov ecx,3
+    call .readbits
+    add eax,8
+    mov [rbp-136],rax
+.d_emit:
+    mov rax,[rbp-80]
+    shl rax,4
+    lea rcx,[rbp-512]
+    add rcx,rax
+    mov [rbp-144],rcx
+    mov rax,[rbp-136]
+    movzx eax,byte [rcx+rax]
+    mov [rbp-152],rax
+    mov rax,[rbp-136]
+.d_mtf:
+    test rax,rax
+    jz .d_mtf_done
+    mov rcx,[rbp-144]
+    movzx edx,byte [rcx+rax-1]
+    mov [rcx+rax],dl
+    dec rax
+    jmp .d_mtf
+.d_mtf_done:
+    mov rcx,[rbp-144]
+    mov rax,[rbp-152]
+    mov [rcx],al
+    mov rcx,[rbp-40]
+    add rcx,[rbp-48]
+    mov [rcx],al
+    inc qword [rbp-48]
+    mov [rbp-80],rax
+.d_ret:
+    ret
+
+; .repetition : [rbp-128]=minus
+.repetition:
+    call .readbit
+    mov [rbp-136],rax
+    call .readbit
+    mov rcx,[rbp-136]
+    shl rcx,1
+    or rcx,rax
+    cmp rcx,3
+    jne .r_type
+    call .readbit
+    add eax,3
+    mov rcx,rax
+.r_type:
+    mov [rbp-144],rcx
+    cmp rcx,[rbp-88]
+    jne .r_new
+    mov qword [rbp-96],0
+    cmp qword [rbp-48],0
+    je .r_ret
+    mov rcx,[rbp-40]
+    add rcx,[rbp-48]
+    movzx eax,byte [rcx-1]
+    mov [rbp-80],rax
+.r_ret:
+    ret
+.r_new:
+    mov [rbp-88],rcx
+    mov qword [rbp-152],0
+.r_gamma:
+    call .readbit
+    test eax,eax
+    jz .r_gamma_done
+    inc qword [rbp-152]
+    cmp qword [rbp-152],24
+    jb .r_gamma
+.r_gamma_done:
+    mov rcx,[rbp-152]
+    call .readbits
+    mov [rbp-160],rax
+    mov eax,1
+    mov rcx,[rbp-152]
+    shl rax,cl
+    add rax,[rbp-160]
+    sub rax,[rbp-128]
+    shl rax,1
+    mov [rbp-168],rax
+    ; borner a total-pos
+    mov rcx,[rbp-56]
+    sub rcx,[rbp-48]
+    cmp rax,rcx
+    jbe .r_lenok
+    mov [rbp-168],rcx
+.r_lenok:
+    cmp qword [rbp-168],0
+    jle .r_ret
+    cmp qword [rbp-144],0
+    je .r_loc0
+    ; repofs selon type
+    mov rax,[rbp-24]
+    cmp qword [rbp-144],1
+    je .r_ofs
+    cmp qword [rbp-144],2
+    jne .r_ofs34
+    shl rax,1
+    jmp .r_ofs
+.r_ofs34:
+    cmp qword [rbp-144],3
+    jne .r_ofs4
+    dec rax
+    jmp .r_ofs
+.r_ofs4:
+    inc rax
+.r_ofs:
+    mov [rbp-176],rax
+    cmp rax,[rbp-48]
+    jbe .r_copy
+    ; remplissage alterne out[0],out[1] (loc3/4 inverse)
+    mov rax,[rbp-176]
+    sub rax,[rbp-48]
+    cmp rax,[rbp-168]
+    jbe .r_filln
+    mov rax,[rbp-168]
+.r_filln:
+    mov [rbp-192],rax
+    mov qword [rbp-200],0
+.r_fill:
+    mov rax,[rbp-200]
+    cmp rax,[rbp-192]
+    jae .r_filldone
+    mov rcx,[rbp-40]
+    movzx eax,byte [rcx]
+    movzx edx,byte [rcx+1]
+    cmp qword [rbp-144],3
+    jb .r_fillord
+    xchg eax,edx
+.r_fillord:
+    test qword [rbp-200],1
+    jz .r_fillpick
+    mov eax,edx
+.r_fillpick:
+    mov rcx,[rbp-40]
+    add rcx,[rbp-48]
+    mov [rcx],al
+    inc qword [rbp-48]
+    inc qword [rbp-200]
+    jmp .r_fill
+.r_filldone:
+    mov rax,[rbp-192]
+    sub [rbp-168],rax
+    cmp qword [rbp-168],0
+    jle .r_ret
+.r_copy:
+    mov qword [rbp-200],0
+.r_copyloop:
+    mov rax,[rbp-200]
+    cmp rax,[rbp-168]
+    jae .r_ret
+    mov rcx,[rbp-40]
+    add rcx,[rbp-48]
+    sub rcx,[rbp-176]
+    movzx eax,byte [rcx]
+    mov rcx,[rbp-40]
+    add rcx,[rbp-48]
+    mov [rcx],al
+    inc qword [rbp-48]
+    inc qword [rbp-200]
+    jmp .r_copyloop
+.r_loc0:
+    mov qword [rbp-176],2
+    cmp qword [rbp-48],4
+    jb .r_copy
+    mov rcx,[rbp-40]
+    add rcx,[rbp-48]
+    movzx eax,byte [rcx-1]
+    movzx edx,byte [rcx-2]
+    cmp eax,edx
+    je .r_copy
+    mov qword [rbp-176],4
+    jmp .r_copy
+
+; AllocPixels : utilise [rbp-40]=w [rbp-48]=h du cadre appelant DecodeNative
+; ATTENTION : appele uniquement depuis DecodeNative, meme rbp logique via pile :
+; on lit les slots de l'appelant a [rbp+...] apres push rbp : w=[rbp+16+... ]
+; Implementation : l'appelant passe par un saut de cadre partage, voir ci-dessous.
+AllocPixels:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    ; cadre DecodeNative : son rbp = [rbp+16] chaine : [rbp] ancien rbp
+    mov rax,[rbp]
+    mov rcx,[rax-40]
+    mov rdx,[rax-48]
+    cmp rcx,0
+    jle .fail
+    cmp rdx,0
+    jle .fail
+    cmp rcx,16384
+    ja .fail
+    cmp rdx,16384
+    ja .fail
+    imul rcx,rdx
+    shl rcx,2
+    cmp rcx,268435456
+    ja .fail
+    xor ecx,ecx
+    mov rdx,rcx
+    ; rcx ecrase : recalculer
+    mov rax,[rbp]
+    mov rcx,[rax-40]
+    imul rcx,[rax-48]
+    shl rcx,2
+    mov rdx,rcx
+    xor ecx,ecx
+    mov r8,MEM_COMMIT|MEM_RESERVE
+    mov r9,PAGE_READWRITE
+    call VirtualAlloc
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; ParseInt : [rbp-88] curseur du cadre DecodeNative, retour rax
+ParseInt:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    mov rax,[rbp]
+    mov rsi,[rax-88]
+.skip:
+    movzx eax,byte [rsi]
+    cmp al,'#'
+    je .comment
+    cmp al,' '
+    je .skip1
+    cmp al,10
+    je .skip1
+    cmp al,13
+    je .skip1
+    cmp al,9
+    je .skip1
+    jmp .digits
+.comment:
+    inc rsi
+    cmp byte [rsi],10
+    jne .comment
+    jmp .skip
+.skip1:
+    inc rsi
+    jmp .skip
+.digits:
+    xor eax,eax
+.dloop:
+    movzx ecx,byte [rsi]
+    cmp cl,'0'
+    jb .done
+    cmp cl,'9'
+    ja .done
+    imul rax,10
+    movzx ecx,cl
+    sub ecx,'0'
+    add rax,rcx
+    inc rsi
+    jmp .dloop
+.done:
+    mov rcx,[rbp]
+    mov [rcx-88],rsi
+    leave
+    ret
+
+; DecodeQoi : cadre DecodeNative, pixels [rbp-72], src [rbp-24]
+DecodeQoi:
+    push rbp
+    mov rbp,rsp
+    sub rsp,384
+    mov rax,[rbp]
+    mov rcx,[rax-40]
+    imul rcx,[rax-48]
+    mov [rbp-8],rcx
+    mov rsi,[rax-24]
+    add rsi,14
+    mov [rbp-16],rsi
+    mov rdi,[rax-72]
+    mov [rbp-24],rdi
+    ; index 64 pixels zero [rbp-320]
+    lea rdi,[rbp-320]
+    vpxor ymm0,ymm0,ymm0
+    xor ecx,ecx
+.z:
+    vmovdqu [rdi+rcx],ymm0
+    add rcx,32
+    cmp rcx,256
+    jb .z
+    vzeroupper
+    mov dword [rbp-32],0xFF000000
+    xor r10d,r10d
+.loop:
+    cmp r10,[rbp-8]
+    jae .ok
+    mov rsi,[rbp-16]
+    movzx eax,byte [rsi]
+    inc qword [rbp-16]
+    cmp al,0xFE
+    je .rgb
+    cmp al,0xFF
+    je .rgba
+    mov ecx,eax
+    and ecx,0xC0
+    cmp ecx,0x00
+    je .index
+    cmp ecx,0x40
+    je .diff
+    cmp ecx,0x80
+    je .luma
+    ; run
+    and eax,0x3F
+    inc eax
+    mov [rbp-40],rax
+.run:
+    cmp qword [rbp-40],0
+    je .loop
+    cmp r10,[rbp-8]
+    jae .ok
+    mov eax,[rbp-32]
+    mov rdi,[rbp-24]
+    mov [rdi+r10*4],eax
+    inc r10
+    dec qword [rbp-40]
+    jmp .run
+.rgb:
+    mov rsi,[rbp-16]
+    movzx eax,byte [rsi]
+    shl eax,16
+    movzx ecx,byte [rsi+1]
+    shl ecx,8
+    or eax,ecx
+    movzx ecx,byte [rsi+2]
+    or eax,ecx
+    or eax,0xFF000000
+    add qword [rbp-16],3
+    mov [rbp-32],eax
+    jmp .store
+.rgba:
+    mov rsi,[rbp-16]
+    movzx eax,byte [rsi+3]
+    shl eax,24
+    movzx ecx,byte [rsi]
+    shl ecx,16
+    or eax,ecx
+    movzx ecx,byte [rsi+1]
+    shl ecx,8
+    or eax,ecx
+    movzx ecx,byte [rsi+2]
+    or eax,ecx
+    add qword [rbp-16],4
+    mov [rbp-32],eax
+    jmp .store
+.index:
+    and eax,0x3F
+    lea rsi,[rbp-320]
+    mov eax,[rsi+rax*4]
+    mov [rbp-32],eax
+    jmp .store
+.diff:
+    mov [rbp-40],rax
+    mov eax,[rbp-32]
+    mov ecx,[rbp-40]
+    shr ecx,4
+    and ecx,3
+    sub ecx,2
+    shl ecx,16
+    add eax,ecx
+    mov ecx,[rbp-40]
+    shr ecx,2
+    and ecx,3
+    sub ecx,2
+    shl ecx,8
+    add eax,ecx
+    mov ecx,[rbp-40]
+    and ecx,3
+    sub ecx,2
+    add eax,ecx
+    mov [rbp-32],eax
+    jmp .store
+.luma:
+    mov [rbp-40],rax
+    mov rsi,[rbp-16]
+    movzx eax,byte [rsi]
+    inc qword [rbp-16]
+    mov [rbp-48],rax
+    mov ecx,[rbp-40]
+    and ecx,0x3F
+    sub ecx,32
+    mov [rbp-56],rcx
+    mov eax,[rbp-32]
+    mov ecx,[rbp-56]
+    mov rdx,[rbp-48]
+    shr rdx,4
+    and edx,0xF
+    sub edx,8
+    add edx,ecx
+    shl edx,16
+    add eax,edx
+    mov edx,ecx
+    shl edx,8
+    add eax,edx
+    mov rdx,[rbp-48]
+    and edx,0xF
+    sub edx,8
+    add edx,ecx
+    add eax,edx
+    mov [rbp-32],eax
+.store:
+    mov eax,[rbp-32]
+    mov rdi,[rbp-24]
+    mov [rdi+r10*4],eax
+    ; index hash
+    mov eax,[rbp-32]
+    mov ecx,eax
+    shr ecx,16
+    and ecx,0xFF
+    imul ecx,3
+    mov edx,eax
+    shr edx,8
+    and edx,0xFF
+    imul edx,5
+    add ecx,edx
+    mov edx,eax
+    and edx,0xFF
+    imul edx,7
+    add ecx,edx
+    mov edx,eax
+    shr edx,24
+    imul edx,11
+    add ecx,edx
+    and ecx,63
+    lea rsi,[rbp-320]
+    mov eax,[rbp-32]
+    mov [rsi+rcx*4],eax
+    inc r10
+    jmp .loop
+.ok:
+    mov eax,1
+    leave
+    ret
+
+; DecodeTga : cadre DecodeNative
+DecodeTga:
+    push rbp
+    mov rbp,rsp
+    sub rsp,160
+    mov rax,[rbp]
+    mov rcx,[rax-40]
+    imul rcx,[rax-48]
+    mov [rbp-8],rcx
+    mov rcx,[rax-32]
+    mov [rbp-16],rcx
+    mov rcx,[rax-72]
+    mov [rbp-24],rcx
+    mov rcx,[rax-56]
+    mov [rbp-32],rcx
+    mov rcx,[rax-64]
+    shr rcx,3
+    mov [rbp-40],rcx
+    xor r10d,r10d
+.loop:
+    cmp r10,[rbp-8]
+    jae .flip
+    cmp qword [rbp-32],10
+    je .rle
+    call TgaPixel
+    mov rdi,[rbp-24]
+    mov [rdi+r10*4],eax
+    inc r10
+    jmp .loop
+.rle:
+    mov rsi,[rbp-16]
+    movzx eax,byte [rsi]
+    inc qword [rbp-16]
+    mov [rbp-48],rax
+    and eax,0x7F
+    inc eax
+    mov [rbp-56],rax
+    test qword [rbp-48],0x80
+    jz .raw
+    call TgaPixel
+    mov [rbp-64],eax
+.rlerun:
+    cmp qword [rbp-56],0
+    je .loop
+    cmp r10,[rbp-8]
+    jae .flip
+    mov eax,[rbp-64]
+    mov rdi,[rbp-24]
+    mov [rdi+r10*4],eax
+    inc r10
+    dec qword [rbp-56]
+    jmp .rlerun
+.raw:
+    cmp qword [rbp-56],0
+    je .loop
+    cmp r10,[rbp-8]
+    jae .flip
+    call TgaPixel
+    mov rdi,[rbp-24]
+    mov [rdi+r10*4],eax
+    inc r10
+    dec qword [rbp-56]
+    jmp .raw
+.flip:
+    ; origine bas-gauche par defaut : retourner verticalement si bit5 = 0
+    mov rax,[rbp]
+    mov rax,[rax-24]
+    movzx eax,byte [rax+17]
+    test eax,0x20
+    jnz .ok
+    mov rax,[rbp]
+    mov rcx,[rax-48]
+    shr rcx,1
+    xor r10d,r10d
+.floop:
+    cmp r10,rcx
+    jae .ok
+    mov rax,[rbp]
+    mov rdx,[rax-48]
+    dec rdx
+    sub rdx,r10
+    mov [rbp-48],rdx
+    xor r11d,r11d
+.fx:
+    mov rax,[rbp]
+    cmp r11,[rax-40]
+    jae .fxdone
+    mov rax,[rbp]
+    mov rcx,r10
+    imul rcx,[rax-40]
+    add rcx,r11
+    mov rdx,[rbp-48]
+    imul rdx,[rax-40]
+    add rdx,r11
+    mov rdi,[rbp-24]
+    mov eax,[rdi+rcx*4]
+    mov esi,[rdi+rdx*4]
+    mov [rdi+rcx*4],esi
+    mov [rdi+rdx*4],eax
+    inc r11
+    jmp .fx
+.fxdone:
+    inc r10
+    mov rax,[rbp]
+    mov rcx,[rax-48]
+    shr rcx,1
+    jmp .floop
+.ok:
+    mov eax,1
+    leave
+    ret
+
+; TgaPixel : curseur [rbp-16] du cadre DecodeTga (appelant direct)
+TgaPixel:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    mov rax,[rbp]
+    mov rsi,[rax-16]
+    cmp qword [rax-40],1
+    je .gray
+    mov ecx,[rsi]
+    cmp qword [rax-40],3
+    jne .adv
+    or ecx,0xFF000000
+.adv:
+    mov rax,[rbp]
+    mov rdx,[rax-40]
+    add [rax-16],rdx
+    mov eax,ecx
+    leave
+    ret
+.gray:
+    movzx eax,byte [rsi]
+    mov ecx,eax
+    shl ecx,8
+    or ecx,eax
+    shl ecx,8
+    or ecx,eax
+    or ecx,0xFF000000
+    mov rax,[rbp]
+    inc qword [rax-16]
+    mov eax,ecx
+    leave
+    ret
+
+; ------------------------------------------------------------ v18 natif
+; Buffers reutilises par thread : work (plans/coefficients/inflate) et
+; pixels, croissance a la demande seulement (retours 2/3 des decodeurs).
+EnsureThreadBuffers:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    mov [rbp-8],rcx
+    mov eax,[rcx+340]
+    and eax,3
+    mov [rbp-16],rax
+    lea rcx,[threadWorkPtr]
+    cmp qword [rcx+rax*8],0
+    jne .workok
+    xor ecx,ecx
+    mov edx,16777216
+    mov r8d,MEM_COMMIT|MEM_RESERVE
+    mov r9d,PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jz .fail
+    lea rcx,[threadWorkPtr]
+    mov rdx,[rbp-16]
+    mov [rcx+rdx*8],rax
+    lea rcx,[threadWorkCap]
+    mov qword [rcx+rdx*8],16777216
+.workok:
+    lea rcx,[threadPixPtr]
+    mov rax,[rbp-16]
+    cmp qword [rcx+rax*8],0
+    jne .ok
+    xor ecx,ecx
+    mov edx,4194304
+    mov r8d,MEM_COMMIT|MEM_RESERVE
+    mov r9d,PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jz .fail
+    lea rcx,[threadPixPtr]
+    mov rdx,[rbp-16]
+    mov [rcx+rdx*8],rax
+    lea rcx,[threadPixCap]
+    mov qword [rcx+rdx*8],4194304
+.ok:
+    mov eax,1
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; GrowBuffer(rcx=entree, edx=0 work/1 pix, r8=taille requise) -> eax
+GrowBuffer:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov rax,r8
+    add rax,1048575
+    and rax,-1048576
+    mov [rbp-24],rax
+    cmp rax,536870912
+    ja .fail
+    mov eax,[rcx+340]
+    and eax,3
+    mov [rbp-32],rax
+    cmp qword [rbp-16],0
+    jne .pix
+    lea rcx,[threadWorkPtr]
+    lea rdx,[threadWorkCap]
+    jmp .have
+.pix:
+    lea rcx,[threadPixPtr]
+    lea rdx,[threadPixCap]
+.have:
+    mov [rbp-40],rcx
+    mov [rbp-48],rdx
+    mov rax,[rbp-32]
+    mov rcx,[rcx+rax*8]
+    test rcx,rcx
+    jz .alloc
+    xor edx,edx
+    mov r8d,MEM_RELEASE
+    call VirtualFree
+.alloc:
+    xor ecx,ecx
+    mov rdx,[rbp-24]
+    mov r8d,MEM_COMMIT|MEM_RESERVE
+    mov r9d,PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jz .fail
+    mov rcx,[rbp-40]
+    mov rdx,[rbp-32]
+    mov [rcx+rdx*8],rax
+    mov rcx,[rbp-48]
+    mov rax,[rbp-24]
+    mov [rcx+rdx*8],rax
+    mov eax,1
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; DecodeViaDecoder(rcx=buf, rdx=len, r8=entree, r9d=voie, [rsp+32]=fonction)
+; -> HBITMAP ou 0. Redimensionne via MakeThumb (ratio strict).
+DecodeViaDecoder:
+    push rbp
+    mov rbp,rsp
+    sub rsp,320
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,[rbp+48]
+    mov [rbp-40],rax
+    mov rcx,r8
+    call EnsureThreadBuffers
+    test eax,eax
+    jnz .ensured
+    mov rcx,[rbp-24]
+    mov dword [rcx+348],4
+    jmp .fail
+.ensured:
+    mov qword [rbp-48],0
+.retry:
+    ; post-v29 : voie V (SVG) bornee a 2 essais : chaque retry
+    ; re-parse le fichier entier, un SVG pathologique ne doit pas
+    ; etre reparse 4 fois. Buffers initiaux (pix 4 Mio, work 16 Mio)
+    ; couvrent la boite vignette, un seul grow suffit en pratique.
+    cmp qword [rbp-32],'V'
+    jne .retrylim4
+    cmp qword [rbp-48],2
+    jae .retryexhausted
+    jmp .retrygo
+.retrylim4:
+    cmp qword [rbp-48],4
+    jae .retryexhausted            ; 4 essais sans succes : buffer
+.retrygo:
+    inc qword [rbp-48]
+    ; info a [rbp-288] 128 o (detail +64) : disjoint locaux/shadow (v28, crash v27 call 0)
+    lea rdi,[rbp-288]
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [rdi],ymm0
+    vmovdqu [rdi+32],ymm0
+    vmovdqu [rdi+64],ymm0
+    vmovdqu [rdi+96],ymm0
+    vzeroupper
+    mov rax,[rbp-24]
+    mov eax,[rax+340]
+    and eax,3
+    mov [rbp-56],rax
+    lea rcx,[threadPixPtr]
+    mov rax,[rcx+rax*8]
+    lea rcx,[rbp-288]
+    mov [rcx+16],rax
+    lea rcx,[threadWorkPtr]
+    mov rax,[rbp-56]
+    mov rax,[rcx+rax*8]
+    lea rcx,[rbp-288]
+    mov [rcx+24],rax
+    lea rcx,[threadWorkCap]
+    mov rax,[rbp-56]
+    mov rax,[rcx+rax*8]
+    lea rcx,[rbp-288]
+    mov [rcx+32],rax
+    lea rcx,[threadPixCap]
+    mov rax,[rbp-56]
+    mov rax,[rcx+rax*8]
+    lea rcx,[rbp-288]
+    mov [rcx+48],rax
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-16]
+    mov r8d,[thumbSize]
+    lea r9,[rbp-288]
+    call qword [rbp-40]
+    cmp eax,1
+    je .decoded
+    cmp eax,2
+    je .growpix
+    cmp eax,3
+    je .growwork
+    cmp eax,4
+    je .nodecoder4
+    ; decodeur refuse : dimensions source connues dans info si lues
+    mov rcx,[rbp-24]
+    mov dword [rcx+348],3
+    lea rax,[rbp-288]
+    mov eax,[rax+64]
+    mov [rcx+368],eax           ; detail (PNG sous-code etc.)
+    lea rax,[rbp-288]
+    mov eax,[rax]
+    mov [rcx+356],eax
+    lea rax,[rbp-288]
+    mov eax,[rax+4]
+    mov [rcx+360],eax
+    jmp .fail
+.nodecoder4:
+    ; retour 4 = sans decodeur (WebP lossy/anime) -> raison 7, jamais
+    ; raison 3. Autre voie que 'W' : refus decodeur classique.
+    ; detail/src copies dans les deux cas (avant : raison=7 log
+    ; detail=0 src=0x0 meme quand le decodeur les connaissait).
+    cmp qword [rbp-32],'W'
+    je .nodecoder7
+    cmp qword [rbp-32],'V'      ; v29 SVG non supporte -> raison 7
+    jne .refuse3
+.nodecoder7:
+    mov rcx,[rbp-24]
+    mov dword [rcx+348],7
+    jmp .copydetail
+.refuse3:
+    mov rcx,[rbp-24]
+    mov dword [rcx+348],3
+    jmp .copydetail
+.retryexhausted:
+    ; info = dernier essai (pas encore re-zero) : raison buffer,
+    ; detail 16/17 du decodeur. Avant : raison restait 0.
+    mov rcx,[rbp-24]
+    mov dword [rcx+348],4
+    jmp .copydetail
+.copydetail:
+    lea rax,[rbp-288]
+    mov eax,[rax+64]
+    mov [rcx+368],eax           ; detail sous-code/contexte
+    lea rax,[rbp-288]
+    mov eax,[rax]
+    mov [rcx+356],eax           ; srcW si connu
+    lea rax,[rbp-288]
+    mov eax,[rax+4]
+    mov [rcx+360],eax           ; srcH si connu
+    jmp .fail
+.growpix:
+    lea rax,[rbp-288]
+    mov eax,[rax+8]
+    mov [rbp-64],rax
+    lea rax,[rbp-288]
+    mov eax,[rax+12]
+    imul rax,[rbp-64]
+    shl rax,2
+    mov rcx,[rbp-24]
+    mov edx,1
+    mov r8,rax
+    call GrowBuffer
+    test eax,eax
+    jnz .grown1
+    mov rcx,[rbp-24]
+    mov dword [rcx+348],4
+    jmp .copydetail
+.grown1:
+    jmp .retry
+.growwork:
+    lea rax,[rbp-288]
+    mov r8,[rax+56]
+    mov rcx,[rbp-24]
+    xor edx,edx
+    call GrowBuffer
+    test eax,eax
+    jnz .grown2
+    mov rcx,[rbp-24]
+    mov dword [rcx+348],4
+    jmp .copydetail
+.grown2:
+    jmp .retry
+.decoded:
+    lea rax,[rbp-288]
+    mov eax,[rax]
+    mov [rbp-64],rax
+    lea rax,[rbp-288]
+    mov eax,[rax+4]
+    mov [rbp-72],rax
+    lea rcx,[threadPixPtr]
+    mov rax,[rbp-56]
+    mov rcx,[rcx+rax*8]
+    lea rax,[rbp-288]
+    mov edx,[rax+8]
+    mov r8d,[rax+12]
+    mov r9,[rbp-24]
+    call MakeThumb
+    test rax,rax
+    jnz .thumbok
+    mov rcx,[rbp-24]
+    mov dword [rcx+348],5
+    jmp .copydetail
+.thumbok:
+    mov [rbp-80],rax
+    mov rcx,[rbp-24]
+    mov eax,[rbp-64]
+    mov [rcx+320],eax
+    mov eax,[rbp-72]
+    mov [rcx+324],eax
+    mov eax,[rbp-32]
+    mov [rcx+336],eax
+    mov rax,[rbp-80]
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; ReadHead(rcx=entree, rdx=buffer, r8=max, r9=ptr octets lus) -> eax
+ReadHead:
+    push rbp
+    mov rbp,rsp
+    sub rsp,128
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    lea rcx,[rcx+E_PATH]
+    mov edx,GENERIC_READ
+    mov r8d,FILE_SHARE_READ
+    xor r9d,r9d
+    mov qword [rsp+32],OPEN_EXISTING
+    mov qword [rsp+40],0
+    mov qword [rsp+48],0
+    call CreateFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    je .fail
+    mov [rbp-40],rax
+    mov rcx,rax
+    mov rdx,[rbp-16]
+    mov r8,[rbp-24]
+    lea r9,[rbp-48]
+    mov qword [rsp+32],0
+    call ReadFile
+    mov [rbp-56],rax
+    mov rcx,[rbp-40]
+    call CloseHandle
+    cmp qword [rbp-56],0
+    je .fail
+    mov rax,[rbp-32]
+    mov rcx,[rbp-48]
+    mov [rax],rcx
+    mov eax,1
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; IsJpegExt(rcx=entree) -> eax 1/0
+IsJpegExt:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    lea rcx,[rcx+E_PATH]
+    mov [rbp-8],rcx
+    call lstrlenA
+    mov [rbp-16],rax
+    cmp rax,4
+    jb .no
+    mov rcx,[rbp-8]
+    add rcx,rax
+    ; .jpg / .jpe
+    cmp byte [rcx-4],'.'
+    jne .jpeg
+    movzx eax,byte [rcx-3]
+    or eax,0x20
+    cmp eax,'j'
+    jne .no
+    movzx eax,byte [rcx-2]
+    or eax,0x20
+    cmp eax,'p'
+    jne .no
+    movzx eax,byte [rcx-1]
+    or eax,0x20
+    cmp eax,'g'
+    je .yes
+    cmp eax,'e'
+    je .yes
+    jmp .no
+.jpeg:
+    cmp qword [rbp-16],5
+    jb .no
+    cmp byte [rcx-5],'.'
+    jne .no
+    movzx eax,byte [rcx-4]
+    or eax,0x20
+    cmp eax,'j'
+    jne .no
+    movzx eax,byte [rcx-3]
+    or eax,0x20
+    cmp eax,'p'
+    jne .no
+    movzx eax,byte [rcx-2]
+    or eax,0x20
+    cmp eax,'e'
+    jne .no
+    movzx eax,byte [rcx-1]
+    or eax,0x20
+    cmp eax,'g'
+    je .yes
+    cmp eax,'f'
+    je .yes
+.no:
+    xor eax,eax
+    leave
+    ret
+.yes:
+    mov eax,1
+    leave
+    ret
+
+
+; IsSvgExt(rcx=entree) -> eax 1/0 (.svg seulement, pas .svgz gzip)
+IsSvgExt:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    lea rcx,[rcx+E_PATH]
+    mov [rbp-8],rcx
+    call lstrlenA
+    cmp rax,4
+    jb .no
+    mov rcx,[rbp-8]
+    add rcx,rax
+    cmp byte [rcx-4],'.'
+    jne .no
+    movzx eax,byte [rcx-3]
+    or eax,0x20
+    cmp eax,'s'
+    jne .no
+    movzx eax,byte [rcx-2]
+    or eax,0x20
+    cmp eax,'v'
+    jne .no
+    movzx eax,byte [rcx-1]
+    or eax,0x20
+    cmp eax,'g'
+    jne .no
+    mov eax,1
+    leave
+    ret
+.no:
+    xor eax,eax
+    leave
+    ret
+
+; FileBufEnsure(rcx=entree, rdx=taille) -> rax buffer fichier du thread
+; v19 : reutilise, croissance geometrique, aucun VirtualAlloc par fichier.
+FileBufEnsure:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov eax,[rcx+340]
+    and eax,3
+    mov [rbp-24],rax
+    lea rcx,[threadFileBufCap]
+    mov rax,[rcx+rax*8]
+    cmp rax,[rbp-16]
+    jae .have
+    mov rax,[rbp-16]
+    add rax,1048575
+    and rax,-1048576
+    mov [rbp-32],rax
+    lea rcx,[threadFileBufPtr]
+    mov rax,[rbp-24]
+    mov rcx,[rcx+rax*8]
+    test rcx,rcx
+    jz .alloc
+    xor edx,edx
+    mov r8d,MEM_RELEASE
+    call VirtualFree
+.alloc:
+    xor ecx,ecx
+    mov rdx,[rbp-32]
+    mov r8d,MEM_COMMIT|MEM_RESERVE
+    mov r9d,PAGE_READWRITE
+    call VirtualAlloc
+    test rax,rax
+    jz .fail
+    lea rcx,[threadFileBufPtr]
+    mov rdx,[rbp-24]
+    mov [rcx+rdx*8],rax
+    lea rcx,[threadFileBufCap]
+    mov rax,[rbp-32]
+    mov [rcx+rdx*8],rax
+.have:
+    lea rcx,[threadFileBufPtr]
+    mov rax,[rbp-24]
+    mov rax,[rcx+rax*8]
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; OpenHeadReuse(rcx=entree, rdx=maxHead, r8=ptr handle, r9=ptr taille,
+;               [rsp+32]=ptr octets tete) -> rax buffer ou 0
+; Une seule ouverture : tete lue, reste lisible ensuite par ReadRestReuse.
+OpenHeadReuse:
+    push rbp
+    mov rbp,rsp
+    sub rsp,160
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov rax,[rbp+48]
+    mov [rbp-40],rax
+    lea rcx,[rcx+E_PATH]
+    mov edx,GENERIC_READ
+    mov r8d,FILE_SHARE_READ
+    xor r9d,r9d
+    mov qword [rsp+32],OPEN_EXISTING
+    mov qword [rsp+40],0x08000000
+    mov qword [rsp+48],0
+    call CreateFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    jne .opened
+    call GetLastError
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],1
+    mov [rcx+352],eax
+    jmp .fail
+.opened:
+    mov [rbp-48],rax
+    mov rcx,rax
+    lea rdx,[rbp-56]
+    call GetFileSizeEx
+    test eax,eax
+    jz .closefail
+    cmp qword [rbp-56],0
+    je .closefail
+    cmp qword [rbp-56],67108864
+    ja .closefail
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-56]
+    call FileBufEnsure
+    test rax,rax
+    jz .closefail
+    mov [rbp-64],rax
+    mov rax,[rbp-56]
+    cmp rax,[rbp-16]
+    jbe .headok
+    mov rax,[rbp-16]
+.headok:
+    mov [rbp-72],rax
+    mov rcx,[rbp-48]
+    mov rdx,[rbp-64]
+    mov r8,rax
+    lea r9,[rbp-80]
+    mov qword [rsp+32],0
+    call ReadFile
+    test eax,eax
+    jz .closefail
+    mov rax,[rbp-80]
+    mov rcx,[rbp-40]
+    mov [rcx],rax
+    mov rax,[rbp-56]
+    mov rcx,[rbp-32]
+    mov [rcx],rax
+    mov rax,[rbp-48]
+    mov rcx,[rbp-24]
+    mov [rcx],rax
+    mov rax,[rbp-64]
+    leave
+    ret
+.closefail:
+    mov rcx,[rbp-8]
+    cmp dword [rcx+348],0
+    jne .cfclose
+    mov dword [rcx+348],6
+.cfclose:
+    mov rcx,[rbp-48]
+    call CloseHandle
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; ReadRestReuse(rcx=entree, rdx=handle, r8=taille, r9=deja lu) -> eax
+; Lit le reste dans le buffer fichier du thread, ferme toujours le handle.
+ReadRestReuse:
+    push rbp
+    mov rbp,rsp
+    sub rsp,128
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    mov eax,[rcx+340]
+    and eax,3
+    lea rcx,[threadFileBufPtr]
+    mov rax,[rcx+rax*8]
+    mov [rbp-40],rax
+.loop:
+    mov rax,[rbp-32]
+    cmp rax,[rbp-24]
+    jae .done
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-40]
+    add rdx,rax
+    mov r8,[rbp-24]
+    sub r8,rax
+    lea r9,[rbp-48]
+    mov qword [rsp+32],0
+    call ReadFile
+    test eax,eax
+    jz .fail
+    cmp qword [rbp-48],0
+    je .fail
+    mov rax,[rbp-48]
+    add [rbp-32],rax
+    jmp .loop
+.done:
+    mov rcx,[rbp-16]
+    call CloseHandle
+    mov eax,1
+    leave
+    ret
+.fail:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],6
+    mov rcx,[rbp-16]
+    call CloseHandle
+    xor eax,eax
+    leave
+    ret
+
+; DecodeJpegEntry(rcx=entree) : EXIF embarque natif si suffisant, sinon
+; JPEG complet natif DCT scaling. Aucun GDI+.
+DecodeJpegEntry:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx
+    mov edx,131072
+    lea r8,[rbp-88]
+    lea r9,[rbp-72]
+    lea rax,[rbp-24]
+    mov [rsp+32],rax
+    call OpenHeadReuse
+    test rax,rax
+    jz .fail
+    mov [rbp-16],rax
+    cmp qword [rbp-24],8
+    jb .sigfail
+    mov rax,[rbp-16]
+    cmp word [rax],0xD8FF
+    je .isjpeg
+    cmp dword [rax],0x474E5089
+    je .ispng
+    cmp dword [rax],0x38464947
+    je .isgif
+    ; v23 : WebP deguise en .jpg (RIFF....WEBP) et AVIF/HEIC (ftyp) :
+    ; placeholder immediat raison=7, aucun decodeur ne les touche.
+    cmp qword [rbp-24],12
+    jb .sigfail
+    cmp dword [rax],0x46464952      ; "RIFF"
+    jne .chkftyp
+    cmp dword [rax+8],0x50424557    ; "WEBP"
+    jne .chkftyp
+    ; v25 : WebP lossless decode maison ; chunk VP8 lossy = raison 7
+    ; v27 : VP8X anime (flag 0x02 a +20) = raison 7 immediat ; VP8X
+    ; lossy (ALPH+VP8) classe par le decodeur retour 4 -> raison 7
+    cmp qword [rbp-24],16
+    jb .webpnodecoder
+    cmp dword [rax+12],0x20385056   ; "VP8 " lossy
+    je .webpvp8
+    cmp dword [rax+12],0x58385056   ; "VP8X"
+    jne .webpl
+    cmp qword [rbp-24],21
+    jb .webpl
+    test byte [rax+20],2
+    jnz .webpvp8xanim
+.webpl:
+    lea rax,[DecodeWebpNative]
+    mov [rbp-96],rax
+    mov qword [rbp-104],'W'
+    jmp .sigwhole
+.chkftyp:
+    cmp dword [rax+4],0x70797466    ; "ftyp"
+    jne .sigfail
+    ; v26 : AVIF (brand avif/avis) -> lecture complete bornee, parse
+    ; maison, log "avif : ...", placeholder raison=7. Major brand
+    ; ambigu (mif1/miaf/msf1) : relecture puis recontrole des brands
+    ; compatibles. HEIC/autres : placeholder immediat inchange.
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-24]
+    call AvifIsAvif
+    test eax,eax
+    jnz .avifwhole
+    mov rax,[rbp-16]
+    cmp dword [rax+8],'mif1'
+    je .avifwhole
+    cmp dword [rax+8],'miaf'
+    je .avifwhole
+    cmp dword [rax+8],'msf1'
+    je .avifwhole
+    mov rax,[rbp-16]
+    jmp .nodecoder
+.avifwhole:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-88]
+    mov r8,[rbp-72]
+    mov r9,[rbp-24]
+    call ReadRestReuse
+    test eax,eax
+    jz .fail
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-72]
+    call AvifIsAvif
+    test eax,eax
+    jz .ftypother
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-16]
+    mov r8,[rbp-72]
+    call AvifLogPlaceholder
+    jmp .fail
+.ftypother:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7
+    mov rax,[rbp-16]
+    mov eax,[rax]
+    mov [rcx+364],eax
+    jmp .fail
+.webpnodecoder:
+    ; RIFF/WEBP sans en-tete chunk lisible : detail 27 chunk inconnu
+    mov rcx,[rbp-8]
+    mov dword [rcx+368],27
+    jmp .nodecoder
+.webpvp8:
+    ; detail 27 | code chunk VP8=1<<8
+    mov rcx,[rbp-8]
+    mov dword [rcx+368],27+(1<<8)
+    jmp .nodecoder
+.webpvp8xanim:
+    ; detail 27 | VP8X=3<<8 | flags<<16 | (anim|vp8x)=9<<24, canvas
+    ; src si tete >=30 octets. rax=buf preserve pour .nodecoder.
+    movzx edx,byte [rax+20]
+    shl edx,16
+    or edx,27+(3<<8)+(9<<24)
+    mov rcx,[rbp-8]
+    mov [rcx+368],edx
+    cmp qword [rbp-24],30
+    jb .nodecoder
+    movzx edx,byte [rax+24]
+    movzx ecx,byte [rax+25]
+    shl ecx,8
+    or edx,ecx
+    movzx ecx,byte [rax+26]
+    shl ecx,16
+    or edx,ecx
+    inc edx
+    mov rcx,[rbp-8]
+    mov [rcx+356],edx
+    movzx edx,byte [rax+27]
+    movzx ecx,byte [rax+28]
+    shl ecx,8
+    or edx,ecx
+    movzx ecx,byte [rax+29]
+    shl ecx,16
+    or edx,ecx
+    inc edx
+    mov rcx,[rbp-8]
+    mov [rcx+360],edx
+    jmp .nodecoder
+.nodecoder:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7
+    mov eax,[rax]
+    mov [rcx+364],eax
+    mov rcx,[rbp-88]
+    call CloseHandle
+    jmp .fail
+.sigfail:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],2
+    mov rax,[rbp-16]
+    mov eax,[rax]
+    mov [rcx+364],eax
+    mov rcx,[rbp-88]
+    call CloseHandle
+    jmp .fail
+.ispng:
+    lea rax,[DecodePngNative]
+    mov [rbp-96],rax
+    mov qword [rbp-104],'P'
+    jmp .sigwhole
+.isgif:
+    lea rax,[DecodeGifNative]
+    mov [rbp-96],rax
+    mov qword [rbp-104],'F'
+.sigwhole:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-88]
+    mov r8,[rbp-72]
+    mov r9,[rbp-24]
+    call ReadRestReuse
+    test eax,eax
+    jz .fail
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-72]
+    mov r8,[rbp-8]
+    mov r9,[rbp-104]
+    mov rax,[rbp-96]
+    mov [rsp+32],rax
+    call DecodeViaDecoder
+    leave
+    ret
+.isjpeg:
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-24]
+    lea r8,[rbp-40]
+    call ExifFindThumb
+    test eax,eax
+    jz .full
+    mov eax,[rbp-40]
+    mov [rbp-48],rax
+    mov eax,[rbp-36]
+    mov [rbp-56],rax
+    ; suffisance avant decodage si possible : SOF de la vignette EXIF
+    ; cherche dans les premiers octets, sinon controle apres decodage.
+    mov rcx,[rbp-16]
+    add rcx,[rbp-48]
+    mov rdx,[rbp-56]
+    mov r8,[rbp-8]
+    mov r9d,'E'
+    lea rax,[DecodeJpegNative]
+    mov [rsp+32],rax
+    call DecodeViaDecoder
+    test rax,rax
+    jz .full
+    mov [rbp-64],rax
+    mov rcx,[rbp-8]
+    mov eax,[rcx+320]
+    cmp eax,[rcx+324]
+    jae .longok
+    mov eax,[rcx+324]
+.longok:
+    cmp eax,[thumbSize]
+    jae .exifok
+    ; EXIF 160px acceptee jusqu'a thumb 256 : upscale MakeThumb deja fait,
+    ; evite le decodage complet apres zoom (qualite vignette assumee).
+    cmp eax,160
+    jae .exifok
+    mov rcx,[rbp-64]
+    call DeleteObject
+    jmp .full
+.exifok:
+    mov rcx,[rbp-88]
+    call CloseHandle
+    mov rax,[rbp-64]
+    leave
+    ret
+.full:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-88]
+    mov r8,[rbp-72]
+    mov r9,[rbp-24]
+    call ReadRestReuse
+    test eax,eax
+    jz .fail
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-72]
+    mov r8,[rbp-8]
+    mov r9d,'J'
+    lea rax,[DecodeJpegNative]
+    mov [rsp+32],rax
+    call DecodeViaDecoder
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; DecodeNativeAll(rcx=entree) -> HBITMAP ou 0 (placeholder)
+; Tout le decodage est natif maison. Formats reconnus mais sans decodeur
+; natif (WebP/AVIF/HEIC/JXL/RAW/PSD/TIFF...) : placeholder discret.
+DecodeNativeAll:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx
+    call IsJpegExt
+    test eax,eax
+    jnz .jpeg
+    mov rcx,[rbp-8]
+    call IsSvgExt
+    test eax,eax
+    jnz .signature              ; .svg : tete lue puis .svgchk force
+    mov rax,[rbp-8]
+    cmp dword [rax+E_ROUTE],'N'
+    jne .signature
+    mov rcx,[rbp-8]
+    call DecodeNative
+    test rax,rax
+    jz .signature
+    mov rcx,[rbp-8]
+    mov dword [rcx+336],'N'
+    leave
+    ret
+.jpeg:
+    mov rcx,[rbp-8]
+    call DecodeJpegEntry
+    leave
+    ret
+.signature:
+    mov rcx,[rbp-8]
+    mov edx,32                  ; v27 tete 32 o : flags VP8X a +20 lisibles
+    lea r8,[rbp-88]
+    lea r9,[rbp-48]
+    lea rax,[rbp-24]
+    mov [rsp+32],rax
+    call OpenHeadReuse
+    test rax,rax
+    jz .fail
+    mov [rbp-16],rax
+    cmp qword [rbp-24],8
+    jb .closefail
+    mov rax,[rbp-16]
+    cmp word [rax],0xD8FF
+    je .jpegclose
+    cmp dword [rax],0x474E5089
+    je .png
+    cmp dword [rax],0x38464947
+    je .gif
+    ; v29 SVG : extension .svg forcee, ou signature XML (<...svg
+    ; dans la tete 32 o, BOM/espaces toleres par le scan)
+    mov rcx,[rbp-8]
+    call IsSvgExt
+    test eax,eax
+    jnz .svg
+    mov rax,[rbp-16]
+    xor ecx,ecx
+.svgscan:
+    cmp rcx,[rbp-24]
+    jae .notsvg
+    cmp byte [rax+rcx],'<'
+    je .svglt
+    inc rcx
+    jmp .svgscan
+.svglt:
+    ; cherche "svg" dans les 24 octets suivants (prefixe ns tolere)
+    lea rdx,[rcx+1]
+    mov r8,[rbp-24]
+    cmp r8,32
+    jbe .svgcap
+    mov r8,32
+.svgcap:
+    lea rax,[rdx+2]
+    cmp rax,r8
+    jae .notsvg
+    mov rax,[rbp-16]
+    cmp byte [rax+rdx],'s'
+    jne .svgnext
+    cmp byte [rax+rdx+1],'v'
+    jne .svgnext
+    cmp byte [rax+rdx+2],'g'
+    je .svg
+.svgnext:
+    inc rdx
+    jmp .svgcap
+.notsvg:
+    mov rax,[rbp-16]
+    ; v23 : RIFF/WEBP et ftyp explicites -> placeholder raison=7
+    cmp qword [rbp-24],12
+    jb .sigunk
+    cmp dword [rax],0x46464952
+    jne .chkftyp2
+    cmp dword [rax+8],0x50424557
+    jne .chkftyp2
+    cmp qword [rbp-24],16
+    jb .webpnodecoder2
+    cmp dword [rax+12],0x20385056   ; "VP8 " lossy : raison 7
+    je .webpvp82
+    cmp dword [rax+12],0x58385056   ; "VP8X" anime : raison 7
+    jne .webpl2
+    cmp qword [rbp-24],21
+    jb .webpl2
+    test byte [rax+20],2
+    jnz .webpvp8xanim2
+.webpl2:
+    lea rax,[DecodeWebpNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'W'
+    jmp .whole
+.chkftyp2:
+    cmp dword [rax+4],0x70797466
+    jne .sigunk
+    ; v26 : meme routage AVIF que DecodeJpegEntry (tete 16 octets :
+    ; major brand visible, compatibles relus si brand ambigu)
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-24]
+    call AvifIsAvif
+    test eax,eax
+    jnz .avifwhole2
+    mov rax,[rbp-16]
+    cmp dword [rax+8],'mif1'
+    je .avifwhole2
+    cmp dword [rax+8],'miaf'
+    je .avifwhole2
+    cmp dword [rax+8],'msf1'
+    je .avifwhole2
+    mov rax,[rbp-16]
+    jmp .nodecoder2
+.avifwhole2:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-88]
+    mov r8,[rbp-48]
+    mov r9,[rbp-24]
+    call ReadRestReuse
+    test eax,eax
+    jz .fail
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-48]
+    call AvifIsAvif
+    test eax,eax
+    jz .ftypother2
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-16]
+    mov r8,[rbp-48]
+    call AvifLogPlaceholder
+    jmp .fail
+.ftypother2:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7
+    mov rax,[rbp-16]
+    mov eax,[rax]
+    mov [rcx+364],eax
+    jmp .fail
+.webpnodecoder2:
+    mov rcx,[rbp-8]
+    mov dword [rcx+368],27
+    jmp .nodecoder2
+.webpvp82:
+    mov rcx,[rbp-8]
+    mov dword [rcx+368],27+(1<<8)
+    jmp .nodecoder2
+.webpvp8xanim2:
+    movzx edx,byte [rax+20]
+    shl edx,16
+    or edx,27+(3<<8)+(9<<24)
+    mov rcx,[rbp-8]
+    mov [rcx+368],edx
+    cmp qword [rbp-24],30
+    jb .nodecoder2
+    movzx edx,byte [rax+24]
+    movzx ecx,byte [rax+25]
+    shl ecx,8
+    or edx,ecx
+    movzx ecx,byte [rax+26]
+    shl ecx,16
+    or edx,ecx
+    inc edx
+    mov rcx,[rbp-8]
+    mov [rcx+356],edx
+    movzx edx,byte [rax+27]
+    movzx ecx,byte [rax+28]
+    shl ecx,8
+    or edx,ecx
+    movzx ecx,byte [rax+29]
+    shl ecx,16
+    or edx,ecx
+    inc edx
+    mov rcx,[rbp-8]
+    mov [rcx+360],edx
+    jmp .nodecoder2
+.nodecoder2:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7
+    mov eax,[rax]
+    mov [rcx+364],eax
+    jmp .closefail
+.sigunk:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],2
+    mov eax,[rax]
+    mov [rcx+364],eax
+    jmp .closefail
+.jpegclose:
+    mov rcx,[rbp-88]
+    call CloseHandle
+    jmp .jpeg
+.png:
+    lea rax,[DecodePngNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'P'
+    jmp .whole
+.gif:
+    lea rax,[DecodeGifNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'F'
+    jmp .whole
+.svg:
+    lea rax,[DecodeSvgNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'V'
+    ; post-v29 garde-fou main : debut SVG journalise (borne 128 par
+    ; generation, write-through) AVANT lecture complete + decode :
+    ; si le processus meurt dans le decodeur, la derniere ligne
+    ; "svg debut" sans suite designe le fichier (boite noire, couvre
+    ; aussi fastfail/stack overflow ou le handler reste muet).
+    mov eax,1
+    lock xadd [svgClaimLog],eax
+    cmp eax,128
+    jae .svgcapchk
+    mov rax,[rbp-8]
+    mov edx,[rax+340]           ; worker id
+    and edx,3
+    mov [rbp-56],rdx
+    lea rcx,[threadIdx]
+    mov r8d,[rcx+rdx*4]         ; index en cours publie par le worker
+    mov rdx,[rbp-56]
+    mov r9,[rbp-48]             ; taille fichier
+    mov rax,[rbp-8]
+    lea rax,[rax+E_PATH]
+    mov [rsp+32],rax
+    lea rcx,[szFmtSvgStart]
+    ; rdx=worker r8=index r9=taille [rsp+32]=chemin (ordre du format)
+    call LogFmt4
+.svgcapchk:
+    ; cap main 8 Mio (svg.inc accepte 16 Mio, OpenHeadReuse 64 Mio) :
+    ; au-dela placeholder raison=7 detail=3 (limite), aucun parse.
+    cmp qword [rbp-48],8388608
+    jbe .whole
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7
+    mov dword [rcx+368],3
+    jmp .closefail
+.whole:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-88]
+    mov r8,[rbp-48]
+    mov r9,[rbp-24]
+    call ReadRestReuse
+    test eax,eax
+    jz .fail
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-48]
+    mov r8,[rbp-8]
+    mov r9,[rbp-40]
+    mov rax,[rbp-32]
+    mov [rsp+32],rax
+    call DecodeViaDecoder
+    leave
+    ret
+.closefail:
+    mov rcx,[rbp-88]
+    call CloseHandle
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+%include "decoders.inc"
+%include "webp.inc" ; v25 decodeur WebP lossless VP8L maison
+%include "avif.inc" ; v26 AVIF phase1 : conteneur ISOBMFF + OBU AV1 maison
+%include "svg.inc" ; v29 decodeur SVG maison (formes/path/transforms, AA 4x4)
+
+; AvifLogPlaceholder(rcx=entree, rdx=buf fichier entier, r8=len)
+; Parse AVIF maison, journalise une ligne, pose raison=7 + dimensions
+; source si connues. Retourne toujours 0 (placeholder, aucun pixel).
+; Structure info AVIF (4096 o) sur la pile a rsp+128 : au-dessus du
+; shadow space et des arguments pile de LogFmt10 (rsp+32..80).
+AvifLogPlaceholder:
+    push rbp
+    mov rbp,rsp
+    sub rsp,4608
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov rcx,rdx
+    mov rdx,r8
+    lea r8,[rsp+128]
+    call AvifParse
+    mov [rbp-32],rax
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7       ; raison placeholder
+    mov rax,[rbp-32]
+    mov [rcx+368],eax           ; detail = code parse AVIF (0 ok)
+    mov rax,[rbp-16]
+    mov eax,[rax]
+    mov [rcx+364],eax           ; signature
+    cmp qword [rbp-32],0
+    jne .parseerr
+    lea rax,[rsp+128]
+    mov ecx,[rax+8]             ; width
+    mov rdx,[rbp-8]
+    mov [rdx+356],ecx
+    mov ecx,[rax+12]            ; height
+    mov [rdx+360],ecx
+    lea rcx,[szFmtAvif]
+    mov rdx,[rbp-8]
+    lea rdx,[rdx+E_PATH]
+    lea rax,[rsp+128]
+    mov r8d,[rax+8]
+    mov r9d,[rax+12]
+    mov ecx,[rax+16]
+    mov [rsp+32],rcx            ; depth
+    mov ecx,[rax+20]
+    mov [rsp+40],rcx            ; chroma
+    mov rcx,[rax+56]
+    mov [rsp+48],rcx            ; item_len
+    mov ecx,[rax+72]
+    mov [rsp+56],rcx            ; obu_count
+    mov ecx,[rax+112]
+    mov [rsp+64],rcx            ; tile_cols
+    mov ecx,[rax+116]
+    mov [rsp+72],rcx            ; tile_rows
+    mov ecx,[rax+376]
+    mov [rsp+80],rcx            ; tiles_located
+    lea rcx,[szFmtAvif]
+    call LogFmt10
+    xor eax,eax
+    leave
+    ret
+.parseerr:
+    ; v27 diagnostic boite fautive : info+3864 type, +3872 pos,
+    ; +3880 taille declaree, +3888 fin parente (AvBoxHdr)
+    lea rax,[rsp+128]
+    mov eax,[rax+3864]
+    mov [rbp-40],rax
+    xor r10d,r10d
+.diagchars:
+    cmp r10d,4
+    jae .diagdone
+    mov rax,[rbp-40]
+    mov ecx,r10d
+    shl ecx,3
+    shr rax,cl
+    and eax,255
+    cmp eax,32
+    jb .diagq
+    cmp eax,126
+    jbe .diagstore
+.diagq:
+    mov eax,'?'
+.diagstore:
+    lea rcx,[rbp-72]
+    mov [rcx+r10*8],rax         ; chars a rbp-72,-64,-56,-48
+    inc r10d
+    jmp .diagchars
+.diagdone:
+    mov rdx,[rbp-8]
+    lea rdx,[rdx+E_PATH]
+    mov r8,[rbp-32]             ; code
+    mov r9,[rbp-72]             ; boite c0
+    mov rax,[rbp-64]
+    mov [rsp+32],rax            ; c1
+    mov rax,[rbp-56]
+    mov [rsp+40],rax            ; c2
+    mov rax,[rbp-48]
+    mov [rsp+48],rax            ; c3
+    lea rax,[rsp+128]
+    mov rax,[rax+3872]
+    mov [rsp+56],rax            ; pos
+    lea rax,[rsp+128]
+    mov rax,[rax+3880]
+    mov [rsp+64],rax            ; taille declaree
+    lea rax,[rsp+128]
+    mov rax,[rax+3888]
+    mov [rsp+72],rax            ; fin parente
+    lea rcx,[szFmtAvifErr]
+    call LogFmt10
+    xor eax,eax
+    leave
+    ret
+
+
+; DecodeThumb(rcx=entree, edx=thread id) -> HBITMAP ou 0
+; v18 : cache disque d'abord, sinon decodage natif, puis store cache.
+; Instrumentation QPC par phase + voies + histogramme.
+DecodeThumb:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rcx+340],edx
+    mov dword [rcx+336],0
+    mov dword [rcx+348],0       ; raison echec
+    mov dword [rcx+352],0       ; erreur systeme
+    mov dword [rcx+356],0       ; srcW si connu
+    mov dword [rcx+360],0       ; srcH si connu
+    mov dword [rcx+364],0       ; signature 4 octets
+    mov dword [rcx+368],0       ; detail v27 (PNG sous-code / AVIF code)
+    ; chemin courant deja publie par ThumbWorker (threadFile +
+    ; threadIdx + threadStartTick) avant cet appel, dans cet ordre :
+    ; le watchdog ne lit jamais un chemin a moitie copie avec un
+    ; index deja valide.
+    call NowUs
+    mov [rbp-24],rax
+    mov rcx,[rbp-8]
+    call CacheLoad
+    mov [rbp-40],rax
+    call NowUs
+    mov [rbp-32],rax
+    sub rax,[rbp-24]
+    lock add [usCache],rax
+    cmp qword [rbp-40],0
+    je .miss
+    mov rcx,[rbp-8]
+    mov dword [rcx+336],'C'
+    lock inc dword [cntCache]
+    mov rax,[rbp-32]
+    sub rax,[rbp-24]
+    lock add [usRouteCache],rax
+    mov rax,[rbp-32]
+    sub rax,[rbp-24]
+    call HistoAdd
+    mov rax,[rbp-40]
+    leave
+    ret
+.miss:
+    lock inc dword [cacheMiss]
+    mov rcx,[rbp-8]
+    call DecodeNativeAll
+    mov [rbp-40],rax
+    call NowUs
+    mov [rbp-48],rax
+    sub rax,[rbp-32]
+    lock add [usDecode],rax
+    mov rax,[rbp-48]
+    sub rax,[rbp-32]
+    call HistoAdd
+    cmp qword [rbp-40],0
+    je .done
+    mov rax,[rbp-48]
+    sub rax,[rbp-32]
+    mov [rbp-56],rax
+    ; compteur par voie
+    mov rcx,[rbp-8]
+    mov eax,[rcx+336]
+    cmp eax,'E'
+    je .cntE
+    cmp eax,'J'
+    je .cntJ
+    cmp eax,'P'
+    je .cntP
+    cmp eax,'F'
+    je .cntF
+    lock inc dword [cntNative]
+    mov rax,[rbp-56]
+    lock add [usRouteNative],rax
+    jmp .store
+.cntE:
+    lock inc dword [cntExif]
+    mov rax,[rbp-56]
+    lock add [usRouteExif],rax
+    jmp .store
+.cntJ:
+    lock inc dword [cntJpeg]
+    mov rax,[rbp-56]
+    lock add [usRouteJpeg],rax
+    jmp .store
+.cntP:
+    lock inc dword [cntPng]
+    mov rax,[rbp-56]
+    lock add [usRoutePng],rax
+    jmp .store
+.cntF:
+    lock inc dword [cntGif]
+    mov rax,[rbp-56]
+    lock add [usRouteGif],rax
+.store:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-40]
+    call CacheStore
+    call NowUs
+    sub rax,[rbp-48]
+    lock add [usStore],rax
+.done:
+    mov rax,[rbp-40]
+    leave
+    ret
+
+; HistoAdd(rax=microsecondes decode)
+HistoAdd:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    xor ecx,ecx
+    cmp rax,100
+    jb .add
+    inc ecx
+    cmp rax,500
+    jb .add
+    inc ecx
+    cmp rax,1000
+    jb .add
+    inc ecx
+    cmp rax,2500
+    jb .add
+    inc ecx
+    cmp rax,5000
+    jb .add
+    inc ecx
+    cmp rax,10000
+    jb .add
+    inc ecx
+    cmp rax,25000
+    jb .add
+    inc ecx
+.add:
+    lea rax,[histo]
+    lock inc qword [rax+rcx*8]
+    leave
+    ret
+
+
+; WindowBounds -> eax debut, edx fin (exclue) de la fenetre de decodage.
+; v21 : dossier <= DECODE_ALL_MAX images = decodage integral (comportement
+; v20 preserve, perf inchangee) ; au-dela, visible + prechargement borne
+; a WINDOW_MAX entrees au total. Feuille, volatils seulement.
+WindowBounds:
+    mov eax,[visEnd]
+    sub eax,[visStart]
+    jns .pagepos
+    xor eax,eax
+.pagepos:
+    cmp eax,64
+    jae .pageok
+    mov eax,64
+.pageok:
+    mov r8d,eax                 ; page effective
+    cmp dword [count],DECODE_ALL_MAX
+    ja .windowed
+    xor eax,eax
+    mov edx,[count]
+    ret
+.windowed:
+    mov eax,r8d
+    add eax,eax                 ; marge = 2 pages
+    cmp r8d,WINDOW_MAX
+    jae .margin0
+    mov ecx,WINDOW_MAX
+    sub ecx,r8d
+    shr ecx,1                   ; marge max pour fenetre <= WINDOW_MAX
+    cmp eax,ecx
+    jbe .marginok
+    mov eax,ecx
+    jmp .marginok
+.margin0:
+    xor eax,eax
+.marginok:
+    mov r9d,eax                 ; marge
+    mov eax,[visStart]
+    sub eax,r9d
+    jns .startok
+    xor eax,eax
+.startok:
+    cmp eax,[count]
+    jbe .startclamp
+    mov eax,[count]
+.startclamp:
+    mov edx,[visEnd]
+    add edx,r9d
+    cmp edx,[count]
+    jbe .endok
+    mov edx,[count]
+.endok:
+    cmp edx,eax
+    jae .done
+    mov edx,eax
+.done:
+    ret
+
+; EvictThumbs (thread UI uniquement, jamais concurrent de la peinture) :
+; borne le cache RAM vignettes a MAXREADY HBITMAP / CACHE_RAM_MAX octets.
+; Evince d'abord hors fenetre de decodage, puis (pression RAM seulement)
+; hors visible+1 page. Entree evincee : HBITMAP libere, etat 0, elle
+; sera re-decodee (cache disque) quand la fenetre la recouvrira.
+; Surte vis-a-vis des workers : seule une entree etat 1 est evincee ;
+; un worker ne revendique que etat 0 (cmpxchg) et ne stocke que dans
+; une entree etat 3 qu'il detient. La peinture ne touche que le visible,
+; toujours protege.
+EvictThumbs:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    cmp dword [scanQuiesce],0
+    jne .done
+    cmp dword [readyCount],MAXREADY
+    ja .work
+    cmp qword [cacheBytes],CACHE_RAM_MAX
+    jbe .done
+.work:
+    mov qword [rbp-8],0         ; evincees
+    call WindowBounds
+    mov [rbp-16],rax            ; protege debut (fenetre)
+    mov [rbp-24],rdx            ; protege fin
+    mov qword [rbp-32],0        ; passe 0 fenetre, 1 visible+page
+.pass:
+    xor r10d,r10d
+.loop:
+    cmp r10d,[count]
+    jae .passdone
+    cmp dword [readyCount],MAXREADY
+    ja .check
+    cmp qword [cacheBytes],CACHE_RAM_MAX
+    jbe .finish
+.check:
+    cmp r10,[rbp-16]
+    jb .candidate
+    cmp r10,[rbp-24]
+    jae .candidate
+    jmp .next
+.candidate:
+    mov [rbp-40],r10
+    mov rax,r10
+    imul rax,ENTRY_SIZE
+    lea rcx,[entries]
+    add rcx,rax
+    mov [rbp-48],rcx
+    cmp dword [rcx+E_STATE],1
+    jne .next
+    cmp qword [rcx+E_THUMB],0
+    je .next
+    mov eax,[rcx+328]
+    imul eax,[rcx+332]
+    shl rax,2
+    mov [rbp-56],rax
+    mov rcx,[rbp-48]
+    mov rcx,[rcx+E_THUMB]
+    call DeleteObject
+    mov rcx,[rbp-48]
+    mov qword [rcx+E_THUMB],0
+    mov dword [rcx+E_STATE],0
+    lock dec dword [readyCount]
+    mov rax,[rbp-56]
+    lock sub [cacheBytes],rax
+    inc qword [rbp-8]
+    mov r10,[rbp-40]
+.next:
+    inc r10d
+    jmp .loop
+.passdone:
+    cmp qword [rbp-32],0
+    jne .finish
+    cmp qword [cacheBytes],CACHE_RAM_MAX
+    jbe .finish
+    ; passe 2 : proteger seulement visible + 1 page
+    mov qword [rbp-32],1
+    mov eax,[visEnd]
+    sub eax,[visStart]
+    jns .p2page
+    xor eax,eax
+.p2page:
+    cmp eax,64
+    jae .p2ok
+    mov eax,64
+.p2ok:
+    mov ecx,[visStart]
+    sub ecx,eax
+    jns .p2start
+    xor ecx,ecx
+.p2start:
+    mov [rbp-16],rcx
+    mov ecx,[visEnd]
+    add ecx,eax
+    cmp ecx,[count]
+    jbe .p2end
+    mov ecx,[count]
+.p2end:
+    mov [rbp-24],rcx
+    jmp .pass
+.finish:
+    cmp qword [rbp-8],0
+    je .done
+    call GetTickCount64
+    mov rcx,rax
+    sub rcx,[lastEvictLogTick]
+    cmp rcx,5000
+    jb .done
+    mov [lastEvictLogTick],rax
+    lea rcx,[szFmtEvict]
+    mov rdx,[rbp-8]
+    mov r8d,[readyCount]
+    mov rax,[cacheBytes]
+    shr rax,20
+    mov r9,rax
+    mov qword [rsp+32],MAXREADY
+    call LogFmt4
+.done:
+    leave
+    ret
+
+; ThumbWorker(rcx = id | generation<<8) v21 :
+; Workers persistants par generation. Decodage limite a la fenetre
+; WindowBounds (visible + prechargement borne ; integral si petit
+; dossier), priorite aux visibles puis au prechargement. Fenetre
+; epuisee = attente Sleep(5) ; scroll/resize (windowGen) rearme la file.
+; Sortie uniquement sur changement de generation (nouveau dossier /
+; fermeture). v20 decodait les 9315 entrees en phase 2 sans borne :
+; c'est le plantage Camera corrige ici.
+ThumbWorker:
+    push rbp
+    mov rbp,rsp
+    sub rsp,256
+    mov rax,rcx
+    and eax,255
+    mov [rbp-8],rax             ; id
+    mov rax,rcx
+    shr rax,8
+    mov [rbp-72],rax            ; generation
+    ; post-v29 : reserve 64 Kio de pile pour le handler d'exception.
+    ; Sans ca, un stack overflow (recursion decodeur) ne laisse pas
+    ; de pile pour executer ExcHandler : mort sans ligne EXCEPTION.
+    mov dword [rbp-208],65536
+    lea rcx,[rbp-208]
+    call SetThreadStackGuarantee
+    lea rcx,[threadIdx]
+    mov rdx,[rbp-8]
+    mov eax,-1
+    xchg [rcx+rdx*4],eax ; xchg memoire = atomique implicite
+    call GetCurrentThreadId
+    lea rcx,[workerThreadIds]
+    mov rdx,[rbp-8]
+    mov [rcx+rdx*4],eax
+    mov eax,[windowGen]
+    mov [rbp-120],rax           ; windowGen vu
+    lea rcx,[szFmtWorkerStart]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-72]
+    call LogFmt2
+.loop:
+    mov eax,[generation]
+    cmp rax,[rbp-72]
+    jne .fin
+    call WindowBounds
+    mov [rbp-80],rax            ; winStart
+    mov [rbp-88],rdx            ; winEnd
+    mov eax,[visStart]
+    mov [rbp-136],rax
+    mov eax,[visEnd]
+    mov [rbp-144],rax
+    mov eax,1
+    lock xadd [queuePos],eax
+    mov [rbp-96],rax            ; offset dans la fenetre
+    mov rax,[rbp-88]
+    sub rax,[rbp-80]            ; taille fenetre
+    cmp [rbp-96],rax
+    jae .idle
+    ; priorite visible : offsets [0, winEnd-visStart) = visStart..winEnd,
+    ; puis [winEnd-visStart, taille) = winStart..visStart
+    cmp dword [count],DECODE_ALL_MAX
+    jbe .smallidx
+    mov rax,[rbp-88]
+    sub rax,[rbp-136]
+    cmp [rbp-96],rax
+    jae .preidx
+    mov rax,[rbp-136]
+    add rax,[rbp-96]
+    jmp .haveidx
+.preidx:
+    mov rax,[rbp-96]
+    mov rcx,[rbp-88]
+    sub rcx,[rbp-136]
+    sub rax,rcx
+    add rax,[rbp-80]
+    jmp .haveidx
+.smallidx:
+    mov rax,[rbp-96]
+.haveidx:
+    cmp eax,[count]
+    jae .loop
+    mov [rbp-16],rax            ; index
+    imul rax,ENTRY_SIZE
+    lea rcx,[entries]
+    add rcx,rax
+    mov [rbp-32],rcx
+    xor eax,eax
+    mov edx,3
+    lock cmpxchg [rcx+E_STATE],edx
+    jne .loop
+    lock inc dword [activeDecode]
+    ; post-v29 publication fichier en cours : index=-1, copie chemin,
+    ; tick de debut, puis index valide en dernier (xchg atomique).
+    ; Le watchdog lit index+duree+chemin coherents.
+    lea rcx,[threadIdx]
+    mov rdx,[rbp-8]
+    mov eax,-1
+    xchg [rcx+rdx*4],eax ; xchg memoire = atomique implicite
+    mov rax,[rbp-8]
+    imul rax,260
+    lea rcx,[threadFile]
+    add rcx,rax
+    mov rax,[rbp-32]
+    lea rdx,[rax+E_PATH]
+    mov r8,260
+    call lstrcpynA
+    call GetTickCount64
+    lea rcx,[threadStartTick]
+    mov rdx,[rbp-8]
+    mov [rcx+rdx*8],rax
+    lea rcx,[threadIdx]
+    mov rdx,[rbp-8]
+    mov eax,[rbp-16]            ; index
+    xchg [rcx+rdx*4],eax ; xchg memoire = atomique implicite
+    mov rcx,[rbp-32]
+    mov edx,[rbp-8]
+    call DecodeThumb
+    mov rcx,[rbp-32]
+    mov [rcx+E_THUMB],rax
+    test rax,rax
+    jz .failed
+    cmp dword [rcx+328],0
+    jne .dimsok
+    cmp dword [rcx+332],0
+    jne .dimsok
+    mov [rbp-104],rcx
+    mov rcx,rax
+    mov edx,32
+    lea r8,[rbp-192]
+    call GetObjectA
+    mov rcx,[rbp-104]
+    test eax,eax
+    jz .dimsok
+    mov eax,[rbp-192+4]
+    mov [rcx+328],eax
+    mov eax,[rbp-192+8]
+    mov [rcx+332],eax
+.dimsok:
+    mov dword [rcx+E_STATE],1
+    lock inc dword [doneCount]
+    lock inc dword [readyCount]
+    mov eax,[rcx+328]
+    imul eax,[rcx+332]
+    shl rax,2
+    lock add [cacheBytes],rax
+    cmp qword [rbp-16],0
+    jne .firstdone
+    mov rcx,[rbp-32]
+    cmp dword [rcx+328],0
+    je .firstdone
+    lea rdx,[rcx+E_PATH]
+    mov r8d,[rcx+320]
+    mov r9d,[rcx+324]
+    mov eax,[rcx+328]
+    mov [rsp+32],rax
+    mov eax,[rcx+332]
+    mov [rsp+40],rax
+    mov eax,[rcx+336]
+    mov [rsp+48],rax
+    lea rcx,[szFmtRatio]
+    call LogFmt6
+.firstdone:
+    cmp dword [firstThumbMs],0
+    jne .notify
+    call GetTickCount64
+    sub rax,[decodeStart]
+    cmp rax,86400000
+    ja .notify
+    mov [firstThumbMs],eax
+    jmp .notify
+.failed:
+    mov dword [rcx+E_STATE],2
+    lock inc dword [failCount]
+    lock inc dword [failLogCount]
+    ; journalisation par raison, 16 lignes max par raison : avant,
+    ; limite globale 8 lignes, le .jpg raison=3 du log v28 (apres
+    ; 2 AVIF + 1 WebP + 5 PNG) n'etait jamais journalise.
+    mov edx,[rcx+348]           ; raison
+    cmp edx,7
+    jbe .raisonlogok
+    xor edx,edx
+.raisonlogok:
+    lea rcx,[failLogByReason]
+    mov eax,1
+    lock xadd [rcx+rdx*4],eax
+    cmp eax,16
+    jae .notify
+    mov rcx,[rbp-32]
+    lea rdx,[rcx+E_PATH]
+    mov r8d,[rcx+E_ROUTE]
+    mov r9,[rcx+E_SIZE]
+    mov eax,[rcx+348]
+    mov [rsp+32],rax
+    mov eax,[rcx+352]
+    mov [rsp+40],rax
+    mov eax,[rcx+356]
+    mov [rsp+48],rax
+    mov eax,[rcx+360]
+    mov [rsp+56],rax
+    mov eax,[rcx+364]
+    mov [rsp+64],rax
+    mov eax,[rcx+368]
+    mov [rsp+72],rax            ; detail decimal
+    mov [rsp+80],rax            ; detail hexadecimal
+    lea rcx,[szFmtFail]
+    call LogFmt10
+.notify:
+    lea rcx,[threadIdx]
+    mov rdx,[rbp-8]
+    mov eax,-1
+    xchg [rcx+rdx*4],eax ; xchg memoire = atomique implicite
+    mov rax,[rbp-8]
+    imul rax,260
+    lea rcx,[threadFile]
+    mov byte [rcx+rax],0
+    mov dword [needPaint],1
+    lock dec dword [activeDecode]
+    mov rax,[rbp-16]
+    cmp eax,[visStart]
+    jb .batch
+    cmp eax,[visEnd]
+    jae .batch
+    mov rcx,[hwndGrid]
+    mov edx,WM_APP_THUMB
+    mov r8,[rbp-16]
+    inc r8
+    xor r9d,r9d
+    call PostMessageA
+    jmp .loop
+.batch:
+    mov eax,[doneCount]
+    add eax,[failCount]
+    and eax,63
+    jnz .loop
+    mov rcx,[hwndGrid]
+    mov edx,WM_APP_THUMB
+    xor r8d,r8d
+    xor r9d,r9d
+    call PostMessageA
+    jmp .loop
+.idle:
+    ; fenetre epuisee : fichier courant efface, perf une fois par
+    ; generation au premier drainage complet, puis attente rearme
+    lea rcx,[threadIdx]
+    mov rdx,[rbp-8]
+    mov eax,-1
+    xchg [rcx+rdx*4],eax ; xchg memoire = atomique implicite
+    mov rax,[rbp-8]
+    imul rax,260
+    lea rcx,[threadFile]
+    mov byte [rcx+rax],0
+    cmp dword [activeDecode],0
+    jne .wait
+    cmp dword [perfLogged],0
+    jne .wait
+    cmp dword [count],0
+    je .wait
+    cmp dword [count],DECODE_ALL_MAX
+    ja .bigperf
+    mov eax,[doneCount]
+    add eax,[failCount]
+    cmp eax,[count]
+    jb .wait
+    jmp .perfclaim
+.bigperf:
+    mov eax,[doneCount]
+    add eax,[failCount]
+    test eax,eax
+    jz .wait
+.perfclaim:
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [perfLogged],edx
+    jne .wait
+    call GetTickCount64
+    sub rax,[decodeStart]
+    cmp rax,86400000
+    ja .wait
+    mov [rbp-152],rax
+    test rax,rax
+    jnz .nz
+    mov qword [rbp-152],1
+.nz:
+    mov eax,[doneCount]
+    imul rax,1000
+    xor edx,edx
+    div qword [rbp-152]
+    mov [rbp-160],rax
+    lea rcx,[szFmtPerf]
+    mov edx,[doneCount]
+    mov r8,[rbp-152]
+    mov r9,[rbp-160]
+    mov rax,[cacheBytes]
+    shr rax,20
+    mov [rsp+32],rax
+    mov eax,[firstThumbMs]
+    mov [rsp+40],rax
+    call LogFmt5
+    mov eax,[doneCount]
+    add eax,[failCount]
+    test eax,eax
+    jnz .pnz
+    mov eax,1
+.pnz:
+    mov [rbp-168],rax
+    mov rax,[usCache]
+    xor edx,edx
+    div qword [rbp-168]
+    mov rdx,rax
+    mov r8d,[cacheHits]
+    mov r9d,[cacheMiss]
+    mov eax,[cacheStores]
+    mov [rsp+32],rax
+    mov rax,[usDecode]
+    xor edx,edx
+    div qword [rbp-168]
+    mov [rsp+40],rax
+    mov rax,[usResize]
+    xor edx,edx
+    div qword [rbp-168]
+    mov [rsp+48],rax
+    mov rax,[usStore]
+    xor edx,edx
+    div qword [rbp-168]
+    mov [rsp+56],rax
+    mov rax,[usCache]
+    xor edx,edx
+    div qword [rbp-168]
+    mov rdx,rax
+    lea rcx,[szFmtPerf2]
+    call LogFmt6
+    lea rcx,[szFmtPerf3]
+    mov edx,[cntCache]
+    mov r8d,[cntExif]
+    mov r9d,[cntJpeg]
+    mov eax,[cntPng]
+    mov [rsp+32],rax
+    mov eax,[cntGif]
+    mov [rsp+40],rax
+    mov eax,[cntNative]
+    mov [rsp+48],rax
+    mov eax,[failCount]
+    mov [rsp+56],rax
+    call LogFmt6
+    call LogRoutePerf
+    lea rcx,[szFmtPerf4]
+    lea rax,[histo]
+    mov rdx,[rax]
+    mov r8,[rax+8]
+    mov r9,[rax+16]
+    mov rax,[histo+24]
+    mov [rsp+32],rax
+    mov rax,[histo+32]
+    mov [rsp+40],rax
+    mov rax,[histo+40]
+    mov [rsp+48],rax
+    mov rax,[histo+48]
+    mov [rsp+56],rax
+    mov rax,[histo+56]
+    mov [rsp+64],rax
+    call LogFmt6
+    mov rax,[paintCount]
+    test rax,rax
+    jnz .paintnz
+    mov rax,1
+.paintnz:
+    mov [rbp-176],rax
+    mov rax,[paintUs]
+    xor edx,edx
+    div qword [rbp-176]
+    mov [rsp+40],rax            ; moy
+    mov rax,[paintMaxUs]
+    mov [rsp+48],rax            ; max
+    mov rdx,[paintCount]
+    mov r8,[paintFullCount]
+    mov r9,[paintPartialCount]
+    mov rax,[paintSuppressed]
+    mov [rsp+32],rax
+    lea rcx,[szFmtPerf5]
+    call LogFmt6
+    mov rax,[usCache]
+    add rax,[usDecode]
+    add rax,[usStore]
+    xor edx,edx
+    div qword [rbp-168]
+    mov rdx,rax
+    lea rcx,[szFmtTarget]
+    call LogFmt2
+    call LogPlaceholderBilan    ; v27 bilan placeholders generation
+    mov rcx,[hwndGrid]
+    mov edx,WM_APP_THUMB
+    xor r8d,r8d
+    xor r9d,r9d
+    call PostMessageA
+.wait:
+    mov ecx,5
+    call Sleep
+    mov eax,[generation]
+    cmp rax,[rbp-72]
+    jne .fin
+    mov eax,[windowGen]
+    cmp rax,[rbp-120]
+    je .waitcheck
+    mov [rbp-120],rax
+    jmp .loop
+.waitcheck:
+    ; file rearmee sans windowGen (securite) ou fenetre elargie
+    call WindowBounds
+    sub rdx,rax
+    cmp [queuePos],edx
+    jb .loop
+    jmp .wait
+.fin:
+    lea rcx,[threadIdx]
+    mov rdx,[rbp-8]
+    mov eax,-1
+    xchg [rcx+rdx*4],eax ; xchg memoire = atomique implicite
+    mov rax,[rbp-8]
+    imul rax,260
+    lea rcx,[threadFile]
+    mov byte [rcx+rax],0
+    lea rcx,[workerThreadIds]
+    mov rdx,[rbp-8]
+    mov dword [rcx+rdx*4],0
+    lea rcx,[szFmtWorkerEnd]
+    mov rdx,[rbp-8]
+    mov r8,[rbp-72]
+    call LogFmt2
+    mov rcx,[hwndGrid]
+    mov edx,WM_APP_THUMB
+    xor r8d,r8d
+    xor r9d,r9d
+    call PostMessageA
+    lock dec dword [workersActive]
+    xor eax,eax
+    leave
+    ret
+
+
+; LogPlaceholderBilan v27 : bilan des placeholders de la generation,
+; journalise avec les perf (une fois par generation, par le worker qui
+; a revendique perfLogged). Agregation par scan des entrees etat=2 :
+; aucun cout sur le chemin chaud des workers, aucune course (a ce stade
+; activeDecode=0 et, petit dossier, done+fail=count ; gros dossier :
+; bilan des placeholders deja tentes dans la fenetre). Raisons 0-7,
+; sous-codes raison 3 (detail PNG), top 12 extensions + autres.
+; Table locale bornee : 64 extensions distinctes max, au-dela comptees
+; en "autres". Aucun tri des fichiers : selection des plus frequentes
+; pour l'affichage seulement, l'ordre de la grille est inchange.
+LogPlaceholderBilan:
+    push rbp
+    mov rbp,rsp
+    sub rsp,4608
+    mov qword [rbp-8],0         ; total
+    mov qword [rbp-16],0        ; extensions distinctes (table)
+    mov qword [rbp-24],0        ; debordement table
+    ; zero compteurs raisons (rbp-176, 8) + detail (rsp+128, 32
+    ; sous-codes) + table extensions (rsp+384, 64 slots de 32 o)
+    xor ecx,ecx
+.zerocnt:
+    cmp ecx,8
+    jae .zerodetail
+    lea rax,[rbp-176]
+    mov qword [rax+rcx*8],0
+    inc ecx
+    jmp .zerocnt
+.zerodetail:
+    xor ecx,ecx
+.zdloop:
+    cmp ecx,32
+    jae .zerotable
+    lea rax,[rsp+128]
+    mov qword [rax+rcx*8],0
+    inc ecx
+    jmp .zdloop
+.zerotable:
+    xor ecx,ecx
+.ztloop:
+    cmp ecx,256
+    jae .scaninit
+    lea rax,[rsp+384]
+    mov qword [rax+rcx*8],0
+    inc ecx
+    jmp .ztloop
+.scaninit:
+    mov qword [rbp-32],0        ; i
+.scanloop:
+    mov rax,[rbp-32]
+    cmp eax,[count]
+    jae .lograisons
+    imul rax,ENTRY_SIZE
+    lea rcx,[entries]
+    add rcx,rax
+    mov [rbp-40],rcx            ; entree
+    cmp dword [rcx+E_STATE],2
+    jne .scannext
+    inc qword [rbp-8]
+    mov eax,[rcx+348]           ; raison
+    cmp eax,7
+    jbe .raisonok
+    xor eax,eax
+.raisonok:
+    mov [rbp-80],rax
+    lea rcx,[rbp-176]
+    inc qword [rcx+rax*8]
+    cmp qword [rbp-80],3
+    jne .ext
+    mov rcx,[rbp-40]
+    mov eax,[rcx+368]           ; detail, sous-code = octet bas
+    and eax,31
+    lea rcx,[rsp+128]
+    inc qword [rcx+rax*8]
+.ext:
+    ; extension : dernier '.' apres dernier '\' dans le chemin
+    mov qword [rbp-104],-1      ; lastSlash
+    mov qword [rbp-112],-1      ; lastDot
+    xor ecx,ecx
+.pathscan:
+    cmp ecx,259
+    jae .pathdone
+    mov rax,[rbp-40]
+    movzx eax,byte [rax+E_PATH+rcx]
+    test eax,eax
+    jz .pathdone
+    cmp eax,'\'
+    jne .notslash
+    mov [rbp-104],rcx
+.notslash:
+    cmp eax,'.'
+    jne .notdot
+    mov [rbp-112],rcx
+.notdot:
+    inc ecx
+    jmp .pathscan
+.pathdone:
+    lea rax,[szSansExt]
+    mov [rbp-264],rax           ; source extension par defaut
+    mov rax,[rbp-112]
+    cmp rax,[rbp-104]
+    jle .candzero
+    mov rcx,[rbp-40]
+    lea rcx,[rcx+E_PATH]
+    add rcx,rax
+    cmp byte [rcx+1],0
+    je .candzero
+    lea rax,[rcx+1]
+    mov [rbp-264],rax
+.candzero:
+    mov qword [rbp-256],0
+    mov qword [rbp-248],0
+    xor ecx,ecx
+.candcopy:
+    cmp ecx,15
+    jae .slotsearch
+    mov rax,[rbp-264]
+    movzx eax,byte [rax+rcx]
+    test eax,eax
+    jz .slotsearch
+    cmp eax,'A'
+    jb .candstore
+    cmp eax,'Z'
+    ja .candstore
+    add eax,32                  ; minuscules
+.candstore:
+    lea rdx,[rbp-256]
+    mov [rdx+rcx],al
+    inc ecx
+    jmp .candcopy
+.slotsearch:
+    mov qword [rbp-48],0        ; slot idx
+.slotloop:
+    cmp qword [rbp-48],64
+    jae .overflow
+    mov rax,[rbp-48]
+    shl rax,5                   ; slot 32 o
+    lea rcx,[rsp+384]
+    add rcx,rax
+    mov [rbp-272],rcx           ; slot ptr
+    cmp dword [rcx+16],0
+    je .slotinsert
+    mov rax,[rbp-256]
+    cmp rax,[rcx]
+    jne .slotnext
+    mov rax,[rbp-248]
+    cmp rax,[rcx+8]
+    jne .slotnext
+    inc dword [rcx+16]
+    jmp .scannext
+.slotnext:
+    inc qword [rbp-48]
+    jmp .slotloop
+.slotinsert:
+    mov rcx,[rbp-272]
+    mov rax,[rbp-256]
+    mov [rcx],rax
+    mov rax,[rbp-248]
+    mov [rcx+8],rax
+    mov dword [rcx+16],1
+    mov dword [rcx+24],0
+    inc qword [rbp-16]
+    jmp .scannext
+.overflow:
+    inc qword [rbp-24]
+.scannext:
+    inc qword [rbp-32]
+    jmp .scanloop
+.lograisons:
+    mov rdx,[rbp-8]
+    lea rax,[rbp-176]
+    mov r8,[rax]
+    mov r9,[rax+8]
+    mov rcx,[rax+16]
+    mov [rsp+32],rcx
+    mov rcx,[rax+24]
+    mov [rsp+40],rcx
+    mov rcx,[rax+32]
+    mov [rsp+48],rcx
+    mov rcx,[rax+40]
+    mov [rsp+56],rcx
+    mov rcx,[rax+48]
+    mov [rsp+64],rcx
+    mov rcx,[rax+56]
+    mov [rsp+72],rcx
+    lea rcx,[szFmtBilan]
+    call LogFmt10
+    lea rax,[rbp-176]
+    cmp qword [rax+24],0        ; raison 3 > 0 ?
+    je .extlog
+    mov qword [rbp-280],0       ; plage 0..3 (sous-codes 0-31)
+.detailloop:
+    cmp qword [rbp-280],4
+    jae .extlog
+    lea rax,[rsp+128]
+    mov rcx,[rbp-280]
+    shl rcx,6                   ; 8 compteurs * 8 o par plage
+    add rax,rcx
+    mov rdx,[rax]
+    mov r8,[rax+8]
+    mov r9,[rax+16]
+    mov rcx,[rax+24]
+    mov [rsp+32],rcx
+    mov rcx,[rax+32]
+    mov [rsp+40],rcx
+    mov rcx,[rax+40]
+    mov [rsp+48],rcx
+    mov rcx,[rax+48]
+    mov [rsp+56],rcx
+    mov rcx,[rax+56]
+    mov [rsp+64],rcx
+    lea rax,[szBilanDetailFmts]
+    mov rcx,[rbp-280]
+    mov rcx,[rax+rcx*8]
+    call LogFmt8
+    inc qword [rbp-280]
+    jmp .detailloop
+.extlog:
+    cmp qword [rbp-8],0
+    je .done
+    ; buffer ligne extensions a rsp+2432
+    xor ecx,ecx
+.headcopy:
+    lea rax,[szBilanExtHead]
+    movzx eax,byte [rax+rcx]
+    test eax,eax
+    jz .headdone
+    lea rdx,[rsp+2432]
+    mov [rdx+rcx],al
+    inc ecx
+    jmp .headcopy
+.headdone:
+    mov [rbp-72],rcx            ; buflen
+    mov qword [rbp-56],0        ; emises
+.emitloop:
+    cmp qword [rbp-56],12
+    jae .autres
+    mov qword [rbp-88],-1       ; meilleur slot
+    mov qword [rbp-96],0        ; meilleur compte
+    mov qword [rbp-48],0
+.bestloop:
+    cmp qword [rbp-48],64
+    jae .bestdone
+    mov rax,[rbp-48]
+    shl rax,5
+    lea rcx,[rsp+384]
+    add rcx,rax
+    cmp dword [rcx+24],0
+    jne .bestnext
+    mov eax,[rcx+16]
+    cmp rax,[rbp-96]
+    jbe .bestnext
+    mov [rbp-96],rax
+    mov rax,[rbp-48]
+    mov [rbp-88],rax
+.bestnext:
+    inc qword [rbp-48]
+    jmp .bestloop
+.bestdone:
+    cmp qword [rbp-88],-1
+    je .autres
+    mov rax,[rbp-88]
+    shl rax,5
+    lea rcx,[rsp+384]
+    add rcx,rax
+    mov [rbp-272],rcx
+    mov dword [rcx+24],1        ; emis
+    inc qword [rbp-56]
+    lea rcx,[rsp+2432]
+    add rcx,[rbp-72]
+    lea rdx,[szFmtBilanExt]
+    mov rax,[rbp-272]
+    cmp byte [rax],'('
+    jne .fmtok
+    lea rdx,[szFmtBilanExtSans]
+.fmtok:
+    mov r8,[rbp-272]            ; extension
+    mov rax,[rbp-272]
+    mov r9d,[rax+16]            ; compte
+    call wsprintfA
+    add [rbp-72],rax
+    jmp .emitloop
+.autres:
+    mov rax,[rbp-24]
+    mov [rbp-64],rax            ; autres = debordement + non emises
+    mov qword [rbp-48],0
+.autresloop:
+    cmp qword [rbp-48],64
+    jae .autresdone
+    mov rax,[rbp-48]
+    shl rax,5
+    lea rcx,[rsp+384]
+    add rcx,rax
+    cmp dword [rcx+24],0
+    jne .autresnext
+    mov eax,[rcx+16]
+    add [rbp-64],rax
+.autresnext:
+    inc qword [rbp-48]
+    jmp .autresloop
+.autresdone:
+    cmp qword [rbp-64],0
+    je .distinct
+    lea rcx,[rsp+2432]
+    add rcx,[rbp-72]
+    lea rdx,[szFmtBilanAutres]
+    mov r8,[rbp-64]
+    call wsprintfA
+    add [rbp-72],rax
+.distinct:
+    lea rcx,[rsp+2432]
+    add rcx,[rbp-72]
+    lea rdx,[szFmtBilanDistinct]
+    mov r8,[rbp-16]             ; distinctes dans la table (>= si debordement)
+    call wsprintfA
+    lea rcx,[rsp+2432]
+    call LogLine
+.done:
+    leave
+    ret
+
+; LogRoutePerf : us/vignette et vignettes/s par voie (4 threads)
+LogRoutePerf:
+    push rbp
+    mov rbp,rsp
+    sub rsp,256
+    ; moyennes a rbp-64.. , debits a rbp-128..
+    lea rsi,[cntCache]
+    lea rdi,[usRouteCache]
+    xor r10d,r10d
+.loop:
+    cmp r10d,6
+    jae .log
+    mov eax,[rsi+r10*4]
+    mov [rbp-160],rax
+    mov rax,[rdi+r10*8]
+    mov [rbp-168],rax
+    cmp qword [rbp-160],0
+    je .zeroavg
+    xor edx,edx
+    div qword [rbp-160]
+    jmp .avgok
+.zeroavg:
+    xor eax,eax
+.avgok:
+    lea rcx,[rbp-64]
+    mov [rcx+r10*8],rax
+    cmp qword [rbp-168],0
+    je .zerorate
+    mov rax,[rbp-160]
+    imul rax,4000000
+    xor edx,edx
+    div qword [rbp-168]
+    jmp .rateok
+.zerorate:
+    xor eax,eax
+.rateok:
+    lea rcx,[rbp-128]
+    mov [rcx+r10*8],rax
+    inc r10d
+    jmp .loop
+.log:
+    lea rcx,[szFmtPerfRoute]
+    mov rdx,[rbp-64]
+    mov r8,[rbp-56]
+    mov r9,[rbp-48]
+    mov rax,[rbp-40]
+    mov [rsp+32],rax
+    mov rax,[rbp-32]
+    mov [rsp+40],rax
+    mov rax,[rbp-24]
+    mov [rsp+48],rax
+    call LogFmt6
+    lea rcx,[szFmtPerfRate]
+    mov rdx,[rbp-128]
+    mov r8,[rbp-120]
+    mov r9,[rbp-112]
+    mov rax,[rbp-104]
+    mov [rsp+32],rax
+    mov rax,[rbp-96]
+    mov [rsp+40],rax
+    mov rax,[rbp-88]
+    mov [rsp+48],rax
+    call LogFmt6
+    leave
+    ret
+
+
+; LogPartialPerf(rcx=motif) post-v29 : perf + bilan placeholders
+; PARTIELS quand une generation est interrompue avant le drainage
+; complet (changement de dossier, fermeture, blocage watchdog).
+; Revendique perfLogged par cmpxchg : une seule emission par
+; generation, normale OU partielle, jamais les deux, jamais zero si
+; au moins une vignette a ete tentee. Appele depuis UI (StartScan,
+; fermeture) ou watchdog pendant que des workers decodent encore :
+; LogPlaceholderBilan ne fait que lire les entrees (boucles bornees,
+; chemins immuables pendant la generation, raison posee avant
+; etat=2), lecture coherente au pire a une entree pres.
+LogPartialPerf:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx             ; motif
+    cmp dword [count],0
+    je .done
+    mov eax,[doneCount]
+    add eax,[failCount]
+    test eax,eax
+    jz .done
+    mov [rbp-32],rax
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [perfLogged],edx
+    jne .done                   ; perf normal ou partiel deja emis
+    call GetTickCount64
+    sub rax,[decodeStart]
+    cmp rax,86400000
+    jbe .elapsedok
+    mov rax,1
+.elapsedok:
+    test rax,rax
+    jnz .elapsednz
+    mov rax,1
+.elapsednz:
+    mov [rbp-16],rax
+    mov eax,[doneCount]
+    imul rax,1000
+    xor edx,edx
+    div qword [rbp-16]
+    mov [rbp-24],rax
+    lea rcx,[szFmtPerfPartial]
+    mov rdx,[rbp-8]
+    mov r8d,[doneCount]
+    mov r9d,[failCount]
+    mov eax,[count]
+    mov [rsp+32],rax
+    mov rax,[rbp-16]
+    mov [rsp+40],rax
+    mov rax,[rbp-24]
+    mov [rsp+48],rax
+    call LogFmt6
+    lea rcx,[szFmtPerf3]
+    mov edx,[cntCache]
+    mov r8d,[cntExif]
+    mov r9d,[cntJpeg]
+    mov eax,[cntPng]
+    mov [rsp+32],rax
+    mov eax,[cntGif]
+    mov [rsp+40],rax
+    mov eax,[cntNative]
+    mov [rsp+48],rax
+    mov eax,[failCount]
+    mov [rsp+56],rax
+    call LogFmt6
+    call LogRoutePerf
+    call LogPlaceholderBilan
+.done:
+    leave
+    ret
+
+; WatchdogThread post-v29 : thread dedie, remplace le watchdog du
+; timer UI (mort v29 : heartbeat 5 s dans le timer UI seulement,
+; donc silence si mort avant 5 s ou si l'UI est gelee - les deux
+; indiscernables dans le log). Ici : reveil 500 ms, ligne "en cours"
+; (index + duree par worker) toutes les 500 ms pendant les 10
+; premieres secondes de generation puis toutes les 5 s, heartbeat
+; 5 s conserve, blocage global 10 s sans progres ET blocage par
+; worker 10 s sur le meme fichier (les autres peuvent progresser),
+; chemins journalises au blocage, bilan partiel emis une fois.
+; Aucune ligne quand aucun decodage actif : pas d'inondation.
+WatchdogThread:
+    push rbp
+    mov rbp,rsp
+    sub rsp,256
+    mov dword [rbp-208],65536
+    lea rcx,[rbp-208]
+    call SetThreadStackGuarantee
+.loop:
+    mov ecx,500
+    call Sleep
+    call GetTickCount64
+    mov [rbp-8],rax             ; now
+    mov eax,[doneCount]
+    add eax,[failCount]
+    mov [rbp-16],rax            ; progres
+    cmp eax,[lastProgressVal]
+    je .progresssame
+    mov [lastProgressVal],eax
+    mov rax,[rbp-8]
+    mov [lastProgressTick],rax
+.progresssame:
+    cmp dword [workersActive],0
+    je .loop
+    cmp dword [activeDecode],0
+    je .loop
+    cmp qword [lastProgressTick],0
+    jne .snapshot
+    mov rax,[rbp-8]
+    mov [lastProgressTick],rax
+.snapshot:
+    xor r10d,r10d
+.snaploop:
+    cmp r10d,4
+    jae .current
+    lea rcx,[threadIdx]
+    mov eax,[rcx+r10*4]
+    movsxd rax,eax
+    lea rcx,[rbp-64]
+    mov [rcx+r10*8],rax         ; idx[w]
+    cmp rax,0
+    jl .snapzero
+    lea rcx,[threadStartTick]
+    mov rax,[rcx+r10*8]
+    cmp rax,[rbp-8]
+    ja .snapzero
+    mov rax,[rbp-8]
+    lea rcx,[threadStartTick]
+    sub rax,[rcx+r10*8]
+    cmp rax,999999999
+    jbe .snapstore
+    mov rax,999999999
+    jmp .snapstore
+.snapzero:
+    xor eax,eax
+.snapstore:
+    lea rcx,[rbp-96]
+    mov [rcx+r10*8],rax         ; duree[w]
+    inc r10d
+    jmp .snaploop
+.current:
+    mov rax,[rbp-8]
+    sub rax,[decodeStart]
+    cmp rax,10000
+    jae .interval5s
+    mov qword [rbp-128],500
+    jmp .intervalok
+.interval5s:
+    mov qword [rbp-128],5000
+.intervalok:
+    mov rax,[rbp-8]
+    sub rax,[lastCurrentTick]
+    cmp rax,[rbp-128]
+    jb .blockedcheck
+    mov rax,[rbp-8]
+    mov [lastCurrentTick],rax
+    lea rcx,[szFmtCurrent]
+    mov edx,[generation]
+    mov r8d,[doneCount]
+    mov r9d,[failCount]
+    mov eax,[activeDecode]
+    mov [rsp+32],rax
+    mov rax,[rbp-64]
+    mov [rsp+40],rax
+    mov rax,[rbp-96]
+    mov [rsp+48],rax
+    mov rax,[rbp-72]
+    mov [rsp+56],rax
+    mov rax,[rbp-104]
+    mov [rsp+64],rax
+    mov rax,[rbp-80]
+    mov [rsp+72],rax
+    mov rax,[rbp-112]
+    mov [rsp+80],rax
+    mov rax,[rbp-88]
+    mov [rsp+88],rax
+    mov rax,[rbp-120]
+    mov [rsp+96],rax
+    call LogFmt12
+.blockedcheck:
+    mov qword [rbp-24],0        ; w
+.blockedloop:
+    cmp qword [rbp-24],4
+    jae .heartbeat
+    mov rax,[rbp-24]
+    lea rcx,[rbp-64]
+    mov rax,[rcx+rax*8]         ; idx[w]
+    cmp rax,0
+    jl .blockednext
+    mov [rbp-136],rax
+    mov rax,[rbp-24]
+    lea rcx,[rbp-96]
+    mov rax,[rcx+rax*8]         ; duree[w]
+    cmp rax,10000
+    jb .blockednext
+    mov [rbp-144],rax
+    lea rcx,[threadBlockedIdx]
+    mov rax,[rbp-24]
+    mov eax,[rcx+rax*4]
+    cmp rax,[rbp-136]
+    je .blockednext             ; deja signale pour ce fichier
+    lea rcx,[threadBlockedIdx]
+    mov rax,[rbp-24]
+    mov edx,[rbp-136]
+    mov [rcx+rax*4],edx
+    mov rax,[rbp-24]
+    imul rax,260
+    lea rax,[threadFile+rax]
+    mov [rsp+32],rax
+    lea rcx,[szFmtWatchThread]
+    mov rdx,[rbp-24]
+    mov r8,[rbp-136]
+    mov r9,[rbp-144]
+    call LogFmt4
+    lea rcx,[szMotifWatch]
+    call LogPartialPerf
+.blockednext:
+    inc qword [rbp-24]
+    jmp .blockedloop
+.heartbeat:
+    mov rax,[rbp-8]
+    sub rax,[lastWatchdogTick]
+    cmp rax,5000
+    jb .loop
+    mov rax,[rbp-8]
+    mov [lastWatchdogTick],rax
+    lea rcx,[szFmtWatch]
+    mov edx,[generation]
+    mov r8d,[count]
+    mov r9d,[doneCount]
+    mov eax,[failCount]
+    mov [rsp+32],rax
+    mov eax,[readyCount]
+    mov [rsp+40],rax
+    mov eax,[activeDecode]
+    mov [rsp+48],rax
+    mov eax,[visStart]
+    mov [rsp+56],rax
+    mov eax,[visEnd]
+    mov [rsp+64],rax
+    call LogFmt8
+    cmp qword [lastProgressTick],0
+    je .loop
+    mov rax,[rbp-8]
+    sub rax,[lastProgressTick]
+    cmp rax,10000
+    jb .loop
+    mov [rbp-152],rax
+    lea rcx,[szFmtWatchBlocked]
+    mov rdx,[rbp-152]
+    mov r8d,[activeDecode]
+    call LogFmt2
+    mov qword [rbp-24],0
+.threadlines:
+    cmp qword [rbp-24],4
+    jae .partial
+    mov rax,[rbp-24]
+    lea rcx,[rbp-64]
+    mov rax,[rcx+rax*8]
+    cmp rax,0
+    jl .threadnext
+    mov [rbp-136],rax
+    mov rax,[rbp-24]
+    lea rcx,[rbp-96]
+    mov rax,[rcx+rax*8]
+    mov [rbp-144],rax
+    mov rax,[rbp-24]
+    imul rax,260
+    lea rax,[threadFile+rax]
+    mov [rsp+32],rax
+    lea rcx,[szFmtWatchThread]
+    mov rdx,[rbp-24]
+    mov r8,[rbp-136]
+    mov r9,[rbp-144]
+    call LogFmt4
+.threadnext:
+    inc qword [rbp-24]
+    jmp .threadlines
+.partial:
+    lea rcx,[szMotifWatch]
+    call LogPartialPerf
+    jmp .loop
+
+; ScanThread(rcx=generation demandee) v20 : serialisation stricte.
+; Cause du crash v19 : StartScan lancait un ScanThread par changement de
+; dossier sans attendre ni l'ancien scan ni les workers. Deux scans
+; concurrents liberaient les memes HBITMAP (double DeleteObject),
+; remettaient count a zero et reecrivaient entries pendant que les
+; workers de l'ancienne generation decodaient encore dedans (le test de
+; generation n'avait lieu qu'en tete de boucle) puis y stockaient leur
+; resultat ; deux generations partageaient en outre scratch/threadFile/
+; buffers du meme tid 0..3. La peinture lisait aussi entries pendant la
+; liberation.
+; Correctif v20, sans aucun nouvel import (atomiques x86 + Sleep) :
+;  - scanLock : un seul ScanThread touche entries a la fois, les demandes
+;    perimees (generation != generation courante) sortent sans rien toucher ;
+;  - snapshot du dossier demande sous reqLock (curDir peut changer) ;
+;  - scanQuiesce + attente paintActive==0 et workersActive==0 avant de
+;    liberer/reutiliser la moindre entree : aucun worker, aucune peinture
+;    ne touche une entree liberee ou reutilisee ;
+;  - workersActive incremente avant CreateThread, decremente en sortie
+;    de ThumbWorker ; abandon rapide du scan si generation perimee.
+ScanThread:
+    push rbp
+    mov rbp,rsp
+    sub rsp,512
+    mov [rbp-40],rcx
+    mov dword [rbp-472],65536
+    lea rcx,[rbp-472]
+    call SetThreadStackGuarantee
+    call GetCurrentThreadId
+    mov [scanThreadId],eax
+.scanacq:
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [scanLock],edx
+    je .scangot
+    mov ecx,1
+    call Sleep
+    jmp .scanacq
+.scangot:
+    ; snapshot demande sous reqLock
+.reqacq:
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [reqLock],edx
+    je .reqgot
+    pause
+    jmp .reqacq
+.reqgot:
+    mov eax,[generation]
+    cmp rax,[rbp-40]
+    jne .stale
+    lea r10,[scanReqDir]
+    lea r11,[rbp-400]
+    xor ecx,ecx
+.copyreq:
+    movzx eax,byte [r10+rcx]
+    mov [r11+rcx],al
+    inc rcx
+    cmp rcx,260
+    jb .copyreq
+    mov dword [reqLock],0
+    ; quiescence : plus de peinture, plus de worker, avant tout contact
+    cmp dword [workersActive],0
+    jne .logquiesce
+    cmp dword [paintActive],0
+    je .noquiescelog
+.logquiesce:
+    lea rcx,[szFmtQuiesce]
+    mov edx,[workersActive]
+    mov r8d,[paintActive]
+    call LogFmt2
+.noquiescelog:
+    mov eax,1
+    lock xchg [scanQuiesce],eax
+.waitquiet:
+    cmp dword [paintActive],0
+    jne .waitmore
+    cmp dword [workersActive],0
+    je .quiet
+.waitmore:
+    mov ecx,1
+    call Sleep
+    jmp .waitquiet
+.quiet:
+    mov eax,[generation]
+    cmp rax,[rbp-40]
+    jne .stalequiet
+    call GetTickCount64
+    mov [rbp-32],rax
+    mov [scanStart],rax
+    lea rcx,[szFmtScan]
+    lea rdx,[rbp-400]
+    xor r8d,r8d
+    call LogFmt2
+    ; liberer les vignettes du dossier precedent (cache RAM borne)
+    xor r10d,r10d
+.freeold:
+    cmp r10d,[count]
+    jae .freedone
+    mov [rbp-48],r10
+    mov rax,r10
+    imul rax,ENTRY_SIZE
+    lea rcx,[entries]
+    mov rcx,[rcx+rax+E_THUMB]
+    test rcx,rcx
+    jz .freenext
+    call DeleteObject
+.freenext:
+    mov r10,[rbp-48]
+    inc r10d
+    jmp .freeold
+.freedone:
+    mov dword [count],0
+    mov dword [doneCount],0
+    mov dword [failCount],0
+    mov dword [failLogCount],0
+    xor ecx,ecx
+.rstfaillog:
+    cmp ecx,8
+    jae .rstfaillogdone
+    lea rax,[failLogByReason]
+    mov dword [rax+rcx*4],0
+    inc ecx
+    jmp .rstfaillog
+.rstfaillogdone:
+    mov dword [readyCount],0
+    mov dword [activeDecode],0
+    mov dword [perfLogged],0
+    mov dword [svgClaimLog],0
+    xor ecx,ecx
+.rstthreadidx:
+    cmp ecx,4
+    jae .rstthreadidxdone
+    lea rax,[threadIdx]
+    mov dword [rax+rcx*4],-1
+    lea rax,[threadBlockedIdx]
+    mov dword [rax+rcx*4],-1
+    inc ecx
+    jmp .rstthreadidx
+.rstthreadidxdone:
+    mov dword [droppedCount],0
+    mov dword [longPathCount],0
+    mov dword [queuePos],0
+    mov dword [queuePos2],0
+    mov dword [visStart],0
+    mov dword [visEnd],0
+    mov dword [needPaint],0
+    mov dword [paintForce],0
+    mov dword [visTerminalPainted],-1
+    mov dword [paintedVisStart],-1
+    mov dword [paintedVisEnd],-1
+    mov dword [dirtyValid],0
+    mov dword [paintVisReady],0
+    mov dword [paintVisTotal],0
+    lock inc dword [windowGen]
+    ; v23 : watchdog reinitialise a chaque generation. Sans ca, le
+    ; tick de progression de l'ancien dossier survivait au reset des
+    ; compteurs et declenchait un faux BLOQUE (log v22 downloads :
+    ; 527 decodees en 1484 ms, aucun worker reellement gele).
+    mov dword [lastProgressVal],0
+    call GetTickCount64
+    mov [lastProgressTick],rax
+    mov [lastWatchdogTick],rax
+    mov dword [firstThumbMs],0
+    mov qword [cacheBytes],0
+    lea rdi,[statsStart]
+    lea rcx,[statsEnd]
+    sub rcx,rdi
+    shr rcx,3
+    vpxor ymm0,ymm0,ymm0
+.statsclr:
+    cmp rcx,4
+    jb .statstail
+    vmovdqu [rdi],ymm0
+    add rdi,32
+    sub rcx,4
+    jmp .statsclr
+.statstail:
+    test rcx,rcx
+    jz .statsdone
+    mov qword [rdi],0
+    add rdi,8
+    dec rcx
+    jmp .statstail
+.statsdone:
+    vzeroupper
+    mov dword [scrollY],0
+    mov dword [selIndex],-1
+    mov dword [seenCount],0
+    mov dword [dirCount],0
+    mov byte [firstName],0
+    mov eax,[rbp-40]
+    mov [scanGen],eax
+    lea rcx,[rbp-400]
+    xor edx,edx
+    xor r8d,r8d
+    call ScanDir
+    ; ordre : sequentiel, visibles d'abord (debut de grille)
+    xor ecx,ecx
+.ord:
+    cmp ecx,[count]
+    jae .orddone
+    lea rax,[order]
+    mov [rax+rcx*4],ecx
+    inc ecx
+    jmp .ord
+.orddone:
+    call GetTickCount64
+    sub rax,[rbp-32]
+    cmp rax,86400000
+    jbe .msok
+    xor eax,eax
+.msok:
+    mov [scanMs],eax
+    lea rcx,[szFmtCount]
+    mov edx,[count]
+    mov r8d,[seenCount]
+    mov r9d,[dirCount]
+    mov eax,[scanMs]
+    mov [rsp+32],rax
+    call LogFmt4
+    cmp dword [droppedCount],0
+    je .nodropped
+    lea rcx,[szFmtDropped]
+    mov edx,MAXENT
+    mov r8d,[droppedCount]
+    call LogFmt2
+.nodropped:
+    cmp dword [longPathCount],0
+    je .nolong
+    lea rcx,[szFmtLongPath]
+    mov edx,[longPathCount]
+    xor r8d,r8d
+    call LogFmt2
+.nolong:
+    cmp dword [count],0
+    je .nofile
+    lea rcx,[szFmtFirst]
+    lea rdx,[firstName]
+    xor r8d,r8d
+    call LogFmt2
+    jmp .logdone
+.nofile:
+    lea rcx,[szNoFile]
+    call LogLine
+.logdone:
+    mov eax,[generation]
+    cmp rax,[rbp-40]
+    jne .stalequiet
+    mov dword [scanQuiesce],0
+    mov rcx,[hwndMain]
+    mov edx,WM_APP_SCAN_DONE
+    xor r8d,r8d
+    xor r9d,r9d
+    call PostMessageA
+    call GetTickCount64
+    mov [decodeStart],rax
+    ; 4 threads vignettes, comptabilises avant creation
+    xor r10d,r10d
+.spawn:
+    cmp r10d,4
+    jae .fin
+    mov [rbp-16],r10
+    lock inc dword [workersActive]
+    xor ecx,ecx
+    xor edx,edx
+    lea r8,[ThumbWorker]
+    mov r9,[rbp-40]
+    shl r9,8
+    or r9,r10
+    mov qword [rsp+32],0
+    lea rax,[rbp-24]
+    mov [rsp+40],rax
+    call CreateThread
+    test rax,rax
+    jz .spawnfail
+    mov rcx,rax
+    call CloseHandle
+    jmp .next
+.spawnfail:
+    lock dec dword [workersActive]
+    lea rcx,[szWorkerFail]
+    call LogLine
+.next:
+    mov r10,[rbp-16]
+    inc r10d
+    jmp .spawn
+.fin:
+    mov dword [scanLock],0
+    xor eax,eax
+    leave
+    ret
+.stale:
+    mov dword [reqLock],0
+    mov dword [scanLock],0
+    xor eax,eax
+    leave
+    ret
+.stalequiet:
+    mov dword [scanQuiesce],0
+    mov dword [scanLock],0
+    xor eax,eax
+    leave
+    ret
+
+; StartScan v20 : demande atomique (dossier + generation sous reqLock),
+; le ScanThread serialise ensuite scans, workers et peinture.
+StartScan:
+    push rbp
+    mov rbp,rsp
+    sub rsp,128
+    ; post-v29 : bilan partiel de la generation interrompue avant
+    ; d'incrementer generation (compteurs encore ceux de l'ancien
+    ; dossier ; revendication perfLogged, aucun doublon si le perf
+    ; normal a deja ete emis ou si rien n'a ete tente).
+    lea rcx,[szMotifScan]
+    call LogPartialPerf
+.reqacq:
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [reqLock],edx
+    je .reqgot
+    pause
+    jmp .reqacq
+.reqgot:
+    lea r10,[curDir]
+    lea r11,[scanReqDir]
+    xor ecx,ecx
+.copyreq:
+    movzx eax,byte [r10+rcx]
+    mov [r11+rcx],al
+    inc rcx
+    cmp rcx,260
+    jb .copyreq
+    lock inc dword [generation]
+    mov eax,[generation]
+    mov [rbp-16],rax
+    mov dword [reqLock],0
+    mov dword [working],1
+    xor ecx,ecx
+    xor edx,edx
+    lea r8,[ScanThread]
+    mov r9,[rbp-16]
+    mov qword [rsp+32],0
+    lea rax,[rbp-8]
+    mov [rsp+40],rax
+    call CreateThread
+    test rax,rax
+    jnz .spawned
+    lea rcx,[szScanFail]
+    call LogLine
+    jmp .done
+.spawned:
+    mov rcx,rax
+    call CloseHandle
+.done:
+    leave
+    ret
+
+; ------------------------------------------------------------ arbre
+; TreeInsert(rcx=parent, rdx=texte, r8=chemin) -> rax HTREEITEM
+TreeInsert:
+    push rbp
+    mov rbp,rsp
+    sub rsp,320
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    ; copier chemin en heap (lParam)
+    mov rcx,[rbp-24]
+    call lstrlenA
+    inc rax
+    mov [rbp-32],rax
+    call GetProcessHeap
+    mov rcx,rax
+    mov edx,HEAP_ZERO_MEMORY
+    mov r8,[rbp-32]
+    call HeapAlloc
+    mov [rbp-40],rax
+    test rax,rax
+    jz .fail
+    mov rcx,rax
+    mov rdx,[rbp-24]
+    call lstrcpyA
+    ; TVINSERTSTRUCTA a [rbp-256], zero AVX2
+    lea rdi,[rbp-256]
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [rdi],ymm0
+    vmovdqu [rdi+32],ymm0
+    vmovdqu [rdi+64],ymm0
+    vzeroupper
+    mov rax,[rbp-8]
+    mov [rdi],rax
+    mov qword [rdi+8],-0x0FFFE
+    mov dword [rdi+16],TVIF_TEXT|TVIF_PARAM|TVIF_CHILDREN
+    mov rax,[rbp-16]
+    mov [rdi+16+24],rax
+    mov dword [rdi+16+44],1
+    mov rax,[rbp-40]
+    mov [rdi+16+48],rax
+    mov rcx,[hwndTree]
+    mov edx,TVM_INSERTITEMA
+    xor r8d,r8d
+    lea r9,[rbp-256]
+    call SendMessageA
+    leave
+    ret
+.fail:
+    xor eax,eax
+    leave
+    ret
+
+; TreeDummy(rcx=parent)
+TreeDummy:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx
+    lea rdi,[rbp-128]
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [rdi],ymm0
+    vmovdqu [rdi+32],ymm0
+    vmovdqu [rdi+64],ymm0
+    vzeroupper
+    mov rax,[rbp-8]
+    mov [rdi],rax
+    mov qword [rdi+8],-0x0FFFE
+    mov dword [rdi+16],TVIF_TEXT
+    lea rax,[szEmpty]
+    mov [rdi+16+24],rax
+    mov rcx,[hwndTree]
+    mov edx,TVM_INSERTITEMA
+    xor r8d,r8d
+    lea r9,[rbp-128]
+    call SendMessageA
+    leave
+    ret
+
+; TreePopulate(rcx=parent item, rdx=chemin)
+TreePopulate:
+    push rbp
+    mov rbp,rsp
+    sub rsp,1632
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov dword [rbp-40],0
+    ; supprimer enfants existants (dummy)
+.del:
+    mov rcx,[hwndTree]
+    mov edx,TVM_GETNEXTITEM
+    mov r8,TVGN_CHILD
+    mov r9,[rbp-8]
+    call SendMessageA
+    test rax,rax
+    jz .scan
+    mov rcx,[hwndTree]
+    mov edx,TVM_DELETEITEM
+    xor r8d,r8d
+    mov r9,rax
+    call SendMessageA
+    jmp .del
+.scan:
+    mov rcx,[rbp-16]
+    call lstrlenA
+    test rax,rax
+    jz .done
+    cmp rax,256
+    jae .done
+    mov [rbp-48],rax
+    lea rcx,[rbp-320]
+    mov rdx,[rbp-16]
+    mov r8,260
+    call lstrcpynA
+    lea rcx,[rbp-320]
+    mov rax,[rbp-48]
+    cmp byte [rcx+rax-1],'\'
+    je .star
+    mov byte [rcx+rax],'\'
+    inc rax
+.star:
+    mov byte [rcx+rax],'*'
+    mov byte [rcx+rax+1],0
+    lea rcx,[rbp-320]
+    lea rdx,[rbp-1024]
+    call FindFirstFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    je .done
+    mov [rbp-24],rax
+.loop:
+    lea rax,[rbp-1024]
+    mov eax,[rax]
+    test eax,FILE_ATTRIBUTE_DIRECTORY
+    jz .next
+    lea rax,[rbp-1024]
+    lea rcx,[rax+44]
+    mov [rbp-32],rcx
+    lea rdx,[szDot]
+    call lstrcmpiA
+    test eax,eax
+    jz .next
+    mov rcx,[rbp-32]
+    lea rdx,[szDotDot]
+    call lstrcmpiA
+    test eax,eax
+    jz .next
+    mov rcx,[rbp-32]
+    call lstrlenA
+    mov rcx,rax
+    add rcx,[rbp-48]
+    inc rcx
+    cmp rcx,259
+    ja .next
+    lea rcx,[rbp-1300]
+    mov rdx,[rbp-16]
+    mov r8,260
+    call lstrcpynA
+    lea rcx,[rbp-1300]
+    mov rax,[rbp-48]
+    cmp byte [rcx+rax-1],'\'
+    je .cat
+    mov byte [rcx+rax],'\'
+    inc rax
+.cat:
+    lea rdi,[rcx+rax]
+    mov rsi,[rbp-32]
+    xor ecx,ecx
+.copyname:
+    movzx eax,byte [rsi+rcx]
+    mov [rdi+rcx],al
+    test eax,eax
+    jz .namedone
+    inc rcx
+    jmp .copyname
+.namedone:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-32]
+    lea r8,[rbp-1300]
+    call TreeInsert
+    test rax,rax
+    jz .next
+    inc dword [rbp-40]
+    mov rcx,rax
+    call TreeDummy
+.next:
+    mov rcx,[rbp-24]
+    lea rdx,[rbp-1024]
+    call FindNextFileA
+    test eax,eax
+    jnz .loop
+    mov rcx,[rbp-24]
+    call FindClose
+.done:
+    mov eax,[rbp-40]
+    leave
+    ret
+
+TreeAddDrives:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov dword [rbp-24],0
+    call GetLogicalDrives
+    mov [rbp-8],rax
+    xor r10d,r10d
+.loop:
+    cmp r10d,26
+    jae .done
+    mov rax,[rbp-8]
+    mov ecx,r10d
+    shr rax,cl
+    test eax,1
+    jz .next
+    mov [rbp-16],r10
+    lea rdi,[rbp-64]
+    mov eax,r10d
+    add eax,'A'
+    mov [rdi],al
+    mov byte [rdi+1],':'
+    mov byte [rdi+2],'\'
+    mov byte [rdi+3],0
+    xor ecx,ecx
+    lea rdx,[rbp-64]
+    lea r8,[rbp-64]
+    call TreeInsert
+    test rax,rax
+    jz .next2
+    inc dword [rbp-24]
+    mov rcx,rax
+    call TreeDummy
+.next2:
+    mov r10,[rbp-16]
+.next:
+    inc r10d
+    jmp .loop
+.done:
+    lea rcx,[szFmtTreeRoots]
+    mov edx,[rbp-24]
+    xor r8d,r8d
+    call LogFmt2
+    leave
+    ret
+
+; ------------------------------------------------------------ grille
+; Cols(rcx=largeur client, scrollbar deja exclue par GetClientRect)
+; -> eax colonnes ; cellule = thumbSize+16, marges laterales 8+8.
+; gridStartX centre la grille : aucune cellule ne depasse la zone utile.
+Cols:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    mov [rbp-8],rcx
+    mov eax,ecx
+    sub eax,2*GRID_MARGIN
+    jns .usable
+    xor eax,eax
+.usable:
+    mov [rbp-16],rax
+    mov ecx,[thumbSize]
+    add ecx,CELL_W_EXTRA
+    mov [rbp-24],rcx
+    xor edx,edx
+    div ecx
+    test eax,eax
+    jnz .colsok
+    mov eax,1
+.colsok:
+    mov [rbp-32],rax
+    imul rax,[rbp-24]
+    mov rcx,[rbp-16]
+    sub rcx,rax
+    jns .leftok
+    xor ecx,ecx
+.leftok:
+    shr rcx,1
+    add rcx,GRID_MARGIN
+    mov [gridStartX],ecx
+    mov rax,[rbp-32]
+    leave
+    ret
+
+
+; UpdateScroll : calcule lignes/colonnes/max, renseigne la scrollbar verticale.
+; Sans SetScrollInfo, WS_VSCROLL reste une barre morte (plage 0..0) : v6.
+UpdateScroll:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    cmp qword [hwndGrid],0
+    je .done
+    mov rcx,[hwndGrid]
+    lea rdx,[rbp-64]
+    call GetClientRect
+    mov eax,[rbp-64+8]
+    mov [rbp-8],rax
+    mov eax,[rbp-64+12]
+    mov [rbp-16],rax
+    cmp qword [rbp-8],0
+    jle .done
+    cmp qword [rbp-16],0
+    jle .done
+    mov rcx,[rbp-8]
+    call Cols
+    mov [gridCols],eax
+    mov [rbp-24],rax
+    mov eax,[count]
+    add eax,[gridCols]
+    dec eax
+    xor edx,edx
+    div dword [gridCols]
+    mov [gridRows],eax
+    mov [rbp-32],rax
+    mov eax,[thumbSize]
+    add eax,CELL_H_EXTRA
+    mov [rbp-40],rax
+    mov rax,[rbp-16]
+    xor edx,edx
+    div qword [rbp-40]
+    test eax,eax
+    jnz .pageok
+    mov eax,1
+.pageok:
+    mov [gridPageRows],eax
+    mov rax,[rbp-32]
+    imul rax,[rbp-40]
+    add rax,2*GRID_MARGIN
+    sub rax,[rbp-16]
+    jns .maxok
+    xor eax,eax
+.maxok:
+    mov [maxScrollY],eax
+    mov [rbp-48],rax
+    cmp dword [scrollY],eax
+    jle .clamp2
+    mov [scrollY],eax
+.clamp2:
+    cmp dword [scrollY],0
+    jge .si
+    mov dword [scrollY],0
+.si:
+    lea rdi,[rbp-128]
+    mov dword [rdi],28
+    mov dword [rdi+4],SIF_RANGE|SIF_PAGE|SIF_POS
+    mov dword [rdi+8],0
+    mov rax,[rbp-32]
+    imul rax,[rbp-40]
+    add rax,2*GRID_MARGIN-1
+    mov [rdi+12],eax
+    mov eax,[rbp-16]
+    mov [rdi+16],eax
+    mov eax,[scrollY]
+    mov [rdi+20],eax
+    mov dword [rdi+24],0
+    mov rcx,[hwndGrid]
+    mov edx,SB_VERT
+    lea r8,[rbp-128]
+    mov r9,1
+    call SetScrollInfo
+.done:
+    leave
+    ret
+
+; RecalcGrid : UpdateScroll + log "grille" si colonnes/lignes/scroll max
+; ont change depuis le dernier log. v9 : Layout deplacait la grille sans
+; recalculer, aucun handler WM_SIZE cote grille, log grille seulement a
+; la fin du scan -> apres maximisation 1920, gridCols restait a 5 calcule
+; a 1264x761, zone vide a droite. Appele par Layout, WM_SIZE grille et
+; le controle timer 500 ms. Pas de spam : log seulement sur changement.
+RecalcGrid:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    call UpdateScroll
+    cmp qword [hwndGrid],0
+    je .done
+    mov eax,[gridCols]
+    cmp eax,[logCols]
+    jne .log
+    mov eax,[gridRows]
+    cmp eax,[logRows]
+    jne .log
+    mov eax,[maxScrollY]
+    cmp eax,[logMax]
+    je .done
+.log:
+    mov eax,[gridCols]
+    mov [logCols],eax
+    mov eax,[gridRows]
+    mov [logRows],eax
+    mov eax,[maxScrollY]
+    mov [logMax],eax
+    lea rcx,[szFmtScroll]
+    mov edx,[gridRows]
+    mov r8d,[gridPageRows]
+    mov r9d,[maxScrollY]
+    mov eax,[gridCols]
+    mov [rsp+32],rax
+    call LogFmt4
+.done:
+    leave
+    ret
+
+; ApplyScroll(rcx=nouveau scrollY demande) : borne, scrollbar, repaint sans erase.
+ApplyScroll:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    mov [rbp-8],rcx
+    call UpdateScroll
+    mov rax,[rbp-8]
+    cmp rax,0
+    jge .lo
+    xor eax,eax
+.lo:
+    cmp eax,[maxScrollY]
+    jle .hi
+    mov eax,[maxScrollY]
+.hi:
+    cmp eax,[scrollY]
+    je .done
+    mov [scrollY],eax
+    mov [rbp-16],rax
+    mov rcx,[hwndGrid]
+    mov edx,SB_VERT
+    mov r8,[rbp-16]
+    mov r9,1
+    call SetScrollPos
+    mov dword [dirtyValid],0
+    mov rcx,[hwndGrid]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+.done:
+    leave
+    ret
+
+; EnsureVisible : fait defiler pour montrer selIndex.
+EnsureVisible:
+    push rbp
+    mov rbp,rsp
+    sub rsp,128
+    cmp dword [selIndex],0
+    jl .done
+    call UpdateScroll
+    cmp dword [gridCols],0
+    je .done
+    mov eax,[selIndex]
+    xor edx,edx
+    div dword [gridCols]
+    mov [rbp-8],rax
+    mov ecx,[thumbSize]
+    add ecx,CELL_H_EXTRA
+    mov [rbp-16],rcx
+    imul rax,rcx
+    add rax,GRID_MARGIN
+    mov [rbp-24],rax
+    cmp eax,[scrollY]
+    jae .below
+    mov rcx,rax
+    call ApplyScroll
+    jmp .done
+.below:
+    mov rcx,[hwndGrid]
+    lea rdx,[rbp-64]
+    call GetClientRect
+    mov eax,[rbp-64+12]
+    mov [rbp-32],rax
+    mov rax,[rbp-24]
+    add rax,[rbp-16]
+    sub rax,[rbp-32]
+    cmp eax,[scrollY]
+    jle .done
+    mov rcx,rax
+    call ApplyScroll
+.done:
+    leave
+    ret
+
+; VisTerminalCount -> eax : cellules visibles terminees (etat 1 ou 2).
+; v27 signature peinture : une invalidation complete n'est utile que si
+; ce compteur ou la plage visible a change depuis la derniere peinture.
+; Avant : chaque fin de decodage (visible ou non) armait needPaint et la
+; coalescence 96 ms + le filet 500 ms + chaque message batch repeignaient
+; TOUTE la grille (Tmp v26 : 13 peintures, moy 18 ms, max 169 ms, alors
+; que 120 des 145 cellules etaient hors ecran). Les cellules visibles
+; sont deja repeintes en partiel via dirtyRect (16 ms) ; la peinture
+; finale complete reste garantie (message batch final + filet 500 ms
+; si finalPaintGen != generation), donc aucun ecran fige facon v23.
+VisTerminalCount:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov qword [rbp-8],0
+    mov eax,[visStart]
+    mov [rbp-16],rax
+.loop:
+    mov rax,[rbp-16]
+    cmp eax,[visEnd]
+    jae .done
+    cmp eax,[count]
+    jae .done
+    imul rax,ENTRY_SIZE
+    lea rcx,[entries]
+    mov eax,[rcx+rax+E_STATE]
+    cmp eax,1
+    je .term
+    cmp eax,2
+    jne .next
+.term:
+    inc qword [rbp-8]
+.next:
+    inc qword [rbp-16]
+    jmp .loop
+.done:
+    mov rax,[rbp-8]
+    leave
+    ret
+
+; PaintVisChanged -> eax 1 si une repeinture complete changerait l'ecran
+PaintVisChanged:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    cmp dword [paintForce],0
+    jne .yes
+    mov eax,[visStart]
+    cmp eax,[paintedVisStart]
+    jne .yes
+    mov eax,[visEnd]
+    cmp eax,[paintedVisEnd]
+    jne .yes
+    call VisTerminalCount
+    cmp eax,[visTerminalPainted]
+    jne .yes
+    xor eax,eax
+    leave
+    ret
+.yes:
+    mov eax,1
+    leave
+    ret
+
+PaintGrid:
+    push rbp
+    mov rbp,rsp
+    sub rsp,576
+    mov [rbp-8],rcx
+    ; v20 : ne jamais lire entries pendant une transition de dossier.
+    ; lock inc = barriere complete face au lock xchg de scanQuiesce.
+    cmp dword [scanQuiesce],0
+    jne .quiesced
+    lock inc dword [paintActive]
+    cmp dword [scanQuiesce],0
+    je .paintenter
+    lock dec dword [paintActive]
+.quiesced:
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-448]
+    call BeginPaint
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-448]
+    call EndPaint
+    leave
+    ret
+.paintenter:
+    call NowUs
+    mov [rbp-336],rax
+    mov rcx,[hwndNames]
+    mov edx,BM_GETCHECK
+    xor r8d,r8d
+    xor r9d,r9d
+    call SendMessageA
+    mov [rbp-344],rax
+    ; v22 : rcx DOIT etre recharge (volatil ecrase par SendMessageA).
+    ; Sans ca BeginPaint recoit un hwnd quelconque : hdc invalide,
+    ; CreateCompatibleBitmap echoue, aucune peinture ne reussit.
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-448]
+    call BeginPaint
+    mov [rbp-16],rax
+    test rax,rax
+    jnz .hdcok
+    call GetLastError
+    mov [rbp-360],rax
+    mov dword [paintRetry],1
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [paintFailLogged],edx
+    jne .hdcfaildone
+    lea rcx,[szFmtPaintFail]
+    mov rdx,[rbp-360]
+    xor r8d,r8d
+    xor r9d,r9d
+    mov qword [rsp+32],0
+    call LogFmt4
+.hdcfaildone:
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-448]
+    call EndPaint
+    lock dec dword [paintActive]
+    leave
+    ret
+.hdcok:
+    ; rcPaint copie hors PAINTSTRUCT. v25 : rcPaint est a +12 dans
+    ; PAINTSTRUCT (hdc +0 sur 8 octets, fErase +8 sur 4 octets,
+    ; rcPaint.left +12, top +16, right +20, bottom +24). Les anciens
+    ; offsets +16..+28 lisaient chaque champ decale d'un cran :
+    ; invalidation complete classee partielle, blit transpose.
+    mov eax,[rbp-448+12]
+    mov [rbp-320],eax
+    mov eax,[rbp-448+16]
+    mov [rbp-316],eax
+    mov eax,[rbp-448+20]
+    mov [rbp-312],eax
+    mov eax,[rbp-448+24]
+    mov [rbp-308],eax
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-192]
+    call GetClientRect
+    mov eax,[rbp-192+8]
+    mov [rbp-24],rax
+    mov eax,[rbp-192+12]
+    mov [rbp-32],rax
+    cmp qword [rbp-24],0
+    jle .dimfail
+    cmp qword [rbp-32],0
+    jg .dimsok
+.dimfail:
+    mov dword [paintRetry],1
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-448]
+    call EndPaint
+    lock dec dword [paintActive]
+    leave
+    ret
+.dimsok:
+    ; v19 peinture partielle : rcPaint strictement plus petit que le
+    ; client et double buffer a la bonne taille => ne redessiner que
+    ; les cellules sales, blitter que rcPaint. Invalidation complete
+    ; (resize/scroll/zoom/dossier) => rcPaint plein => chemin complet.
+    mov qword [rbp-352],0
+    ; v25 : rcPaint doit etre un rect valide DANS le client, sinon
+    ; peinture complete. Un rcPaint incoherent (ancien bug offsets)
+    ; ne doit plus jamais produire un blit partiel transpose.
+    cmp dword [rbp-320],0
+    jl .fullpaint
+    cmp dword [rbp-316],0
+    jl .fullpaint
+    mov eax,[rbp-312]
+    cmp eax,[rbp-320]
+    jle .fullpaint
+    cmp eax,[rbp-24]
+    jg .fullpaint
+    mov eax,[rbp-308]
+    cmp eax,[rbp-316]
+    jle .fullpaint
+    cmp eax,[rbp-32]
+    jg .fullpaint
+    cmp qword [backDC],0
+    je .fullpaint
+    mov eax,[rbp-24]
+    cmp eax,[backW]
+    jne .fullpaint
+    mov eax,[rbp-32]
+    cmp eax,[backH]
+    jne .fullpaint
+    mov eax,[rbp-312]
+    sub eax,[rbp-320]
+    cmp eax,[rbp-24]
+    jb .partial
+    mov eax,[rbp-308]
+    sub eax,[rbp-316]
+    cmp eax,[rbp-32]
+    jae .fullpaint
+.partial:
+    mov qword [rbp-352],1
+    jmp .backok
+.fullpaint:
+    call UpdateScroll
+    ; double buffer PERSISTANT : recree seulement si la taille change
+    cmp qword [backDC],0
+    je .newback
+    mov eax,[rbp-24]
+    cmp eax,[backW]
+    jne .newback
+    mov eax,[rbp-32]
+    cmp eax,[backH]
+    je .backok
+.newback:
+    cmp qword [backDC],0
+    je .mkback
+    mov rcx,[backDC]
+    mov rdx,[backOld]
+    call SelectObject
+    mov rcx,[backBmp]
+    call DeleteObject
+    mov rcx,[backDC]
+    call DeleteDC
+    mov qword [backDC],0
+.mkback:
+    mov rcx,[rbp-16]
+    call CreateCompatibleDC
+    mov [backDC],rax
+    mov rcx,[rbp-16]
+    mov edx,[rbp-24]
+    mov r8d,[rbp-32]
+    call CreateCompatibleBitmap
+    mov [backBmp],rax
+    mov rcx,[backDC]
+    mov rdx,rax
+    call SelectObject
+    mov [backOld],rax
+    mov eax,[rbp-24]
+    mov [backW],eax
+    mov eax,[rbp-32]
+    mov [backH],eax
+    cmp qword [backDC],0
+    je .backfail
+    cmp qword [backBmp],0
+    jne .backok
+.backfail:
+    call GetLastError
+    mov [rbp-360],rax
+    ; etat propre : aucun handle a moitie cree conserve, la prochaine
+    ; peinture repart de zero au lieu de re-echouer sur un etat mort
+    cmp qword [backBmp],0
+    je .bfnodc
+    mov rcx,[backBmp]
+    call DeleteObject
+    mov qword [backBmp],0
+.bfnodc:
+    cmp qword [backDC],0
+    je .bfclean
+    mov rcx,[backDC]
+    call DeleteDC
+    mov qword [backDC],0
+.bfclean:
+    mov qword [backOld],0
+    mov dword [backW],0
+    mov dword [backH],0
+    mov dword [paintRetry],1
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [paintFailLogged],edx
+    jne .backfaildone
+    lea rcx,[szFmtPaintFail]
+    mov rdx,[rbp-360]
+    mov r8,[rbp-24]
+    mov r9,[rbp-32]
+    mov rax,[rbp-16]
+    mov [rsp+32],rax
+    call LogFmt4
+.backfaildone:
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-448]
+    call EndPaint
+    lock dec dword [paintActive]
+    leave
+    ret
+.backok:
+    mov qword [rbp-368],0
+    mov qword [rbp-376],0
+    mov dword [paintFailLogged],0
+    mov dword [paintRetry],0
+    mov rax,[backDC]
+    mov [rbp-40],rax
+    cmp qword [thumbDC],0
+    jne .thumbok
+    mov rcx,[rbp-16]
+    call CreateCompatibleDC
+    mov [thumbDC],rax
+.thumbok:
+    ; v17 qualite : HALFTONE pour tout redimensionnement GDI (zoom),
+    ; jamais de plus-proche-voisin ; origine brosse remise a zero.
+    mov rcx,[rbp-40]
+    mov edx,HALFTONE
+    call SetStretchBltMode
+    mov rcx,[rbp-40]
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    call SetBrushOrgEx
+    mov rcx,[rbp-40]
+    mov edx,TRANSPARENT_BK
+    call SetBkMode
+    ; fond grille blanc : GetSysColorBrush prend UN argument (ecx=index).
+    ; v8 passait les arguments de FillRect -> brosse NULL, fond jamais peint,
+    ; double buffer noir visible a droite/en bas.
+    mov ecx,5
+    call GetSysColorBrush
+    mov r8,rax
+    mov rcx,[rbp-40]
+    lea rdx,[rbp-192]
+    cmp qword [rbp-352],0
+    je .fillfull
+    lea rdx,[rbp-320]
+.fillfull:
+    call FillRect
+    ; v12 : peindre avec gridCols recalcule par UpdateScroll ci-dessus
+    ; sur la largeur client reelle, jamais une valeur figee au scan.
+    mov eax,[gridCols]
+    test eax,eax
+    jnz .colsok
+    mov eax,1
+.colsok:
+    mov [rbp-64],rax
+    ; v14 : journaliser la peinture reelle si client/colonnes/double
+    ; buffer ont change : le log prouve dessin = calcul. Capture v13 :
+    ; calcul 8 colonnes / grille 1599, dessin reste a 5 colonnes / 960 px
+    ; (largeur initiale), bande grise a droite.
+    mov eax,[rbp-24]
+    cmp eax,[paintedW]
+    jne .paintlog
+    mov eax,[rbp-32]
+    cmp eax,[paintedH]
+    jne .paintlog
+    mov eax,[rbp-64]
+    cmp eax,[paintedCols]
+    je .paintlogdone
+.paintlog:
+    mov eax,[rbp-24]
+    mov [paintedW],eax
+    mov eax,[rbp-32]
+    mov [paintedH],eax
+    mov eax,[rbp-64]
+    mov [paintedCols],eax
+    lea rcx,[szFmtPaint]
+    mov edx,[rbp-24]
+    mov r8d,[rbp-32]
+    mov r9d,[rbp-64]
+    mov eax,[backW]
+    mov [rsp+32],rax
+    mov eax,[backH]
+    mov [rsp+40],rax
+    call LogFmt5
+    mov dword [paintCellsLogged],0
+.paintlogdone:
+    mov eax,[thumbSize]
+    add eax,CELL_H_EXTRA
+    mov [rbp-72],rax
+    mov eax,[thumbSize]
+    add eax,CELL_W_EXTRA
+    mov [rbp-80],rax
+    ; premiere ligne visible
+    mov eax,[scrollY]
+    xor edx,edx
+    div qword [rbp-72]
+    mov [rbp-88],rax
+    imul rax,[rbp-64]
+    mov [rbp-96],rax
+    mov rax,[rbp-32]
+    xor edx,edx
+    div qword [rbp-72]
+    add rax,2
+    imul rax,[rbp-64]
+    add rax,[rbp-96]
+    cmp eax,[count]
+    jbe .lastok
+    mov eax,[count]
+.lastok:
+    mov [rbp-104],rax
+    mov eax,[rbp-96]
+    cmp eax,[visStart]
+    jne .vischg
+    mov eax,[rbp-104]
+    cmp eax,[visEnd]
+    je .visdone
+.vischg:
+    mov eax,[rbp-96]
+    mov [visStart],eax
+    mov eax,[rbp-104]
+    mov [visEnd],eax
+    ; v21 : nouvelle fenetre visible (scroll/resize) = file rearmee,
+    ; les workers persistants decodent la nouvelle zone + prechargement
+    mov dword [queuePos],0
+    lock inc dword [windowGen]
+.visdone:
+    mov rax,[rbp-96]
+    mov [rbp-112],rax
+    cmp qword [rbp-352],0
+    je .loop
+    ; restreindre la boucle aux lignes intersectant rcPaint
+    mov eax,[scrollY]
+    add eax,[rbp-316]
+    sub eax,GRID_MARGIN
+    jns .prowpos
+    xor eax,eax
+.prowpos:
+    xor edx,edx
+    div qword [rbp-72]
+    test rax,rax
+    jz .prowok
+    dec rax
+.prowok:
+    imul rax,[rbp-64]
+    cmp rax,[rbp-112]
+    jbe .pstartok
+    mov [rbp-112],rax
+.pstartok:
+    mov eax,[scrollY]
+    add eax,[rbp-308]
+    sub eax,GRID_MARGIN
+    jns .pendpos
+    xor eax,eax
+.pendpos:
+    xor edx,edx
+    div qword [rbp-72]
+    inc rax
+    imul rax,[rbp-64]
+    cmp rax,[rbp-104]
+    jae .loop
+    mov [rbp-104],rax
+.loop:
+    mov rax,[rbp-112]
+    cmp rax,[rbp-104]
+    jae .blit
+    ; cellule fixe : [rbp-136]=x [rbp-144]=y, largeur [rbp-80], hauteur [rbp-72]
+    ; zone image thumbSize x thumbSize en (x+8,y+8), nom en y+8+thumb+4 (h=20)
+    xor edx,edx
+    div qword [rbp-64]
+    mov [rbp-120],rax
+    mov [rbp-128],rdx
+    mov rax,rdx
+    imul rax,[rbp-80]
+    mov edx,[gridStartX]
+    add rax,rdx
+    mov [rbp-136],rax
+    mov rax,[rbp-120]
+    imul rax,[rbp-72]
+    sub eax,[scrollY]
+    add rax,GRID_MARGIN
+    mov [rbp-144],rax
+    ; v25 : coordonnees premiere/derniere cellule pour le log preuve
+    cmp dword [paintCellsLogged],0
+    jne .cellcoord
+    mov eax,[rbp-136]
+    mov [paintFirstX],eax
+    mov eax,[rbp-144]
+    mov [paintFirstY],eax
+    mov dword [paintCellsLogged],1
+.cellcoord:
+    mov eax,[rbp-136]
+    mov [paintLastX],eax
+    mov eax,[rbp-144]
+    mov [paintLastY],eax
+    cmp qword [rbp-352],0
+    je .cellin
+    mov rax,[rbp-136]
+    add rax,[rbp-80]
+    cmp eax,[rbp-320]
+    jl .next
+    mov rax,[rbp-136]
+    cmp eax,[rbp-312]
+    jg .next
+.cellin:
+    mov rax,[rbp-112]
+    imul rax,ENTRY_SIZE
+    lea rcx,[entries]
+    add rcx,rax
+    mov [rbp-152],rcx
+    mov eax,[rbp-112]
+    cmp eax,[visStart]
+    jb .countdone
+    cmp eax,[visEnd]
+    jae .countdone
+    inc qword [rbp-376]
+    cmp qword [rcx+E_THUMB],0
+    je .countdone
+    inc qword [rbp-368]
+.countdone:
+    cmp qword [thumbDC],0
+    je .placeholder
+    cmp qword [rcx+E_THUMB],0
+    je .placeholder
+    ; dimensions stockees a la fin du decodage (aucun GetObject par cellule)
+    mov eax,[rcx+328]
+    mov [rbp-208],rax
+    mov eax,[rcx+332]
+    mov [rbp-216],rax
+    cmp qword [rbp-208],0
+    jle .placeholder
+    cmp qword [rbp-216],0
+    jle .placeholder
+    mov rax,[rbp-208]
+    mov [rbp-224],rax
+    mov rax,[rbp-216]
+    mov [rbp-232],rax
+    mov eax,[thumbSize]
+    cmp [rbp-224],rax
+    ja .fit
+    cmp [rbp-232],rax
+    jbe .fitdone
+.fit:
+    mov rax,[rbp-208]
+    cmp rax,[rbp-216]
+    jb .fitportrait
+    mov eax,[thumbSize]
+    mov [rbp-224],rax
+    imul rax,[rbp-216]
+    xor edx,edx
+    div qword [rbp-208]
+    test eax,eax
+    jnz .seth
+    mov eax,1
+.seth:
+    mov [rbp-232],rax
+    jmp .fitdone
+.fitportrait:
+    mov eax,[thumbSize]
+    mov [rbp-232],rax
+    imul rax,[rbp-208]
+    xor edx,edx
+    div qword [rbp-216]
+    test eax,eax
+    jnz .setw
+    mov eax,1
+.setw:
+    mov [rbp-224],rax
+.fitdone:
+    mov rax,[thumbDC]
+    mov [rbp-160],rax
+    mov rcx,rax
+    mov rax,[rbp-152]
+    mov rdx,[rax+E_THUMB]
+    call SelectObject
+    mov [rbp-168],rax
+    mov edx,[thumbSize]
+    sub edx,[rbp-224]
+    shr edx,1
+    add edx,[rbp-136]
+    add edx,8
+    mov [rbp-264],rdx
+    mov r8d,[thumbSize]
+    sub r8d,[rbp-232]
+    shr r8d,1
+    add r8d,[rbp-144]
+    add r8d,8
+    mov [rbp-272],r8
+    ; taille identique : BitBlt 1:1, zero reechantillonnage
+    mov rax,[rbp-224]
+    cmp rax,[rbp-208]
+    jne .stretch
+    mov rax,[rbp-232]
+    cmp rax,[rbp-216]
+    jne .stretch
+    mov rcx,[rbp-40]
+    mov rdx,[rbp-264]
+    mov r8,[rbp-272]
+    mov r9,[rbp-224]
+    mov rax,[rbp-232]
+    mov [rsp+32],rax
+    mov rax,[rbp-160]
+    mov [rsp+40],rax
+    mov qword [rsp+48],0
+    mov qword [rsp+56],0
+    mov qword [rsp+64],SRCCOPY
+    call BitBlt
+    jmp .drawn
+.stretch:
+    mov rcx,[rbp-40]
+    mov rdx,[rbp-264]
+    mov r8,[rbp-272]
+    mov r9,[rbp-224]
+    mov rax,[rbp-232]
+    mov [rsp+32],rax
+    mov rax,[rbp-160]
+    mov [rsp+40],rax
+    mov qword [rsp+48],0
+    mov qword [rsp+56],0
+    mov rax,[rbp-208]
+    mov [rsp+64],rax
+    mov rax,[rbp-216]
+    mov [rsp+72],rax
+    mov qword [rsp+80],SRCCOPY
+    call StretchBlt
+.drawn:
+    mov rcx,[rbp-160]
+    mov rdx,[rbp-168]
+    call SelectObject
+    jmp .name
+.placeholder:
+    lea rdi,[rbp-256]
+    mov eax,[rbp-136]
+    add eax,8
+    mov [rdi],eax
+    mov eax,[rbp-144]
+    add eax,8
+    mov [rdi+4],eax
+    mov eax,[rbp-136]
+    add eax,8
+    add eax,[thumbSize]
+    mov [rdi+8],eax
+    mov eax,[rbp-144]
+    add eax,8
+    add eax,[thumbSize]
+    mov [rdi+12],eax
+    mov ecx,15
+    call GetSysColorBrush
+    mov r8,rax
+    mov rcx,[rbp-40]
+    lea rdx,[rbp-256]
+    call FillRect
+.name:
+    cmp qword [rbp-344],0
+    je .sel
+    mov rax,[rbp-152]
+    lea rcx,[rax+E_PATH]
+    mov edx,[rax+344]
+    add rcx,rdx
+    mov [rbp-184],rcx
+    ; nom borne a la cellule : une ligne centree, ellipse si trop long
+    lea rdi,[rbp-256]
+    mov eax,[rbp-136]
+    add eax,2
+    mov [rdi],eax
+    mov eax,[rbp-144]
+    add eax,8
+    add eax,[thumbSize]
+    add eax,4
+    mov [rdi+4],eax
+    mov eax,[rbp-136]
+    add eax,[rbp-80]
+    sub eax,2
+    mov [rdi+8],eax
+    mov eax,[rdi+4]
+    add eax,20
+    mov [rdi+12],eax
+    mov rcx,[rbp-40]
+    mov rdx,[rbp-184]
+    mov r8,-1
+    lea r9,[rbp-256]
+    mov qword [rsp+32],DT_CENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS
+    call DrawTextA
+.sel:
+    mov eax,[selIndex]
+    cmp rax,[rbp-112]
+    jne .next
+    ; cadre autour de la cellule entiere, bordure seulement (nom lisible)
+    lea rdi,[rbp-256]
+    mov eax,[rbp-136]
+    inc eax
+    mov [rdi],eax
+    mov eax,[rbp-144]
+    inc eax
+    mov [rdi+4],eax
+    mov eax,[rbp-136]
+    add eax,[rbp-80]
+    dec eax
+    mov [rdi+8],eax
+    mov eax,[rbp-144]
+    add eax,[rbp-72]
+    dec eax
+    mov [rdi+12],eax
+    cmp qword [selBrush],0
+    jne .brushok
+    mov ecx,0x00FF8000
+    call CreateSolidBrush
+    mov [selBrush],rax
+.brushok:
+    mov rcx,[rbp-40]
+    lea rdx,[rbp-256]
+    mov r8,[selBrush]
+    call FrameRect
+.next:
+    inc qword [rbp-112]
+    jmp .loop
+.blit:
+    ; v14 : BitBlt de TOUTE la zone client, jamais rcPaint seul.
+    ; La classe grille n'avait ni CS_HREDRAW ni CS_VREDRAW : au
+    ; redimensionnement Windows n'invalidait que la bande exposee et
+    ; l'ancien dessin (960 px, 5 colonnes) restait affiche malgre un
+    ; calcul a 8 colonnes / 1599 px (capture v13 mesuree au pixel :
+    ; blanc jusqu'a x=1267, scrollbar au bord droit x=1904).
+    ; Le double buffer est deja redessine en entier : blitter en entier
+    ; coute un seul BitBlt et garantit aucune bande perimee.
+    cmp qword [rbp-352],0
+    jne .blitpartial
+    mov rcx,[rbp-16]
+    xor edx,edx
+    xor r8d,r8d
+    mov r9d,[rbp-24]
+    mov eax,[rbp-32]
+    mov [rsp+32],rax
+    mov rax,[rbp-40]
+    mov [rsp+40],rax
+    mov qword [rsp+48],0
+    mov qword [rsp+56],0
+    mov qword [rsp+64],SRCCOPY
+    call BitBlt
+    jmp .blitdone
+.blitpartial:
+    mov rcx,[rbp-16]
+    mov edx,[rbp-320]
+    mov r8d,[rbp-316]
+    mov r9d,[rbp-312]
+    sub r9d,[rbp-320]
+    mov eax,[rbp-308]
+    sub eax,[rbp-316]
+    mov [rsp+32],rax
+    mov rax,[rbp-40]
+    mov [rsp+40],rax
+    mov eax,[rbp-320]
+    mov [rsp+48],rax
+    mov eax,[rbp-316]
+    mov [rsp+56],rax
+    mov qword [rsp+64],SRCCOPY
+    call BitBlt
+.blitdone:
+    mov eax,[rbp-368]
+    mov [paintVisReady],eax
+    mov eax,[rbp-376]
+    mov [paintVisTotal],eax
+    ; v27 compteurs + signature visible peinte
+    cmp qword [rbp-352],0
+    jne .partialcnt
+    lock inc qword [paintFullCount]
+    mov dword [paintForce],0
+    jmp .sigrecord
+.partialcnt:
+    lock inc qword [paintPartialCount]
+.sigrecord:
+    mov eax,[visStart]
+    mov [paintedVisStart],eax
+    mov eax,[visEnd]
+    mov [paintedVisEnd],eax
+    call VisTerminalCount
+    mov [visTerminalPainted],eax
+    call NowUs
+    sub rax,[rbp-336]
+    lock inc qword [paintCount]
+    lock add [paintUs],rax
+    cmp rax,[paintMaxUs]
+    jbe .paintmaxok
+    mov [paintMaxUs],rax
+.paintmaxok:
+    ; v25 : log coordonnees cellules quand la geometrie a change
+    ; (paintCellsLogged=1 pose par la boucle, remis a 0 apres log ;
+    ; le reset ci-dessus a .paintlog arme le prochain log)
+    cmp qword [rbp-352],0
+    jne .cellslogdone
+    cmp dword [paintCellsLogged],1
+    jne .cellslogdone
+    mov dword [paintCellsLogged],2
+    lea rcx,[szFmtPaintCells]
+    mov edx,[paintFirstX]
+    mov r8d,[paintFirstY]
+    mov r9d,[paintLastX]
+    mov eax,[paintLastY]
+    mov [rsp+32],rax
+    mov eax,[gridStartX]
+    mov [rsp+40],rax
+    mov eax,[rbp-320]
+    mov [rsp+48],rax
+    mov eax,[rbp-316]
+    mov [rsp+56],rax
+    mov eax,[rbp-312]
+    mov [rsp+64],rax
+    mov eax,[rbp-308]
+    mov [rsp+72],rax
+    mov rax,[rbp-352]
+    mov [rsp+80],rax
+    call LogFmt10
+.cellslogdone:
+    ; v24 : preuve affichage = decodage, une fois par generation quand
+    ; plus aucun decodage actif et peinture complete (pas partielle)
+    cmp qword [rbp-352],0
+    jne .finaldone
+    cmp dword [activeDecode],0
+    jne .finaldone
+    cmp dword [count],0
+    je .finaldone
+    mov eax,[generation]
+    cmp eax,[finalPaintGen]
+    je .finaldone
+    mov [finalPaintGen],eax
+    lea rcx,[szFmtPaintFinal]
+    mov edx,[generation]
+    mov r8,[paintCount]
+    mov r9d,[paintVisReady]
+    mov eax,[paintVisTotal]
+    mov [rsp+32],rax
+    mov eax,[doneCount]
+    mov [rsp+40],rax
+    mov eax,[failCount]
+    mov [rsp+48],rax
+    call LogFmt6
+.finaldone:
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-448]
+    call EndPaint
+    lock dec dword [paintActive]
+    leave
+    ret
+
+GridProc:
+    push rbp
+    mov rbp,rsp
+    sub rsp,320
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    cmp edx,0x000F
+    je .paint
+    cmp edx,0x0005
+    je .gsize
+    cmp edx,WM_ERASEBKGND
+    je .erase
+    cmp edx,WM_APP_THUMB
+    je .thumb
+    cmp edx,WM_MOUSEWHEEL
+    je .wheel
+    cmp edx,WM_MOUSEMOVE
+    je .mousemove
+    cmp edx,0x0201
+    je .click
+    cmp edx,0x0203
+    je .dbl
+    cmp edx,WM_VSCROLL
+    je .vscroll
+    cmp edx,WM_KEYDOWN
+    je .keydown
+    cmp edx,0x0113
+    je .gtimer
+    jmp .def
+.erase:
+    mov eax,1
+    leave
+    ret
+.gsize:
+    ; v12 : la grille recalcule colonnes/lignes/scroll max/scrollbar sur
+    ; sa vraie largeur des le redimensionnement et le journalise si ca
+    ; change, repaint complet sans erase (pas de clignotement : double
+    ; buffer + WM_ERASEBKGND neutralise).
+    call RecalcGrid
+    mov rcx,[rbp-8]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.mousemove:
+    ; WM_MOUSEWHEEL va a la fenetre qui a le focus : sans ca, l'arbre
+    ; gardait le focus et la molette sur la grille ne scrollait jamais.
+    call GetFocus
+    cmp rax,[rbp-8]
+    je .mmdone
+    mov rcx,[rbp-8]
+    call SetFocus
+.mmdone:
+    xor eax,eax
+    leave
+    ret
+.gtimer:
+    ; coalescence : zone sale unie toutes les 16 ms ; v24 drapeau
+    ; needPaint (pose par les workers) consomme toutes les ~96 ms en
+    ; invalidation COMPLETE : repeinture progressive garantie meme si
+    ; une cellule a ete decodee hors fenetre visible du moment.
+    inc dword [paintTick]
+    cmp dword [paintTick],6
+    jb .gtdirty
+    mov dword [paintTick],0
+    cmp dword [needPaint],0
+    je .gtdirty
+    mov dword [needPaint],0
+    ; v27 : invalidation complete seulement si l'ecran changerait
+    ; (signature visible) ; sinon supprimee et comptee. Le partiel
+    ; dirtyRect ci-dessous reste arme dans tous les cas.
+    call PaintVisChanged
+    test eax,eax
+    jnz .gtfull
+    lock inc qword [paintSuppressed]
+    jmp .gtdirty
+.gtfull:
+    mov dword [dirtyValid],0
+    mov rcx,[rbp-8]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    jmp .gtdone
+.gtdirty:
+    cmp dword [dirtyValid],0
+    je .gtdone
+    mov dword [dirtyValid],0
+    mov rcx,[rbp-8]
+    lea rdx,[dirtyRect]
+    xor r8d,r8d
+    call InvalidateRect
+.gtdone:
+    xor eax,eax
+    leave
+    ret
+.paint:
+    mov rcx,[rbp-8]
+    call PaintGrid
+    xor eax,eax
+    leave
+    ret
+.thumb:
+    cmp qword [rbp-24],0
+    jne .cell
+    ; v24 : batch/fin de decodage = peinture finale COMPLETE garantie.
+    ; Avant : UpdateStatus seul, la grille n'etait jamais repeinte.
+    ; v27 : batch intermediaire (decodage en cours) = simple armement
+    ; needPaint, la coalescence 96 ms decide par signature ; batch
+    ; final (plus aucun decodage actif) = invalidation complete sauf
+    ; si la finale de cette generation est deja peinte a signature
+    ; egale (les 4 workers + le perf postent chacun un batch final).
+    call UpdateStatus
+    cmp dword [activeDecode],0
+    jne .batchdefer
+    mov eax,[generation]
+    cmp eax,[finalPaintGen]
+    jne .batchfinal
+    call PaintVisChanged
+    test eax,eax
+    jnz .batchfinal
+    lock inc qword [paintSuppressed]
+    mov dword [needPaint],0
+    xor eax,eax
+    leave
+    ret
+.batchdefer:
+    mov dword [needPaint],1
+    xor eax,eax
+    leave
+    ret
+.batchfinal:
+    mov dword [needPaint],0
+    mov dword [dirtyValid],0
+    mov rcx,[rbp-8]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.cell:
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-192]
+    call GetClientRect
+    mov rcx,[rbp-192+8]
+    call Cols
+    mov [rbp-64],rax
+    mov rax,[rbp-24]
+    dec rax
+    xor edx,edx
+    div qword [rbp-64]
+    mov [rbp-72],rax
+    mov [rbp-80],rdx
+    mov rax,rdx
+    mov ecx,[thumbSize]
+    add ecx,CELL_W_EXTRA
+    imul rax,rcx
+    mov ecx,[gridStartX]
+    add rax,rcx
+    lea rdi,[rbp-256]
+    mov [rdi],eax
+    mov ecx,[thumbSize]
+    add ecx,CELL_W_EXTRA
+    add eax,ecx
+    mov [rdi+8],eax
+    mov rax,[rbp-72]
+    mov ecx,[thumbSize]
+    add ecx,CELL_H_EXTRA
+    imul rax,rcx
+    sub eax,[scrollY]
+    add rax,GRID_MARGIN
+    mov [rdi+4],eax
+    mov ecx,[thumbSize]
+    add ecx,CELL_H_EXTRA
+    add eax,ecx
+    mov [rdi+12],eax
+    cmp dword [rdi+12],0
+    jl .cellskip
+    mov eax,[rbp-192+12]
+    cmp [rdi+4],eax
+    jg .cellskip
+    jmp .cellunion
+.cellskip:
+    ; cellule terminee hors client au moment du message : le partiel
+    ; ne la couvrira pas, forcer la prochaine complete (v27)
+    mov dword [paintForce],1
+    mov dword [needPaint],1
+    jmp .thumbdone
+.cellunion:
+    cmp dword [dirtyValid],0
+    jne .union
+    mov eax,[rdi]
+    mov [dirtyRect],eax
+    mov eax,[rdi+4]
+    mov [dirtyRect+4],eax
+    mov eax,[rdi+8]
+    mov [dirtyRect+8],eax
+    mov eax,[rdi+12]
+    mov [dirtyRect+12],eax
+    mov dword [dirtyValid],1
+    jmp .thumbdone
+.union:
+    mov eax,[rdi]
+    cmp eax,[dirtyRect]
+    jge .u2
+    mov [dirtyRect],eax
+.u2:
+    mov eax,[rdi+4]
+    cmp eax,[dirtyRect+4]
+    jge .u3
+    mov [dirtyRect+4],eax
+.u3:
+    mov eax,[rdi+8]
+    cmp eax,[dirtyRect+8]
+    jle .u4
+    mov [dirtyRect+8],eax
+.u4:
+    mov eax,[rdi+12]
+    cmp eax,[dirtyRect+12]
+    jle .thumbdone
+    mov [dirtyRect+12],eax
+.thumbdone:
+    xor eax,eax
+    leave
+    ret
+.wheel:
+    mov rax,[rbp-24]
+    shr rax,16
+    movsx rax,ax
+    mov [rbp-40],rax
+    mov rax,[rbp-24]
+    and eax,8
+    jnz .zoom
+    mov eax,[wheelRem]
+    add eax,[rbp-40]
+    mov [rbp-48],rax
+    mov ecx,120
+    cqo
+    idiv rcx
+    mov [wheelRem],edx
+    mov ecx,[thumbSize]
+    add ecx,CELL_H_EXTRA
+    imul rcx,3
+    imul rax,rcx
+    mov [rbp-64],rax
+    mov eax,[scrollY]
+    sub rax,[rbp-64]
+    mov rcx,rax
+    call ApplyScroll
+    xor eax,eax
+    leave
+    ret
+.zoom:
+    mov eax,[thumbSize]
+    cmp qword [rbp-40],0
+    jg .zin
+    sub eax,16
+    jmp .zclamp
+.zin:
+    add eax,16
+.zclamp:
+    cmp eax,64
+    jge .z2
+    mov eax,64
+.z2:
+    cmp eax,256
+    jle .z3
+    mov eax,256
+.z3:
+    mov [thumbSize],eax
+.inv:
+    call UpdateScroll
+    mov rcx,[rbp-8]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.click:
+    mov rcx,[rbp-8]
+    call SetFocus
+    mov rax,[rbp-32]
+    movsx rcx,ax
+    shr rax,16
+    movsx rdx,ax
+    mov [rbp-40],rcx
+    mov [rbp-48],rdx
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-128]
+    call GetClientRect
+    mov ecx,[rbp-128+8]
+    call Cols
+    mov [rbp-56],rax
+    mov eax,[thumbSize]
+    add eax,CELL_W_EXTRA
+    mov [rbp-64],rax
+    mov eax,[thumbSize]
+    add eax,CELL_H_EXTRA
+    mov [rbp-72],rax
+    mov rax,[rbp-40]
+    mov ecx,[gridStartX]
+    sub rax,rcx
+    js .inv2
+    xor edx,edx
+    div qword [rbp-64]
+    cmp rax,[rbp-56]
+    jae .inv2
+    mov [rbp-80],rax
+    mov rax,[rbp-48]
+    add eax,[scrollY]
+    sub rax,GRID_MARGIN
+    js .inv2
+    xor edx,edx
+    div qword [rbp-72]
+    imul rax,[rbp-56]
+    add rax,[rbp-80]
+    cmp eax,[count]
+    jae .inv2
+    mov [selIndex],eax
+.inv2:
+    mov rcx,[rbp-8]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.dbl:
+    cmp dword [scanQuiesce],0
+    jne .inv
+    mov eax,[selIndex]
+    cmp eax,0
+    jl .inv
+    cmp eax,[count]
+    jae .inv
+    imul rax,ENTRY_SIZE
+    lea rcx,[entries]
+    add rcx,rax
+    lea rax,[rcx+E_PATH]
+    mov [rbp-40],rax
+    xor ecx,ecx
+    lea rdx,[szOpen]
+    mov r8,[rbp-40]
+    xor r9d,r9d
+    mov qword [rsp+32],0
+    mov qword [rsp+40],SW_SHOW
+    call ShellExecuteA
+    xor eax,eax
+    leave
+    ret
+.vscroll:
+    mov rax,[rbp-24]
+    mov [rbp-40],rax
+    and eax,0xFFFF
+    mov [rbp-48],rax
+    mov ecx,[thumbSize]
+    add ecx,CELL_H_EXTRA
+    mov [rbp-56],rcx
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-128]
+    call GetClientRect
+    mov eax,[rbp-128+12]
+    sub rax,[rbp-56]
+    jns .pageok2
+    mov rax,[rbp-56]
+.pageok2:
+    mov [rbp-64],rax
+    mov rax,[rbp-48]
+    cmp eax,0
+    je .vslineup
+    cmp eax,1
+    je .vslinedown
+    cmp eax,2
+    je .vspageup
+    cmp eax,3
+    je .vspagedown
+    cmp eax,4
+    je .vsthumb
+    cmp eax,5
+    je .vsthumb
+    cmp eax,6
+    je .vstop
+    cmp eax,7
+    je .vsbottom
+    xor eax,eax
+    leave
+    ret
+.vslineup:
+    mov eax,[scrollY]
+    sub rax,[rbp-56]
+    jmp .vsapply
+.vslinedown:
+    mov eax,[scrollY]
+    add rax,[rbp-56]
+    jmp .vsapply
+.vspageup:
+    mov eax,[scrollY]
+    sub rax,[rbp-64]
+    jmp .vsapply
+.vspagedown:
+    mov eax,[scrollY]
+    add rax,[rbp-64]
+    jmp .vsapply
+.vsthumb:
+    lea rdi,[rbp-256]
+    mov dword [rdi],28
+    mov dword [rdi+4],0x10      ; SIF_TRACKPOS
+    mov rcx,[rbp-8]
+    mov edx,SB_VERT
+    lea r8,[rbp-256]
+    call GetScrollInfo
+    test eax,eax
+    jz .vsthumb16
+    mov eax,[rbp-256+24]        ; nTrackPos 32 bits
+    jmp .vsapply
+.vsthumb16:
+    mov rax,[rbp-40]
+    shr rax,16
+    and eax,0xFFFF
+    jmp .vsapply
+.vstop:
+    xor eax,eax
+    jmp .vsapply
+.vsbottom:
+    mov eax,[maxScrollY]
+.vsapply:
+    mov rcx,rax
+    call ApplyScroll
+    xor eax,eax
+    leave
+    ret
+.keydown:
+    mov rax,[rbp-24]
+    mov [rbp-40],rax
+    call UpdateScroll
+    mov ecx,[thumbSize]
+    add ecx,CELL_H_EXTRA
+    mov [rbp-56],rcx
+    mov rax,[rbp-40]
+    cmp eax,VK_DOWN
+    je .kdown
+    cmp eax,VK_UP
+    je .kup
+    cmp eax,VK_RIGHT
+    je .kright
+    cmp eax,VK_LEFT
+    je .kleft
+    cmp eax,VK_NEXT
+    je .knext
+    cmp eax,VK_PRIOR
+    je .kprior
+    cmp eax,VK_HOME
+    je .khome
+    cmp eax,VK_END
+    je .kend
+    jmp .def
+.kdown:
+    mov eax,[gridCols]
+    jmp .kmove
+.kup:
+    mov eax,[gridCols]
+    neg eax
+    jmp .kmove
+.kright:
+    mov eax,1
+    jmp .kmove
+.kleft:
+    mov eax,-1
+.kmove:
+    mov [rbp-64],rax
+    cmp dword [count],0
+    je .kdone
+    cmp dword [selIndex],0
+    jge .ksel
+    mov dword [selIndex],0
+    jmp .kvis
+.ksel:
+    mov eax,[selIndex]
+    add rax,[rbp-64]
+    cmp rax,0
+    jge .klo
+    xor eax,eax
+.klo:
+    cmp eax,[count]
+    jl .khi
+    mov eax,[count]
+    dec eax
+.khi:
+    mov [selIndex],eax
+.kvis:
+    call EnsureVisible
+    mov rcx,[rbp-8]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+.kdone:
+    xor eax,eax
+    leave
+    ret
+.knext:
+    mov eax,[scrollY]
+    mov ecx,[gridPageRows]
+    imul rcx,[rbp-56]
+    add rax,rcx
+    mov rcx,rax
+    call ApplyScroll
+    xor eax,eax
+    leave
+    ret
+.kprior:
+    mov eax,[scrollY]
+    mov ecx,[gridPageRows]
+    imul rcx,[rbp-56]
+    sub rax,rcx
+    mov rcx,rax
+    call ApplyScroll
+    xor eax,eax
+    leave
+    ret
+.khome:
+    xor ecx,ecx
+    call ApplyScroll
+    xor eax,eax
+    leave
+    ret
+.kend:
+    mov ecx,[maxScrollY]
+    call ApplyScroll
+    xor eax,eax
+    leave
+    ret
+.def:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-16]
+    mov r8,[rbp-24]
+    mov r9,[rbp-32]
+    call DefWindowProcA
+    leave
+    ret
+
+UpdateStatus:
+    push rbp
+    mov rbp,rsp
+    sub rsp,640
+    lea rcx,[rbp-512]
+    lea rdx,[szFmtStatus]
+    mov r8d,[count]
+    mov r9d,[readyCount]
+    mov eax,[failCount]
+    mov [rsp+32],rax
+    mov eax,[scanMs]
+    mov [rsp+40],rax
+    xor eax,eax
+    cmp qword [decodeStart],0
+    je .persec
+    push rcx
+    push rdx
+    push r8
+    push r9
+    call GetTickCount64
+    sub rax,[decodeStart]
+    cmp rax,86400000
+    ja .badtime
+    test rax,rax
+    jz .badtime
+    mov rcx,rax
+    mov eax,[doneCount]
+    imul rax,1000
+    xor edx,edx
+    div rcx
+    jmp .gottime
+.badtime:
+    xor eax,eax
+.gottime:
+    mov [rbp-520],rax
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    mov rax,[rbp-520]
+.persec:
+    mov [rsp+48],rax
+    lea rax,[curDir]
+    mov [rsp+56],rax
+    call wsprintfA
+    mov rcx,[hwndStatus]
+    lea rdx,[rbp-512]
+    call SetWindowTextA
+    leave
+    ret
+
+Layout:
+    push rbp
+    mov rbp,rsp
+    sub rsp,192
+    mov [rbp-8],rcx
+    lea rdx,[rbp-64]
+    call GetClientRect
+    mov eax,[rbp-64+8]
+    mov [rbp-16],rax
+    mov eax,[rbp-64+12]
+    mov [rbp-24],rax
+    ; hauteur utile enfants : client - barre haut 36 - statut 28, bornee >= 0
+    mov rax,[rbp-24]
+    sub rax,36+28
+    jns .hok
+    xor eax,eax
+.hok:
+    mov [rbp-32],rax
+    ; largeur grille : tout a droite de l'arbre (304) jusqu'au bord, bornee
+    mov rax,[rbp-16]
+    sub rax,304
+    jns .wok
+    xor eax,eax
+.wok:
+    mov [rbp-40],rax
+    cmp qword [hwndTree],0
+    je .notree
+    mov rcx,[hwndTree]
+    xor edx,edx
+    mov r8,36
+    mov r9,300
+    mov rax,[rbp-32]
+    mov [rsp+32],rax
+    mov qword [rsp+40],1
+    call MoveWindow
+.notree:
+    cmp qword [hwndGrid],0
+    je .nogrid
+    mov rcx,[hwndGrid]
+    mov edx,304
+    mov r8,36
+    mov r9,[rbp-40]
+    mov rax,[rbp-32]
+    mov [rsp+32],rax
+    mov qword [rsp+40],1
+    call MoveWindow
+    ; v14 : repaint SYNCHRONE complet apres redimensionnement.
+    ; InvalidateRect seul laissait l'ancien dessin affiche (v13 : calcul
+    ; 8 colonnes, dessin 5). RDW_INVALIDATE|RDW_UPDATENOW force le
+    ; WM_PAINT immediat, PaintGrid blitte toute la zone client.
+    mov rcx,[hwndGrid]
+    xor edx,edx
+    xor r8d,r8d
+    mov r9,0x0101
+    call RedrawWindow
+.nogrid:
+    cmp qword [hwndStatus],0
+    je .nostat
+    mov rcx,[hwndStatus]
+    xor edx,edx
+    mov r8,[rbp-24]
+    sub r8,28
+    jns .syok
+    xor r8d,r8d
+.syok:
+    mov r9,[rbp-16]
+    sub r9,40
+    jns .swok
+    xor r9d,r9d
+.swok:
+    mov qword [rsp+32],28
+    mov qword [rsp+40],1
+    call MoveWindow
+.nostat:
+    ; v10 : mesurer la grille REELLE apres MoveWindow (pas la taille
+    ; demandee) et journaliser les colonnes calculees sur cette largeur.
+    ; Capture v9 : grille ~1080 px dans une fenetre de 1920, 5 colonnes,
+    ; grande bande grise a droite alors que Layout demandait client-304.
+    mov qword [rbp-88],0
+    mov qword [rbp-96],0
+    mov qword [rbp-104],0
+    cmp qword [hwndGrid],0
+    je .loggeom
+    mov rcx,[hwndGrid]
+    lea rdx,[rbp-80]
+    call GetClientRect
+    mov eax,[rbp-80+8]
+    mov [rbp-88],rax
+    mov eax,[rbp-80+12]
+    mov [rbp-96],rax
+    mov rcx,[rbp-88]
+    call Cols
+    mov [rbp-104],rax
+    mov [gridCols],eax
+    call RecalcGrid
+.loggeom:
+    lea rcx,[szFmtGeom]
+    mov edx,[rbp-16]
+    mov r8d,[rbp-24]
+    mov r9d,[rbp-88]
+    mov eax,[rbp-96]
+    mov [rsp+32],rax
+    mov eax,[rbp-104]
+    mov [rsp+40],rax
+    call LogFmt5
+    leave
+    ret
+
+WndProc:
+    push rbp
+    mov rbp,rsp
+    sub rsp,576
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    mov [rbp-24],r8
+    mov [rbp-32],r9
+    cmp edx,0x0002
+    je .destroy
+    cmp edx,0x0005
+    je .size
+    cmp edx,0x004E
+    je .notify
+    cmp edx,WM_APP_SCAN_DONE
+    je .scandone
+    cmp edx,0x0113
+    je .timer
+    cmp edx,0x000F
+    je .paint
+    cmp edx,WM_ERASEBKGND
+    je .erase
+    cmp edx,WM_MOUSEWHEEL
+    je .wheelmain
+    cmp edx,0x0111
+    je .command
+    jmp .def
+.command:
+    mov rax,[rbp-24]
+    and eax,0xFFFF
+    cmp eax,1004
+    jne .def
+    mov rcx,[hwndGrid]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.erase:
+    mov eax,1
+    leave
+    ret
+.wheelmain:
+    mov rcx,[hwndGrid]
+    mov edx,WM_MOUSEWHEEL
+    mov r8,[rbp-24]
+    mov r9,[rbp-32]
+    call SendMessageA
+    xor eax,eax
+    leave
+    ret
+.destroy:
+    lea rcx,[szMotifClose]
+    call LogPartialPerf
+    lea rcx,[szClose]
+    call LogLine
+    lock inc dword [generation]
+    xor ecx,ecx
+    call PostQuitMessage
+    xor eax,eax
+    leave
+    ret
+.size:
+    mov rcx,[rbp-8]
+    call Layout
+    ; v10 : repeindre tout le parent (sans erase) pour effacer toute
+    ; bande grise residuelle hors grille apres redimensionnement.
+    mov rcx,[rbp-8]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.scandone:
+    call UpdateStatus
+    mov dword [logCols],-1
+    call RecalcGrid
+    mov rcx,[hwndGrid]
+    call SetFocus
+    mov rcx,[hwndGrid]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.timer:
+    ; v10 auto-correction geometrie : toutes les 500 ms, verifier que la
+    ; fenetre grille occupe bien client-304 x client-64 ; sinon relancer
+    ; Layout. Capture v9 : grille figee a ~1080 px dans 1920 malgre un
+    ; Layout correct sur le papier ; ce controle garantit le remplissage
+    ; meme si un WM_SIZE est manque ou ecrase. Cout : 2 appels/500 ms.
+    cmp qword [hwndGrid],0
+    je .geomok
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-320]
+    call GetClientRect
+    mov eax,[rbp-320+8]
+    sub eax,304
+    jns .gwok
+    xor eax,eax
+.gwok:
+    mov [rbp-360],rax
+    mov eax,[rbp-320+12]
+    sub eax,64
+    jns .ghok
+    xor eax,eax
+.ghok:
+    mov [rbp-368],rax
+    mov rcx,[hwndGrid]
+    lea rdx,[rbp-352]
+    call GetWindowRect
+    mov eax,[rbp-352+8]
+    sub eax,[rbp-352]
+    cmp rax,[rbp-360]
+    jne .relayout
+    mov eax,[rbp-352+12]
+    sub eax,[rbp-352+4]
+    cmp rax,[rbp-368]
+    jne .relayout
+    ; v12 : verifier aussi les colonnes attendues sur la largeur client
+    ; reelle de la grille vs gridCols ; incoherence -> recalcul + repaint.
+    mov rcx,[hwndGrid]
+    lea rdx,[rbp-400]
+    call GetClientRect
+    mov ecx,[rbp-400+8]
+    call Cols
+    cmp eax,[gridCols]
+    jne .recalcpaint
+    ; v14 : verifier aussi ce qui est REELLEMENT peint (taille client
+    ; et colonnes du dernier PaintGrid) ; ecart -> redraw synchrone.
+    mov eax,[rbp-400+8]
+    cmp eax,[paintedW]
+    jne .repaintnow
+    mov eax,[rbp-400+12]
+    cmp eax,[paintedH]
+    jne .repaintnow
+    mov eax,[gridCols]
+    cmp eax,[paintedCols]
+    je .geomok
+.repaintnow:
+    mov rcx,[hwndGrid]
+    xor edx,edx
+    xor r8d,r8d
+    mov r9,0x0101
+    call RedrawWindow
+    jmp .geomok
+.recalcpaint:
+    call RecalcGrid
+    mov rcx,[hwndGrid]
+    xor edx,edx
+    xor r8d,r8d
+    mov r9,0x0101
+    call RedrawWindow
+    jmp .geomok
+.relayout:
+    mov rcx,[rbp-8]
+    call Layout
+    mov rcx,[rbp-8]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+.geomok:
+    call EvictThumbs
+    ; v22 : peinture echouee = retry toutes les 500 ms jusqu'a succes
+    cmp dword [paintRetry],0
+    je .nopaintretry
+    mov dword [paintRetry],0
+    cmp qword [hwndGrid],0
+    je .nopaintretry
+    mov rcx,[hwndGrid]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+.nopaintretry:
+    ; post-v29 : watchdog deplace dans WatchdogThread dedie (le
+    ; timer UI ne peut pas signaler un gel UI ni une mort < 5 s).
+.nowatch:
+    xor dword [voyantOn],1
+    mov eax,[doneCount]
+    cmp eax,[lastDone]
+    jne .statuschg
+    mov eax,[failCount]
+    cmp eax,[lastFail]
+    jne .statuschg
+    mov eax,[count]
+    cmp eax,[lastCount]
+    jne .statuschg
+    cmp dword [needPaint],0
+    je .nostatus
+.statuschg:
+    mov eax,[doneCount]
+    mov [lastDone],eax
+    mov eax,[failCount]
+    mov [lastFail],eax
+    mov eax,[count]
+    mov [lastCount],eax
+    call UpdateStatus
+    ; v24 filet de securite 500 ms : progression = repeinture grille
+    ; v27 : seulement si la signature visible a change (sinon
+    ; supprimee/comptee) ; la finale reste garantie ci-dessous.
+    cmp qword [hwndGrid],0
+    je .nostatus
+    cmp dword [needPaint],0
+    je .finalcheck
+    mov dword [needPaint],0
+    call PaintVisChanged
+    test eax,eax
+    jnz .timerpaint
+    lock inc qword [paintSuppressed]
+    jmp .finalcheck
+.timerpaint:
+    mov rcx,[hwndGrid]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+.finalcheck:
+    ; finale garantie : decodage termine, finale pas encore peinte
+    cmp qword [hwndGrid],0
+    je .nostatus
+    cmp dword [activeDecode],0
+    jne .nostatus
+    cmp dword [count],0
+    je .nostatus
+    mov eax,[doneCount]
+    add eax,[failCount]
+    test eax,eax
+    jz .nostatus
+    mov eax,[generation]
+    cmp eax,[finalPaintGen]
+    je .nostatus
+    mov rcx,[hwndGrid]
+    xor edx,edx
+    xor r8d,r8d
+    call InvalidateRect
+.nostatus:
+    cmp dword [scanQuiesce],0
+    jne .workbusy
+    cmp dword [activeDecode],0
+    je .workdone
+.workbusy:
+    mov dword [working],1
+    jmp .invvoyant
+.workdone:
+    mov dword [working],0
+.invvoyant:
+    ; voyant seulement : invalider toute la fenetre parente sans
+    ; WS_CLIPCHILDREN repeignait par-dessus la grille = clignotement v6
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-192]
+    call GetClientRect
+    lea rdi,[rbp-256]
+    mov eax,[rbp-192+8]
+    sub eax,32
+    mov [rdi],eax
+    mov eax,[rbp-192+12]
+    sub eax,24
+    mov [rdi+4],eax
+    mov eax,[rbp-192+8]
+    sub eax,8
+    mov [rdi+8],eax
+    mov eax,[rbp-192+12]
+    sub eax,4
+    mov [rdi+12],eax
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-256]
+    xor r8d,r8d
+    call InvalidateRect
+    xor eax,eax
+    leave
+    ret
+.paint:
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-128]
+    call BeginPaint
+    mov [rbp-40],rax
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-192]
+    call GetClientRect
+    mov ecx,15
+    call GetSysColorBrush
+    mov r8,rax
+    mov rcx,[rbp-40]
+    lea rdx,[rbp-192]
+    call FillRect
+    lea rdi,[rbp-256]
+    mov eax,[rbp-192+8]
+    sub eax,32
+    mov [rdi],eax
+    mov eax,[rbp-192+12]
+    sub eax,24
+    mov [rdi+4],eax
+    mov eax,[rbp-192+8]
+    sub eax,8
+    mov [rdi+8],eax
+    mov eax,[rbp-192+12]
+    sub eax,4
+    mov [rdi+12],eax
+    cmp dword [working],0
+    je .green
+    cmp dword [voyantOn],0
+    je .yellow
+    mov ecx,0x0000A5FF
+    jmp .brush
+.yellow:
+    mov ecx,0x0000FFFF
+    jmp .brush
+.green:
+    mov ecx,0x0000C000
+.brush:
+    call CreateSolidBrush
+    mov [rbp-48],rax
+    mov rcx,[rbp-40]
+    lea rdx,[rbp-256]
+    mov r8,rax
+    call FillRect
+    mov rcx,[rbp-48]
+    call DeleteObject
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-128]
+    call EndPaint
+    xor eax,eax
+    leave
+    ret
+.notify:
+    mov rax,[rbp-32]
+    mov eax,[rax+16]
+    cmp eax,TVN_ITEMEXPANDINGA
+    je .expand
+    cmp eax,TVN_SELCHANGEDA
+    je .selchanged
+    jmp .def
+.expand:
+    mov rax,[rbp-32]
+    cmp dword [rax+24],2
+    jne .def
+    mov rcx,[rax+96]
+    mov rdx,[rax+136]
+    test rdx,rdx
+    jz .def
+    mov [rbp-40],rdx
+    call TreePopulate
+    mov [rbp-48],rax
+    lea rcx,[szFmtExpand]
+    mov rdx,[rbp-40]
+    mov r8,[rbp-48]
+    call LogFmt2
+    xor eax,eax
+    leave
+    ret
+.selchanged:
+    mov rax,[rbp-32]
+    mov rax,[rax+136]
+    test rax,rax
+    jz .def
+    mov [rbp-40],rax
+    lea rcx,[curDir]
+    mov rdx,rax
+    mov r8,260
+    call lstrcpynA
+    call StartScan
+    xor eax,eax
+    leave
+    ret
+.def:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-16]
+    mov r8,[rbp-24]
+    mov r9,[rbp-32]
+    call DefWindowProcA
+    leave
+    ret
+
+WinMain:
+    push rbp
+    mov rbp,rsp
+    sub rsp,1088
+    lea rcx,[ExcHandler]
+    call SetUnhandledExceptionFilter
+    call GetCurrentThreadId
+    mov [mainThreadId],eax
+    mov dword [thumbSize],160
+    mov dword [selIndex],-1
+    xor ecx,ecx
+    call GetModuleHandleA
+    mov [hInst],rax
+    ; dossier exe + log
+    xor ecx,ecx
+    lea rdx,[exeDir]
+    mov r8,260
+    call GetModuleFileNameA
+    lea rcx,[exeDir]
+    call lstrlenA
+    lea rcx,[exeDir]
+    lea rax,[rcx+rax]
+.back:
+    cmp rax,rcx
+    jbe .gotdir
+    dec rax
+    cmp byte [rax],'\'
+    jne .back
+    mov byte [rax+1],0
+.gotdir:
+    lea rcx,[logPath]
+    lea rdx,[exeDir]
+    mov r8,300
+    call lstrcpynA
+    lea rcx,[logPath]
+    lea rdx,[szLogName]
+    call lstrcatA
+    lea rcx,[logPath]
+    mov edx,4                   ; v28 FILE_APPEND_DATA : append atomique,
+    mov r8,FILE_SHARE_READ      ; handler et LogLine ne se recouvrent plus
+    xor r9d,r9d
+    mov qword [rsp+32],4        ; OPEN_ALWAYS
+    mov qword [rsp+40],0x80000080 ; FILE_FLAG_WRITE_THROUGH|NORMAL
+    mov qword [rsp+48],0
+    call CreateFileA
+    cmp rax,INVALID_HANDLE_VALUE
+    je .nolog
+    mov [hLog],rax
+.nolog:
+    lea rcx,[szVersion]
+    call LogLine
+    ; post-v29 : pile handler reservee pour le thread UI/peinture,
+    ; index workers a -1, watchdog dedie demarre tot (avant tout scan)
+    mov dword [rbp-1040],65536
+    lea rcx,[rbp-1040]
+    call SetThreadStackGuarantee
+    xor ecx,ecx
+.initthreadidx:
+    cmp ecx,4
+    jae .initthreadidxdone
+    lea rax,[threadIdx]
+    mov dword [rax+rcx*4],-1
+    lea rax,[threadBlockedIdx]
+    mov dword [rax+rcx*4],-1
+    inc ecx
+    jmp .initthreadidx
+.initthreadidxdone:
+    xor ecx,ecx
+    xor edx,edx
+    lea r8,[WatchdogThread]
+    xor r9d,r9d
+    mov qword [rsp+32],0
+    lea rax,[rbp-1032]
+    mov [rsp+40],rax
+    call CreateThread
+    test rax,rax
+    jz .nowatchdog
+    mov rcx,rax
+    call CloseHandle
+    jmp .watchdogok
+.nowatchdog:
+    lea rcx,[szWatchdogFail]
+    call LogLine
+.watchdogok:
+    call CpuCheck
+    test eax,eax
+    jnz .cpuok
+    xor ecx,ecx
+    lea rdx,[szErrCpu]
+    lea r8,[szErrTitle]
+    mov r9,0x10
+    call MessageBoxA
+    xor eax,eax
+    leave
+    ret
+.cpuok:
+    ; v18 : aucun GDI+/COM, decodage 100% natif maison
+    lea rcx,[qpcFreq]
+    call QueryPerformanceFrequency
+    call BuildExtHash
+    ; cache disque a cote de l'exe
+    xor ecx,ecx
+    lea rdx,[cacheDir]
+    mov r8d,260
+    call GetModuleFileNameA
+    lea rsi,[cacheDir]
+    xor edx,edx
+    xor r10d,r10d
+.cachedirscan:
+    movzx eax,byte [rsi+r10]
+    test eax,eax
+    jz .cachedirhave
+    cmp eax,'\'
+    jne .cachedirnext
+    lea rdx,[r10+1]
+.cachedirnext:
+    inc r10
+    jmp .cachedirscan
+.cachedirhave:
+    mov byte [rsi+rdx],0
+    lea rcx,[cacheDir]
+    lea rdx,[szCacheDirName]
+    call lstrcatA
+    lea rcx,[cacheDir]
+    xor edx,edx
+    call CreateDirectoryA
+    mov dword [cacheReady],1
+    call PruneCache
+    ; controles communs arbre
+    lea rdi,[rbp-160]
+    mov dword [rdi],8
+    mov dword [rdi+4],2
+    lea rcx,[rbp-160]
+    call InitCommonControlsEx
+    ; classe principale
+    lea rdi,[rbp-320]
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [rdi],ymm0
+    vmovdqu [rdi+32],ymm0
+    vmovdqu [rdi+64],ymm0
+    vzeroupper
+    mov dword [rdi],80
+    mov dword [rdi+4],0x0003
+    lea rax,[WndProc]
+    mov [rdi+8],rax
+    mov rax,[hInst]
+    mov [rdi+24],rax
+    xor ecx,ecx
+    mov edx,IDI_APPLICATION
+    call LoadIconA
+    lea rdi,[rbp-320]
+    mov [rdi+32],rax
+    xor ecx,ecx
+    mov edx,IDC_ARROW
+    call LoadCursorA
+    lea rdi,[rbp-320]
+    mov [rdi+40],rax
+    mov ecx,15
+    call GetSysColorBrush
+    lea rdi,[rbp-320]
+    mov [rdi+48],rax
+    lea rax,[szClass]
+    mov [rdi+64],rax
+    lea rcx,[rbp-320]
+    call RegisterClassExA
+    ; classe grille
+    lea rdi,[rbp-320]
+    vpxor ymm0,ymm0,ymm0
+    vmovdqu [rdi],ymm0
+    vmovdqu [rdi+32],ymm0
+    vmovdqu [rdi+64],ymm0
+    vzeroupper
+    mov dword [rdi],80
+    mov dword [rdi+4],0x000B ; CS_VREDRAW|CS_HREDRAW|CS_DBLCLKS (v14 : 0x0008 seul = pas de repaint au resize)
+    lea rax,[GridProc]
+    mov [rdi+8],rax
+    mov rax,[hInst]
+    mov [rdi+24],rax
+    xor ecx,ecx
+    mov edx,IDC_ARROW
+    call LoadCursorA
+    lea rdi,[rbp-320]
+    mov [rdi+40],rax
+    mov ecx,5
+    call GetSysColorBrush
+    lea rdi,[rbp-320]
+    mov [rdi+48],rax
+    lea rax,[szGridClass]
+    mov [rdi+64],rax
+    lea rcx,[rbp-320]
+    call RegisterClassExA
+    ; fenetre
+    xor ecx,ecx
+    lea rdx,[szClass]
+    lea r8,[szTitle]
+    mov r9,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN
+    mov qword [rsp+32],CW_USEDEFAULT
+    mov qword [rsp+40],CW_USEDEFAULT
+    mov qword [rsp+48],1280
+    mov qword [rsp+56],800
+    mov qword [rsp+64],0
+    mov qword [rsp+72],0
+    mov rax,[hInst]
+    mov [rsp+80],rax
+    mov qword [rsp+88],0
+    call CreateWindowExA
+    mov [hwndMain],rax
+    test rax,rax
+    jz .fail
+    ; arbre
+    xor ecx,ecx
+    lea rdx,[szTree]
+    lea r8,[szEmpty]
+    mov r9,WS_CHILD|WS_VISIBLE|WS_BORDER|TVS_HASBUTTONS|TVS_HASLINES|TVS_LINESATROOT|TVS_SHOWSELALWAYS
+    mov qword [rsp+32],0
+    mov qword [rsp+40],36
+    mov qword [rsp+48],300
+    mov qword [rsp+56],700
+    mov rax,[hwndMain]
+    mov [rsp+64],rax
+    mov qword [rsp+72],1001
+    mov rax,[hInst]
+    mov [rsp+80],rax
+    mov qword [rsp+88],0
+    call CreateWindowExA
+    mov [hwndTree],rax
+    test rax,rax
+    jnz .treeok
+    call GetLastError
+    mov rdx,rax
+    lea rcx,[szFmtTreeErr]
+    xor r8d,r8d
+    call LogFmt2
+.treeok:
+    ; grille
+    xor ecx,ecx
+    lea rdx,[szGridClass]
+    lea r8,[szEmpty]
+    mov r9,WS_CHILD|WS_VISIBLE|WS_VSCROLL|WS_TABSTOP
+    mov qword [rsp+32],304
+    mov qword [rsp+40],36
+    mov qword [rsp+48],960
+    mov qword [rsp+56],700
+    mov rax,[hwndMain]
+    mov [rsp+64],rax
+    mov qword [rsp+72],1002
+    mov rax,[hInst]
+    mov [rsp+80],rax
+    mov qword [rsp+88],0
+    call CreateWindowExA
+    mov [hwndGrid],rax
+    mov rcx,rax
+    mov edx,2
+    mov r8,16
+    xor r9d,r9d
+    call SetTimer
+    ; case Noms (pas d'option recursive : dossier selectionne uniquement)
+    xor ecx,ecx
+    lea rdx,[szButton]
+    lea r8,[szNoms]
+    mov r9,WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX
+    mov qword [rsp+32],8
+    mov qword [rsp+40],8
+    mov qword [rsp+48],80
+    mov qword [rsp+56],24
+    mov rax,[hwndMain]
+    mov [rsp+64],rax
+    mov qword [rsp+72],1004
+    mov rax,[hInst]
+    mov [rsp+80],rax
+    mov qword [rsp+88],0
+    call CreateWindowExA
+    mov [hwndNames],rax
+    mov rcx,rax
+    mov edx,BM_SETCHECK
+    mov r8,BST_CHECKED
+    xor r9d,r9d
+    call SendMessageA
+    ; statut
+    xor ecx,ecx
+    lea rdx,[szStatic]
+    lea r8,[szReady]
+    mov r9,WS_CHILD|WS_VISIBLE
+    mov qword [rsp+32],0
+    mov qword [rsp+40],740
+    mov qword [rsp+48],1240
+    mov qword [rsp+56],28
+    mov rax,[hwndMain]
+    mov [rsp+64],rax
+    mov qword [rsp+72],1005
+    mov rax,[hInst]
+    mov [rsp+80],rax
+    mov qword [rsp+88],0
+    call CreateWindowExA
+    mov [hwndStatus],rax
+    call TreeAddDrives
+    lea rcx,[curDir]
+    lea rdx,[szDefDir]
+    mov r8,260
+    call lstrcpynA
+    mov rcx,[hwndMain]
+    mov edx,1
+    mov r8,500
+    xor r9d,r9d
+    call SetTimer
+    mov rcx,[hwndMain]
+    call Layout
+    mov rcx,[hwndMain]
+    mov edx,SW_SHOW
+    call ShowWindow
+    mov rcx,[hwndMain]
+    call UpdateWindow
+    ; v12 : second Layout apres affichage, taille reelle connue (y compris
+    ; demarrage maximise) -> premier affichage deja au bon nombre de
+    ; colonnes, journalise par RecalcGrid si changement.
+    mov rcx,[hwndMain]
+    call Layout
+    call StartScan
+.msgloop:
+    lea rcx,[rbp-512]
+    xor edx,edx
+    xor r8d,r8d
+    xor r9d,r9d
+    call GetMessageA
+    test eax,eax
+    jz .quit
+    lea rcx,[rbp-512]
+    call TranslateMessage
+    lea rcx,[rbp-512]
+    call DispatchMessageA
+    jmp .msgloop
+.quit:
+    xor eax,eax
+    leave
+    ret
+.fail:
+    mov eax,1
+    leave
+    ret

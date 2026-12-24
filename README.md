@@ -1,0 +1,1009 @@
+# Navigateur de vignettes — v27 (bilan placeholders, classifications, peinture)
+
+**v27, d'après le log v26 dossier `Tmp` (145 reconnus, 45 décodées,
+100 placeholders, 8 échecs journalisés seulement, peinture moy 18 ms
+max 169 ms). Aucune exécution Windows réelle côté développement :
+preuves par harnais Linux (même code assembleur), le test chez Jerome
+fera foi.**
+
+1. **Bilan placeholders par génération** dans le log perf : total,
+   raisons 0-7, sous-codes raison 3, top 12 extensions + autres.
+   Agrégation par scan des entrées état=2 au moment du perf (aucun
+   coût chemin chaud). Exemple de lignes attendues sur Tmp :
+   `bilan placeholders : total=100 raisons 0=0 1=0 2=… 3=… 7=…` puis
+   `bilan placeholders par extension : .png=… .webp=… .avif=… …`.
+2. **PNG captures raison=3** : corpus `tests/png` 96 variants
+   (palette 1/2/4/8, gris 1/2/4/8/16, gris+alpha, RGB/RGBA 8/16,
+   Adam7, APNG, tRNS, filtres 0-4, IDAT multiples/vides, iCCP et
+   ancillary, zlib stored/fixed/RLE/fenêtres réduites/sync-flush,
+   captures 1366×768 à 3840×2160) : **95/96 pixel-exacts diff=0
+   contre Pillow + 1 sémantique** (tRNS gris ignoré, alpha=255).
+   Bug réel trouvé et corrigé : **IDAT vide intercalé rejeté**
+   (`PngNextByte` relisait le CRC comme en-tête de chunk). Sans les
+   fichiers de Jerome, la cause des 5 captures n'est **pas prouvée** :
+   le log v27 journalise `detail=` PNG (sous-code | profondeur<<8 |
+   type<<16 | entrelacé<<24 ; 1=chunks 2=IHDR/IDAT absent 3=zlib
+   4=inflate 5=filtre 6=EOF-IDAT 7=huffman) sur chaque échec et dans
+   le bilan raison 3.
+3. **WebP lossy `ajimg-141922.webp` raison=3 → 7** : le dispatch ne
+   testait que le premier chunk ; un VP8X+ALPH+VP8 partait au décodeur
+   VP8L qui refusait (raison 3). Retour décodeur 4 = sans décodeur →
+   raison=7 (VP8, VP8X+VP8, animé ; flag animation VP8X immédiat).
+   Prouvé `tests/webp/test_classif.py` 9/9. Décodeur VP8 lossy maison :
+   plan chiffré dans `PLAN-AVIF-WEBP.md`, pas de faux décodeur.
+4. **AVIF `erreur=3`** = bornes de boîtes. Padding final <8 octets
+   toléré (fin de fichier et de boîte parente) ; diagnostic journalisé
+   `boite=… pos=… taille=… fin=…`. 30 cas limites
+   `tests/avif/test_v27.py` (padding, boîtes inconnues, brands
+   mif1/miaf/msf1/avis, pitm/iref v1, extent_length=0, alpha),
+   accord complet avec la référence Python.
+5. **Peinture** : invalidations complètes redondantes supprimées par
+   signature visible (cellules visibles terminales + plage) ; les
+   cellules visibles restent repeintes en partiel (dirtyRect 16 ms),
+   coalescence 96 ms et filet 500 ms conservés, peinture finale
+   complète unique garantie. Compteurs dans le log :
+   `perf peinture : N peintures (pleines=… partielles=…
+   supprimees=…), moy … us, max … us`. Modèle événementiel
+   `tests/paint_sim.py` : invalidations complètes 16 → 2 sur le
+   scénario Tmp (Windows fusionne avant WM_PAINT ; compte réel à
+   confirmer chez Jerome). rcPaint +12 (v25) inchangé.
+
+# Navigateur de vignettes — v26 (AVIF maison phase 1)
+
+**v26 : parseur AVIF 100 % assembleur maison (`avif.inc`), aucun pixel
+décodé à ce stade.** Jerome a refusé libdav1d (« AVIF maison, on prend
+le temps »). Phase 1 : conteneur ISOBMFF complet (ftyp/meta/pitm/iinf/
+iloc v0-v2/iprp/ipco/ispe/av1C/ipma/iref alpha, extents contigus,
+construction idat) + parseur OBU AV1 (sequence header, frame header
+intra complet jusqu'au film grain, localisation des tuiles). Les deux
+dispatchs reconnaissent le brand avif/avis, lisent le fichier entier
+borné, journalisent une ligne `avif : WxH depth=… chroma=… item=…
+obu=… tuiles=…` puis placeholder raison=7 honnête. HEIC/autres ftyp :
+comportement v25 inchangé. Preuve : harnais Linux `tests/avif`
+(corpus 47 fichiers réels libaom + synthétiques, 36 corruptions,
+300 fuzz, accord complet avec un parseur Python de référence,
+extraction d'item byte-exacte). Phases restantes (entropie CDF, intra,
+transforms, loop filters, couleur/alpha) : voir `PLAN-AVIF-WEBP.md`.
+Aucune vignette AVIF ne sera affichée avant preuve pixel-exacte.
+
+# Navigateur de vignettes — v23 (faux blocage watchdog corrigé)
+
+**v23 : le « watchdog BLOQUE » v22 sur `InstantUpload\downloads`
+était un faux positif.** Preuve : 527 vignettes décodées en 1484 ms
+dans la même génération, aucun worker réellement gelé 10 s. Cause :
+`lastProgressVal/lastProgressTick` n'étaient jamais réinitialisés au
+changement de dossier alors que les compteurs de progression le sont ;
+le tick de l'ancien dossier survivait et déclenchait l'alerte.
+Correctif : réinitialisation du watchdog à chaque génération.
+
+En plus, durcissement anti-amplification issu de l'audit des boucles :
+signature RIFF/WEBP et ftyp AVIF/HEIC reconnue explicitement dans les
+deux dispatchs, placeholder immédiat raison=7 (7=webp/avif sans
+décodeur), jamais envoyée à un décodeur ; plafond de scans SOS JPEG
+(baseline 1, progressif 64) ; plafond 64 Mpx JPEG/PNG/GIF et taille
+d'image GIF re-testée ≤16384. Aucune boucle infinie trouvée dans les
+décodeurs : partout le pointeur avance ou un compteur borne.
+
+# Navigateur de vignettes — v22 (peinture réparée)
+
+**v22 : correctif du bug peinture v21 (0 peinture réussie, images
+décodées jamais affichées).** `PaintGrid` appelait `BeginPaint` sans
+recharger `rcx` après `SendMessageA(hwndNames)` : registre volatil relu
+après un appel, hwnd quelconque, hdc invalide,
+`CreateCompatibleBitmap` en échec à chaque peinture. Défaut latent dès
+la v20, masqué par la valeur résiduelle de `rcx`. Correctifs : `rcx`
+rechargé, gardes hdc/dimensions, état double buffer nettoyé après
+échec, retry par le timer 500 ms, log d'échec avec code erreur et
+dimensions. Échecs vignettes instrumentés (raison 1=ouverture
+2=signature 3=décodeur 4=buffer 5=vignette 6=lecture, erreur système,
+dimensions source, signature) et repli signature pour les `.jpg` qui
+sont en fait PNG/GIF. Bornes gros dossiers v21 conservées.
+
+# Navigateur de vignettes — v21 (gros dossiers bornés, watchdog)
+
+**v21 : correctif du plantage sur `O:\!!_cloud2022\InstantUpload\Camera`
+(9315 images reconnues, log arrêté sans ligne EXCEPTION ni perf).**
+
+Cause prouvée dans le code v20 : la phase 2 des workers décodait les
+9315 vignettes et conservait 9315 HBITMAP sans aucune borne
+(~680 Mio de pixels à 160×120, quota GDI par processus ~10 000 objets
+approché), et le cache disque était écrit sans borne pendant la session
+(~650 Mio, borne 512 Mio seulement vérifiée au démarrage). Le handler
+d'exception v20 (wsprintf sur pile, toujours le fichier du thread 0,
+aucun module/offset) pouvait lui-même échouer sans laisser de ligne,
+et aucun watchdog ne distinguait gel, crash et fermeture.
+
+Corrections v21, toujours 100 % assembleur, aucun tri, ratio préservé,
+aucune librairie de décodage, imports des mêmes DLL (ajouts :
+`GetCurrentThreadId`, `VirtualQuery`, `ExitProcess` côté kernel32,
+`GetScrollInfo` côté user32 ; shell32 = `ShellExecute` seul) :
+
+- **Fenêtre de décodage bornée** : dossier ≤ 1024 images = décodage
+  intégral comme v20 (perf inchangée) ; au-delà, visible +
+  préchargement, fenêtre ≤ 1536 entrées, visibles décodées d'abord.
+  Workers persistants réarmés au scroll/redimensionnement.
+- **Cache RAM vignettes borné** : 1024 HBITMAP / 160 Mio maximum,
+  éviction hors fenêtre (thread UI, jamais concurrent de la peinture),
+  re-décodage via cache disque au retour sur la zone.
+- **Cache disque borné en session** : stores suspendus à 512 Mio
+  (journalisé une fois), décodage continue.
+- **Handler d'exception durci** : buffer statique préalloué, formatage
+  manuel borné, aucun verrou/allocation/wsprintf, cadre pile minimal,
+  garde de réentrance, une seule `WriteFile` non bufferisée. Ligne
+  `EXCEPTION code=… adresse=… moduleBase=… offset=… acces=R/W/X@…
+  thread=… slot=… rip/rsp/rax/rcx/rdx=… fichier=…` + les 4 fichiers
+  en cours par thread. Limite honnête : un fastfail Windows
+  (corruption de tas) contourne ce handler par construction ; le
+  watchdog couvre alors la localisation.
+- **Watchdog** : heartbeat log toutes les 5 s pendant le décodage
+  (compteurs, visibles), alerte `watchdog BLOQUE` après 10 s sans
+  progrès avec les fichiers en cours par thread ; démarrage/arrêt des
+  workers et fermeture propre journalisés.
+- **Log sérialisé** par spinlock (les `WriteFile` concurrents sur le
+  même handle écrasaient des lignes), abandonné dès qu'une exception
+  est en cours pour ne pas écraser la ligne EXCEPTION.
+- **Scroll** : position du thumb en 32 bits via `GetScrollInfo`
+  (`SIF_TRACKPOS`) ; v20 lisait le HIWORD 16 bits, plafond 65 535 px
+  pour un scroll max de 371 919 px sur Camera.
+- **Bornes partout** : chemins ≥ 260 caractères ignorés et comptés
+  (v20 : `lstrcatA` sans borne écrasait le `WIN32_FIND_DATA` sur la
+  pile au-delà de ~275 caractères), capacité 16 384 entrées dépassée
+  comptée et journalisée, index cache anti-livelock borné, échecs
+  GDI (double buffer, `GetDC`, `SetDIBits`) en placeholder/sortie
+  propre avec réessai, fichiers taille 0 (`.pending-*`) en placeholder
+  comme avant.
+
+Test chez Jerome : lancer `navigateur-vignettes-v21.exe`, ouvrir
+`O:\!!_cloud2022\InstantUpload\Camera`, attendre le voyant vert
+(fenêtre initiale seulement, ~271 vignettes à 5 colonnes), maximiser,
+restaurer, tirer l'ascenseur jusqu'en bas, remonter, changer de
+dossier pendant un décodage, fermer. Log attendu : workers démarrés,
+`watchdog` toutes les 5 s pendant le décodage, une ligne `perf`,
+aucune éviction avant ~1024 vignettes prêtes, fermeture journalisée.
+En cas de plantage : renvoyer `navigateur.log` complet, la ligne
+`EXCEPTION` (ou le dernier `watchdog BLOQUE`) désigne le fichier.
+
+Limite honnête : v21 assemblée et liée sous Linux (NASM + ld mingw),
+imports PE et désassemblage vérifiés, décodeurs inchangés au pixel
+(harnais) ; non exécutée sous Windows réel avant le test de Jerome.
+
+---
+# Navigateur de vignettes — v19 (débit maximal, décodage 100 % natif)
+
+**v19 : optimisation du nombre de vignettes/seconde, aucun tri.**
+Objectif 200/s. Optimisations : Huffman JPEG/PNG lookahead 10 bits packé,
+refill bitstream 32 bits (JPEG/PNG/GIF), décodeur de bloc JPEG baseline et
+AC progressif en registres, conversion YCbCr->BGRA spécialisée sans appel
+par pixel, IDCT réduite n=2 directe, déquantification progressive limitée
+au coin utile, défilter PNG spécialisé (Up AVX2), copie LZ77 `rep movsb`,
+palette GIF BGRA préconvertie, redimensionnement sans division par pixel
+(table X + bilinéaire SWAR, identité = copie AVX2), une seule ouverture
+source (tête EXIF puis reste dans le même handle), buffers fichier
+réutilisés par thread, cache lu en une `ReadFile` et écrit en une
+`WriteFile` directe depuis le BGRA (aucun `GetDIBits`), chemin cache en
+hex manuel, peinture partielle pendant le chargement (cellules sales
+seulement), EXIF 160 px acceptée jusqu'à 256 px de vignette.
+Instrumentation : µs/vignette et vignettes/s par voie
+(cache/exif/jpeg/png/gif/natif) dans `navigateur.log`.
+
+Verdict 200/s honnête : cache disque et EXIF sur SSD largement au-dessus ;
+JPEG 12 Mpx sans EXIF en première ouverture proche mais non garanti selon
+texture/qualité ; gros PNG photographique et progressif lourd en dessous.
+Aucune librairie annexe de décodage, ordre de base du dossier, ratio
+préservé, 340 formats reconnus, correction bandes GRA/IAF conservée.
+
+---
+# Navigateur de vignettes — v18 (décodage 100 % natif maison)
+
+**v18 : plus aucun décodage par librairie annexe.** GDI+ et le fournisseur
+shell de vignettes sont supprimés du chemin de décodage (imports PE vérifiés :
+aucun `gdiplus.dll`, aucun `ole32.dll`). Windows ne sert plus qu'à la
+fenêtre, aux fichiers, aux threads et au dessin final du bitmap
+(`shell32.dll` uniquement pour `ShellExecute`, le double-clic).
+
+## Compte honnête des formats
+- **340 formats reconnus** (extensions filtrées, images uniquement,
+  non récursif, aucun tri : ordre d'énumération du dossier).
+- **11 formats distincts décodés nativement en assembleur maison** :
+  JPEG (baseline + progressif, DCT scaling 1/2, 1/4, 1/8, IDCT entière),
+  PNG (inflate maison + filtres + Adam7), GIF (LZW, entrelacé),
+  BMP/DIB, PPM, PGM, TGA, QOI, IAF, GRA (Pi), TI PIC.
+  Décodage aussi par signature si l'extension est trompeuse (JPEG/PNG/GIF).
+  APNG : première image via le décodeur PNG.
+- **Reconnus mais placeholder discret** tant qu'aucun décodeur maison
+  n'existe : WebP, AVIF, HEIC, JPEG XL, TIFF, ICO, EMF, RAW, PSD, etc.
+  340 reconnus ne veut plus dire 340 décodés.
+
+## Vitesse (objectif 200 vignettes/s)
+- **Cache disque persistant** `cache-vignettes\` à côté de l'exe
+  (clé chemin+taille+date+taille vignette, BGRA brut validé, borne
+  512 Mio avec purge au démarrage) : réouverture quasi instantanée.
+- **Vignette EXIF embarquée** décodée par le décodeur JPEG maison quand
+  elle suffit en taille, sinon JPEG complet avec DCT scaling.
+- Buffers réutilisés par thread, zéro allocation par vignette dans les
+  chemins chauds (cache/EXIF/JPEG), hash d'extensions pour le scan,
+  peinture sans appel par cellule superflu.
+- **Instrumentation log** : temps par phase (cache, décodage,
+  redimensionnement, store) en µs/vignette, compteurs par voie
+  (cache/exif/jpeg/png/gif/natif), histogramme de décodage, peinture
+  moyenne/max, et ligne « objectif 200/s » avec le budget de
+  20 000 µs/vignette/thread.
+- Correction v18 : bandes arc-en-ciel GRA/IAF (pondération bilinéaire de
+  la ligne du bas corrigée ; décodeurs GRA/IAF vérifiés exacts au pixel
+  contre les PNG de preuve).
+
+Limites connues v18 : pas de rotation EXIF, chroma JPEG au plus proche
+(léger écart possible sur textures fines), IDCT scalaire (pas encore
+AVX2), WebP/AVIF/HEIC/JXL en placeholder.
+
+---
+# Navigateur de vignettes — assembleur x64, Haswell uniquement
+
+Mini-Explorateur ultra rapide : **arbre de dossiers à gauche** (TreeView natif,
+expansion paresseuse), **grille de vignettes uniquement** à droite, rien d'autre.
+Lecture seule, les fichiers ne sont jamais modifiés.
+
+## Usage
+Lancez `navigateur-vignettes-v6.exe`. Il scanne `E:\pnperso` au démarrage.
+**Affichage non récursif, point** : seuls les fichiers du dossier sélectionné
+sont affichés, jamais ceux des sous-dossiers. Cliquez un dossier dans l'arbre
+pour charger sa grille. Molette = défilement, Ctrl+molette = taille des
+vignettes (64 à 256 px), clic = sélection, double-clic = ouvrir dans la
+visionneuse par défaut. Case « Noms » (nom sous chaque vignette). Voyant en
+bas à droite : orange clignotant pendant le travail, vert quand terminé.
+Journal `navigateur.log` à côté de l'exe, avec les mesures de performance ;
+en cas de plantage, renvoyez-le complet.
+
+## Formats : 337 formats image distincts, 423 extensions (v6)
+**Images uniquement.** Tout ce qui n'est pas un format image est ignoré et
+n'apparaît pas dans la grille, même pas sous forme d'icône : vidéo, audio,
+Office/documents, PDF, archives, polices, 3D/CAO, exécutables/DLL, liens,
+paquets et images disque ne sont pas dans la table. **Aucun repli icône** :
+si une image ne peut pas être décodée en vignette, un placeholder discret
+(rectangle gris, nom si affiché) prend sa place, jamais une icône système.
+La voie S est strictement `SIIGBF_THUMBNAILONLY` : échec = placeholder.
+
+Compte honnête : **337 formats distincts** (variantes et versions d'un même
+format comptées une fois, comme demandé) pour **423 extensions** reconnues.
+Trois voies de décodage :
+- **N — décodeur natif assembleur** (11 formats) : BMP/DIB, PPM/PGM,
+  TGA (brut et RLE), QOI réellement décodés ici ; les autres extensions N
+  retombent sur la voie S.
+- **G — GDI+** (8 formats) : JPEG, PNG, GIF, TIFF, EMF/WMF, ICO/CUR,
+  miniature directe.
+- **S — fournisseur de vignettes de l'Explorateur** (318 formats,
+  `IShellItemImageFactory`, `SIIGBF_THUMBNAILONLY`) : RAW photo, PSD et
+  formats graphiques, HEIC/AVIF/WebP/JPEG XL, SVG et vectoriel image selon
+  codecs et providers installés sur le PC, avec le cache de vignettes
+  Windows. Sans provider pour un format : placeholder, pas d'icône.
+  C'est la limite honnête : reconnaître 337 formats ne signifie pas que
+  Windows sait tous les décoder sans codec installé.
+
+Notes de comptage : GeoTIFF/COG/OME-TIFF sont des TIFF (comptés dans TIFF),
+Apple ProRAW et Samsung Expert RAW sont des DNG (comptés dans DNG),
+les brosses/motifs (ABR/GBR/GIH/PAT/VBR) et les archives de comics
+(CBZ/CBR/CB7/CBT/CBA, archives d'images) sont inclus comme formats image.
+
+
+### Photo / web / general (92 formats, 137 extensions)
+
+- JPEG (G) : jpg, jpeg, jpe, jfif, pjpeg
+- PNG (G) : png
+- APNG (S) : apng
+- GIF (G) : gif
+- WebP (S) : webp
+- AVIF (S) : avif, avifs
+- HEIF/HEIC (S) : heic, heif, heics, heifs
+- JPEG XL (S) : jxl
+- JPEG 2000 (S) : jp2, j2k, jpf, jpx, jpm, mjp2, j2c, jpc
+- HTJ2K (S) : jph, jhc
+- JPEG XR (S) : jxr, hdp, wdp
+- JPEG LS (S) : jls
+- JPEG XS (S) : jxs
+- FLIF (S) : flif
+- BPG (S) : bpg
+- PGF (S) : pgf
+- QOI (N) : qoi
+- farbfeld (N) : ff, farbfeld
+- WBMP (S) : wbmp
+- JNG (S) : jng
+- MNG (S) : mng
+- SPIFF (S) : spiff, spf
+- TIFF (G) : tif, tiff
+- BigTIFF (S) : btf
+- Pyramid TIFF (S) : ptif
+- BMP (N) : bmp, dib
+- TGA (N) : tga, icb, vda, vst
+- PCX (N) : pcx
+- DCX (S) : dcx
+- PPM (N) : ppm
+- PGM (N) : pgm
+- PBM (N) : pbm
+- PAM (N) : pam
+- XBM (N) : xbm
+- XPM (N) : xpm
+- XWD (S) : xwd
+- Sun Raster (S) : ras, sun
+- SGI RGB (S) : sgi, rgb, rgba, bw, inta
+- Alias PIX (S) : pix
+- Alias RLA (S) : rla
+- Utah RLE (S) : rle
+- Khoros VIFF (S) : viff, xv
+- PhotoCD (S) : pcd
+- FlashPix (S) : fpx
+- PICT (S) : pict, pct, pntg, mac
+- QuickTime Image (S) : qif, qti, qtif
+- Scitex CT (S) : sct, ct
+- Seattle FilmWorks (S) : sfw
+- AOL ART (S) : art
+- Dr Halo CUT (S) : cut
+- Picon (S) : picon
+- THM vignette JPEG (S) : thm
+- YUV brut (S) : yuv
+- YCbCr brut (S) : ycbcr
+- UYVY brut (S) : uyvy
+- GRAY brut (S) : gray, grey
+- MONO brut (S) : mono
+- DjVu (S) : djvu, djv
+- JBIG (S) : jbig, jbg
+- JBIG2 (S) : jb2, jbig2
+- CCITT Groupe 3 (S) : g3
+- CCITT Groupe 4 (S) : g4
+- CALS (S) : cals, cal
+- LuraWave (S) : lwf
+- MrSID (S) : sid
+- ECW (S) : ecw
+- AVS X image (S) : avs
+- EPT EPS+TIFF (S) : ept
+- FAX Groupe 3 (S) : fax
+- HALD CLUT (S) : hald
+- HRZ slow-scan TV (S) : hrz
+- MATLAB MAT image (S) : mat
+- MIFF Magick (S) : miff, mif
+- MPC Magick cache (S) : mpc
+- MTV raytracer (S) : mtv
+- OTB Nokia bitmap (S) : otb
+- Palm Pixmap (S) : palm
+- Palm PDB image (S) : pdb
+- Sixel (S) : sixel, six
+- Motif UIL (S) : uil
+- VICAR NASA (S) : vicar, vic
+- PDS NASA (S) : pds
+- ISIS cube (S) : cub
+- IRAF IMH (S) : imh
+- MIDAS BDF (S) : bdf
+- Starlink SDF (S) : sdf
+- UVFITS (S) : uvfits
+- Casio QV CAM (S) : cam
+- Windows Clipboard CLP (S) : clp
+- Nokia Logo NLM (S) : nlm
+- Structured Fax SFF (S) : sff
+- LuraDocument LDF (S) : ldf
+
+### RAW photo (50 formats, 50 extensions)
+
+- Canon CRW (S) : crw
+- Canon CR2 (S) : cr2
+- Canon CR3 (S) : cr3
+- Nikon NEF (S) : nef
+- Nikon NRW (S) : nrw
+- Sony ARW (S) : arw
+- Sony SRF (S) : srf
+- Sony SR2 (S) : sr2
+- Adobe DNG (S) : dng
+- Fujifilm RAF (S) : raf
+- Olympus ORF (S) : orf
+- Olympus ORI (S) : ori
+- Panasonic RW2 (S) : rw2
+- Panasonic RW1 (S) : rw1
+- Pentax PEF (S) : pef
+- Pentax PTX (S) : ptx
+- Epson ERF (S) : erf
+- Kodak KDC (S) : kdc
+- Kodak DCR (S) : dcr
+- Kodak K25 (S) : k25
+- Kodak DCS (S) : dcs
+- Kodak DRF (S) : drf
+- Leaf MOS (S) : mos
+- Leaf IA (S) : ia
+- Minolta MRW (S) : mrw
+- Minolta MDC (S) : mdc
+- Sigma X3F (S) : x3f
+- Phase One IIQ (S) : iiq
+- Phase One CAP (S) : cap
+- Phase One EIP (S) : eip
+- Hasselblad 3FR (S) : 3fr
+- Hasselblad FFF (S) : fff
+- Mamiya MEF (S) : mef
+- Mamiya MFW (S) : mfw
+- Leica RWL (S) : rwl
+- Samsung SRW (S) : srw
+- Casio BAY (S) : bay
+- GoPro GPR (S) : gpr
+- Logitech PXN (S) : pxn
+- Apple QuickTake QTK (S) : qtk
+- Ricoh RDC (S) : rdc
+- Ricoh J6I (S) : j6i
+- Rawzor RWZ (S) : rwz
+- Sinar CS1 (S) : cs1
+- Sinar STI (S) : sti
+- NuCore BMQ (S) : bmq
+- Lytro LFP (S) : lfp
+- Lytro LFR (S) : lfr
+- Olympus OBM (S) : obm
+- RAW generique (S) : raw
+
+### Graphique pro / peinture (23 formats, 27 extensions)
+
+- PSD/PSB Photoshop (S) : psd, psb
+- PDD PhotoDeluxe (S) : pdd
+- XCF GIMP (S) : xcf
+- KRA Krita (S) : kra
+- ORA OpenRaster (S) : ora
+- SAI PaintTool (S) : sai
+- SAI2 (S) : sai2
+- CLIP Studio (S) : clip, csp
+- MDP FireAlpaca/MediBang (S) : mdp
+- CPT Corel PhotoPaint (S) : cpt
+- PSP Paint Shop Pro (S) : psp, pspimage, tub
+- PDN Paint.NET (S) : pdn
+- AFPHOTO Affinity Photo (S) : afphoto
+- UFO PhotoImpact (S) : ufo
+- SK1 (S) : sk1
+- AZP AzPainter (S) : azp
+- IPG iPhotoDraw (S) : ipg
+- PNT MacPaint (S) : pnt
+- GBR brosse GIMP (S) : gbr
+- GIH brosse animee GIMP (S) : gih
+- PAT motif GIMP (S) : pat
+- VBR brosse vectorielle GIMP (S) : vbr
+- ABR brosses Photoshop (S) : abr
+
+### Vectoriel / dessin (25 formats, 31 extensions)
+
+- SVG (S) : svg, svgz
+- EMF (G) : emf
+- WMF (G) : wmf
+- AI Illustrator (S) : ai
+- EPS (S) : eps, epsf, epsi
+- PostScript (S) : ps
+- CDR CorelDRAW (S) : cdr
+- CMX Corel (S) : cmx
+- CGM (S) : cgm
+- DXF dessin (S) : dxf
+- HPGL (S) : plt, hpgl, hgl
+- Xfig FIG (S) : fig
+- GEM Metafile (S) : gem
+- ODG OpenDocument Drawing (S) : odg
+- SXD StarDraw (S) : sxd
+- WPG WordPerfect Graphics (S) : wpg
+- DRW Micrografx (S) : drw
+- MET OS/2 Metafile (S) : met
+- PIC Lotus (S) : pic
+- DWF Autodesk (S) : dwf
+- DWFX (S) : dwfx
+- VSD Visio dessin (S) : vsd, vsdx
+- SKETCH Sketch app (S) : sketch
+- XD Adobe XD (S) : xd
+- AFDESIGN Affinity Designer (S) : afdesign
+
+### Retro / ordinateurs anciens (32 formats, 40 extensions)
+
+- IFF/ILBM Amiga (S) : iff, ilbm, lbm
+- Amiga HAM (S) : ham
+- Amiga SHAM (S) : sham
+- Amiga ACBM (S) : acbm
+- Amiga RGB8 (S) : rgb8
+- Amiga RGBN (S) : rgbn
+- CDXL Amiga (S) : cdxl
+- IFF ANIM (S) : anim
+- DEGAS Atari ST (S) : pi1, pi2, pi3
+- NEOchrome Atari (S) : neo
+- Atari Spectrum (S) : spc, sps
+- ZX Spectrum SCR (S) : scr
+- C64 Koala (S) : koa, kla
+- C64 Doodle (S) : dd, ddl
+- C64 Art Studio (S) : aas
+- MSX SC2 (S) : sc2
+- MSX SC5 (S) : sc5
+- MSX SC7 (S) : sc7
+- MSX SC8 (S) : sc8
+- MSX GE5 (S) : ge5
+- Amstrad CPC ecran (S) : cpc
+- Apple II HGR (S) : hgr
+- Apple II SHR (S) : shr
+- MacPaint (S) : macp, mpnt
+- GEM IMG (S) : img
+- PC-98 MAG (S) : mag
+- PC-98 Pi (S) : pi
+- FLI animation Autodesk (S) : fli
+- FLC animation Autodesk (S) : flc
+- NES CHR tuiles (S) : chr
+- Game Boy tuiles (S) : gbt
+- Atari Falcon XGA (S) : xga
+
+### Jeux / textures (42 formats, 42 extensions)
+
+- DDS DirectDraw (S) : dds
+- VTF Valve (S) : vtf
+- BLP Blizzard (S) : blp
+- KTX (S) : ktx
+- KTX2 (S) : ktx2
+- ASTC (S) : astc
+- PVR PowerVR (S) : pvr
+- PKM ETC1 (S) : pkm
+- Basis Universal (S) : basis
+- TIM PlayStation (S) : tim
+- TIM2 PlayStation 2 (S) : tm2
+- GIM PSP (S) : gim
+- BTI GameCube (S) : bti
+- TPL Wii (S) : tpl
+- GTX Wii U (S) : gtx
+- NUT Namco (S) : nut
+- TXD GTA RenderWare (S) : txd
+- WTD GTA IV (S) : wtd
+- YTD GTA V (S) : ytd
+- WAL Quake II (S) : wal
+- M8 Heretic II (S) : m8
+- LMP Doom (S) : lmp
+- IWI Call of Duty (S) : iwi
+- FSH EA (S) : fsh
+- QFS EA (S) : qfs
+- PAA Arma (S) : paa
+- PAC Arma (S) : pac
+- TEX texture generique (S) : tex
+- MIP Grand Prix (S) : mip
+- SPR sprite GoldSrc (S) : spr
+- WAD texture Doom (S) : wad
+- FTX texture (S) : ftx
+- BC7 brut (S) : bc7
+- BC1 brut (S) : bc1
+- ETC2 brut (S) : etc2
+- PVRTC brut (S) : pvrtc
+- XPR Xbox (S) : xpr
+- XTF Xbox (S) : xtf
+- GNF PS4 (S) : gnf
+- GXT PS Vita (S) : gxt
+- MTEX (S) : mtex
+- ATF Adobe Texture (S) : atf
+
+### Scientifique / medical (35 formats, 45 extensions)
+
+- DICOM (S) : dcm, dicom, dic
+- NIfTI (S) : nii
+- FITS (S) : fits, fit, fts
+- HDF5 image (S) : h5, hdf5, he5
+- HDF4 (S) : hdf, h4
+- MRC cryo-EM (S) : mrc
+- CCP4 map (S) : map, ccp4
+- EM image (S) : em
+- Gatan DM3 (S) : dm3
+- Gatan DM4 (S) : dm4
+- SER TIA (S) : ser
+- Zeiss CZI (S) : czi
+- Leica LIF (S) : lif
+- Nikon ND2 (S) : nd2
+- Olympus OIB (S) : oib
+- Olympus OIF (S) : oif
+- Zeiss LSM (S) : lsm
+- Zeiss ZVI (S) : zvi
+- ICS/IDS (S) : ics, ids
+- Aperio SVS (S) : svs
+- Hamamatsu NDPI (S) : ndpi
+- Leica SCN (S) : scn
+- Ventana BIF (S) : bif
+- QPTIFF (S) : qptiff, qpi
+- Mirax MRXS (S) : mrxs
+- Olympus VSI (S) : vsi
+- SIS Olympus (S) : sis
+- Imaris IMS (S) : ims
+- Andor SIF (S) : sif
+- Hamamatsu HIS (S) : his
+- DeltaVision DV (S) : dv
+- IPLab IPL (S) : ipl
+- Metamorph STK (S) : stk
+- Openlab LIFF (S) : liff
+- Zarr image (S) : zarr
+
+### SIG / cartographie (19 formats, 29 extensions)
+
+- NITF (S) : ntf, nitf
+- GRIB (S) : grib, grb, grib2
+- NetCDF (S) : nc, cdf
+- BIL raster (S) : bil
+- BIP raster (S) : bip
+- BSQ raster (S) : bsq
+- Erdas LAN (S) : lan
+- DEM elevation (S) : dem
+- DTED (S) : dted, dt0, dt1, dt2
+- SRTM HGT (S) : hgt
+- XYZ grille (S) : xyz
+- ASCII Grid (S) : asc
+- GMT Grid (S) : grd
+- IDRISI raster (S) : rst
+- SAGA Grid (S) : sdat
+- MBTiles tuiles (S) : mbtiles
+- GeoPackage raster (S) : gpkg
+- HDF-EOS (S) : he2
+- OziExplorer map (S) : ozf, ozf2, ozf3, ozf4
+
+### HDR / cinema (5 formats, 8 extensions)
+
+- OpenEXR (S) : exr
+- Radiance HDR (S) : hdr, rgbe, xyze
+- PFM (S) : pfm
+- DPX (S) : dpx
+- Cineon (S) : cin, cineon
+
+### Icones / curseurs (5 formats, 5 extensions)
+
+- ICO (G) : ico
+- CUR (G) : cur
+- ANI curseur anime (S) : ani
+- ICNS macOS (S) : icns
+- ICL bibliotheque icones (S) : icl
+
+### Fax / archivage image (9 formats, 9 extensions)
+
+- AWD fax Microsoft (S) : awd
+- QFX QuickLink fax (S) : qfx
+- FXM fax (S) : fxm
+- TIFF-FX (S) : tfx
+- CBZ comic image (S) : cbz
+- CBR comic image (S) : cbr
+- CB7 comic image (S) : cb7
+- CBT comic image (S) : cbt
+- CBA comic image (S) : cba
+
+## Performance : extrêmement rapide et fluide (v6)
+Configuration réelle de Jerome : **Gigabyte GA-Z97P-D3** (Z97, LGA1150,
+BIOS F8), **i5-4590** 4 cœurs/4 threads sans Hyper-Threading 3,3–3,7 GHz,
+L1 32K+32K, L2 256K/cœur, L3 6 Mo, AVX2/FMA3/BMI1/BMI2/CRC32C ;
+**32 Go DDR3-1333 actuellement** (4×8 Go G.Skill Ripjaws X DDR3-1600 CL10,
+profil XMP à activer dans le BIOS : 21,3 → 25,6 Go/s théoriques) ;
+**RTX 4070 Ti** 12 Go GDDR6X sur **PCIe 3.0 x16** (~16 Go/s, goulot
+transferts) ; pas de M.2 natif, SATA III.
+
+- **Défilement fluide** : grille virtualisée stricte (seules les vignettes
+  visibles + marge sont dessinées), double buffer GDI + BitBlt, aucun
+  décodage sur le thread UI, **zones sales seulement** : chaque vignette
+  terminée dans la zone visible invalide uniquement sa cellule, pas la
+  grille entière ; placeholders instantanés pour le reste.
+- **Décodage prioritaire** : 4 threads (1 par cœur physique), phase 1 =
+  zone visible + marge d'un écran dans le sens du défilement, phase 2 = le
+  reste ; réclamation atomique des entrées (`lock cmpxchg`), **annulation
+  immédiate** par génération dès qu'un nouveau dossier est choisi ;
+  décodage direct à taille vignette, aucune copie superflue vu la
+  DDR3-1333, buffers alignés 64, accès séquentiels, zéro des entrées en
+  stores AVX2.
+- **Cache RAM borné** : vignettes du dossier courant gardées en RAM,
+  libérées au changement de dossier ; borne = 16 384 entrées max, soit
+  ~1,6 Gio à 160 px et ~4 Gio au pire à 256 px, très en dessous des
+  32 Go. Taille réelle du cache journalisée à chaque dossier.
+- **Scan progressif** : grille affichée dès les premiers fichiers
+  (rafraîchissement tous les 512 fichiers reconnus), compteurs
+  progressifs, sans attendre la fin du scan sur un dossier énorme.
+- **Mesures** : journal `navigateur.log` = temps de scan, temps de premier
+  affichage, vignettes décodées par seconde, taille du cache RAM ;
+  barre de statut = compteurs + temps de scan + vignettes/s.
+- **GPU** : choix assumé GDI double buffer plutôt que Direct2D COM en
+  assembleur pur ; sur PCIe 3.0, aucun re-upload par frame, les vignettes
+  vivent en RAM système et BitBlt les présente. Atlas VRAM = piste v7.
+- **Aucun chemin autre architecture** : vérification CPUID unique
+  (AVX2/BMI1/BMI2/LZCNT/POPCNT/SSE4.2), refus propre sinon. Pas
+  d'AVX-512 ni SHA-NI sur ce CPU : non utilisés. HD 4600 / Quick Sync :
+  non utilisé (images uniquement), documenté plutôt que simulé.
+
+## Leçons des plantages précédents, appliquées
+Alignement de pile audité (convention unique push rbp / sub multiple de 16,
+rsp%16==0 avant tout call, buffers hors shadow space), aucun registre
+volatil relu après call, arguments WriteFile corrects, formatages sans
+écrasement de valeur, log non bufferisé au démarrage, handler d'exception
+sans verrou avec fichier en cours par thread, voyant clignotant, version
+dans le log, constante d'expansion d'arbre TVN_ITEMEXPANDINGA = -405.
+
+## Limites honnêtes
+- Non exécuté sous Windows réel ici : assemblé NASM sans erreur, PE32+ GUI
+  vérifié, premier lancement = test. Renvoyez `navigateur.log` si ça plante.
+- Chemins ANSI 260 caractères, 16 384 fichiers max par dossier scanné.
+- Voie S dépendante des providers/codecs installés ; sinon placeholder
+  discret, jamais d'icône. Reconnaître 337 formats ≠ tous décodables
+  sans codec.
+- Décodeurs natifs : BMP 24/32, PPM/PGM binaires maxval 255, TGA 8/24/32
+  types 2/3/10, QOI. PCX/XBM/XPM/farbfeld routés mais repli shell.
+- Pas de cache disque persistant : re-décodage à chaque dossier, mais
+  prioritaire visible d'abord.
+
+## Compilation
+`build.bat` (NASM + GoLink), ou lien mingw/MSVC documenté en tête de main.asm.
+
+
+## v7 — défilement et anti-clignotement
+
+Retours v6 : impossible de scroller la grille, clignotement des images.
+
+Causes trouvées dans le code v6 :
+- `WM_MOUSEWHEEL` va à la fenêtre qui a le focus ; l'arbre le gardait et la
+  grille ne le prenait jamais (ni au clic, ni au survol) : la molette sur la
+  grille ne scrollait pas.
+- `WS_VSCROLL` sans aucun `SetScrollInfo` : barre de défilement morte,
+  plage 0..0, pouce inopérant ; `WM_VSCROLL` ne gérait que ligne haut/bas.
+- Aucun clavier sur la grille.
+- Clignotement : timer voyant 500 ms invalidant toute la fenêtre parente
+  sans `WS_CLIPCHILDREN` (repeinture par-dessus la grille), `InvalidateRect`
+  avec erase=TRUE sur molette/clic/scan, double buffer recréé à chaque
+  paint, BitBlt plein écran même pour une cellule, une invalidation par
+  vignette terminée.
+
+Corrections v7 :
+- Focus grille au survol et au clic ; molette 3 lignes/cran, reste accumulé,
+  bornée au scroll max ; Ctrl+molette zoom inchangé.
+- Scrollbar verticale réelle : `SetScrollInfo` (plage/page/position),
+  ligne/page/pouce (track+position)/début/fin, `SetScrollPos`.
+- Clavier : flèches (sélection + visibilité), PageUp/PageDown, Home/End.
+- `WM_ERASEBKGND` neutralisé (retour 1) grille et fenêtre principale,
+  fond de classe NULL, `WS_CLIPCHILDREN`, timer voyant limité à sa zone,
+  statut réécrit seulement si les compteurs changent.
+- Double buffer persistant (recréé seulement au redimensionnement),
+  BitBlt limité à `rcPaint`, invalidations de vignettes coalescées
+  (union de zones sales, timer 16 ms ≈ 60/s max), erase=FALSE partout.
+- Log : lignes total/visibles, scroll max, colonnes après chaque scan.
+
+## v8 — grille propre (capture réelle v7)
+
+Défauts visibles sur la capture de Jerome : noms de fichiers qui se
+chevauchaient entre cellules voisines, dernière colonne coupée à droite,
+alignement vertical incohérent selon portrait/paysage.
+
+Causes v7 : `TextOutA` sans borne (24 caractères affichés en débordant de
+la cellule), `StretchBlt` en carré `thumbSize x thumbSize` quelle que soit
+la taille réelle du bitmap (ratio déformé/rogne), colonnes calculées sur la
+largeur totale sans marges.
+
+Corrections v8 :
+- Cellule de taille fixe : largeur `thumbSize+16`, hauteur `thumbSize+40`.
+  Zone image fixe `thumbSize x thumbSize` en haut de cellule, nom toujours
+  à la même hauteur sous la zone image, quelle que soit l'orientation.
+- Vignette centrée dans la zone image à son ratio réel (`GetObjectA` pour
+  les dimensions du bitmap, réduction proportionnelle si nécessaire).
+- Nom sur une seule ligne centrée, borné à la largeur de cellule,
+  tronqué avec ellipse (`DrawTextA`, `DT_CENTER|DT_SINGLELINE|DT_NOPREFIX|
+  DT_END_ELLIPSIS` = 0x8821, constantes vérifiées dans `winuser.h` mingw).
+- Colonnes calculées sur la largeur utile moins les marges (8+8 px,
+  scrollbar déjà exclue par `GetClientRect`), grille centrée
+  (`gridStartX`) : aucune cellule hors zone, marges symétriques.
+- Sélection : cadre autour de la cellule entière, bordure seulement,
+  nom toujours lisible.
+- Clic et invalidation de cellule alignés sur la même géométrie
+  (marges et centrage pris en compte, clics hors grille ignorés).
+- Le reste inchangé : 337 formats image, images uniquement, aucun repli
+  icône, arbre, non récursif, scroll v7, anti-clignotement, performance,
+  log, voyant.
+
+## v9 — .iaf + .gra natifs, géométrie et dessin corrigés
+
+Capture v8 de Jerome : grande zone noire à droite et en bas, toutes les
+vignettes grises alors que le statut annonçait 142 vignettes prêtes.
+
+Causes prouvées dans le code v8 :
+- Vignettes grises : `GetObjectA` appelé avec un buffer de 24 octets
+  alors que `BITMAP` en fait 32 en x86-64 (pointeur `bmBits`) : échec,
+  placeholder pour toutes les vignettes décodées. Corrigé à 32.
+- Zones noires : `GetSysColorBrush` appelé avec les arguments de
+  `FillRect` (DC en guise d'index de couleur) : brosse NULL, fond de
+  grille jamais peint, double buffer noir visible. Corrigé :
+  `GetSysColorBrush(COLOR_WINDOW)`. En plus : `Layout` avec repaint,
+  invalidation complète de la grille après redimensionnement, fonds de
+  classe non NULL (fenêtre `COLOR_BTNFACE`, grille `COLOR_WINDOW`),
+  `Layout` appelé après création des enfants, log de géométrie à
+  chaque redimensionnement.
+
+Nouveaux formats natifs (339 formats distincts, 425 extensions) :
+- `.iaf` : BMP 8 bpp compressé LZSS type Okumura (en-tête 12 octets :
+  8 zéros + taille décompressée LE ; anneau 4096 initialisé à zéro,
+  r=4078, flags LSB→MSB, match pos absolue 12 bits, longueur 3–18).
+  Rétro-ingénierie sur `hiv007.iaf` (632×360, 223 couleurs) ; si la
+  sortie fait taille−1, le dernier octet réplique le précédent.
+  Le décodeur BMP natif accepte désormais aussi le 8 bpp palette.
+- `.gra` : format Pi (JAST, 16 couleurs) — commentaire terminé par
+  `1a`, en-tête au premier `00`, dimensions big-endian, palette
+  16 triplets RGB nibble haut (expansion n×17), flux bit à bit
+  MSB d'abord, codes delta + move-to-front, répétitions loc0–loc4.
+  Algorithme décrit par SuperSakura (Kirinn, GPLv3,
+  doc/gfx/jast-gra-brge-img.md), réimplémenté en assembleur.
+  Vérifié sur `SB_009.GRA` (480×296). Profondeur 256 couleurs non
+  prise en charge (placeholder).
+
+## v10 — grille pleine largeur, géométrie auto-corrigée
+
+Capture v9 de Jerome : vignettes visibles, noms propres, 84 vignettes/s,
+mais la grille n'occupait qu'environ 60 % de la largeur (mesuré sur la
+capture : grille 304→1384 px, soit 1080 px, dans une fenêtre de 1920 ;
+5 colonnes, grande bande grise à droite). La hauteur, elle, était pleine.
+
+Diagnostic honnête : le `Layout` v9 demandait déjà `client-304` en
+largeur et le binaire livré correspondait aux sources (vérifié au
+désassemblage) ; aucune largeur max codée en dur n'a été trouvée. La
+cause exacte du non-remplissage n'est donc pas prouvée. La v10 rend la
+géométrie auto-correctrice et vérifiable plutôt que de parier sur une
+cause :
+
+- Contrôle toutes les 500 ms (timer existant) : la fenêtre grille doit
+  mesurer `client-304 × client-64` (`GetWindowRect` comparé au client
+  parent) ; sinon `Layout` est relancé et le parent invalidé. Même si
+  un `WM_SIZE` est manqué ou écrasé, la grille remplit l'espace à
+  droite de l'arbre jusqu'au bord droit, scrollbar au bord, en hauteur
+  jusqu'à la barre de statut.
+- `WM_SIZE` parent : `Layout` + invalidation complète du parent sans
+  erase, pour effacer toute bande grise résiduelle.
+- `WM_SIZE` grille : recalcul colonnes/scrollbar sur la vraie largeur
+  (`UpdateScroll`) + repaint complet sans erase ; anti-clignotement
+  préservé (double buffer, `WM_ERASEBKGND` neutralisé, invalidations
+  de vignettes coalescées inchangées hors resize).
+- Log de géométrie véridique : taille client réelle de la grille
+  mesurée après `MoveWindow` (pas la taille demandée) et nombre de
+  colonnes calculées sur cette largeur :
+  `geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u`.
+  En 1920 de large, attendre grille client ~1599 et 8 colonnes à
+  vignettes de 160 px.
+- Le reste inchangé : 339 formats image dont .iaf/.gra natifs, images
+  uniquement, aucun repli icône, arbre, non récursif, scroll, fluidité.
+
+## v11 — Picture TI-89/92+/V200 natif (.9xi/.89i/.v2i)
+
+Nouveau format natif (340 formats distincts, 428 extensions) :
+- `.9xi` (TI-92 Plus), `.89i` (TI-89), `.v2i` (Voyage 200) : même
+  variable PIC 68k, un seul format distinct compté, trois extensions.
+  Signature `**TI92P*` ou `**TI89**`, type 0x10 à +72, `A5 5A` à +80,
+  taille variable big-endian à +86, hauteur BE à +88, largeur BE à +90,
+  bitmap 1 bit MSB d'abord, ceil(largeur/8) octets par ligne, tag 0xDF,
+  checksum en fin de fichier. Pas de plan de gris dans une variable PIC
+  standard. Dispatch par signature, validation type/tag/bornes.
+  Vérifié sur `IMAGE.9XI` de Jerome : 234×113, 30 octets/ligne,
+  taille variable 3395 = 4 + 3390 + tag, checksum concordant,
+  PNG de preuve `IMAGE-9xi-preuve.png` (échelle ×3).
+- Non ajoutés : `.8xi`/`.73i` (TI-83/73, format Z80 différent, non
+  prouvé ici) et `.92i` (TI-92 d'origine, non vérifié sur fichier).
+- Le reste inchangé : images uniquement, aucun repli icône, arbre,
+  non récursif, scroll, fluidité, .iaf/.gra natifs.
+
+## v12 — Colonnes recalculées au redimensionnement
+
+Log réel de Jerome (v9) : fenêtre maximisée 1920x1027, grille
+1616x963, mais « grille : 29 lignes, colonnes 5 » calculé avant à
+1264x761 — 5 colonnes dans 1616 px, zone vide à droite.
+Cause dans le code v9 : `Layout` déplaçait la grille (`MoveWindow` +
+invalidation) sans recalculer colonnes/lignes/scroll max, aucun
+handler `WM_SIZE` côté grille, et le log « grille » n'était émis
+qu'à la fin du scan ; `gridCols` restait donc figé à la valeur du
+scan. La v10 avait ajouté le handler et l'auto-correction géométrie,
+sans log de recalcul pour le prouver.
+Corrections v12 :
+- `RecalcGrid` = `UpdateScroll` (colonnes = largeur client utile /
+  largeur cellule, lignes totales, scroll max, scrollbar) + log
+  « grille : … colonnes N » dès que colonnes/lignes/scroll max
+  changent (pas de spam).
+- Appelé par `Layout` (chaque `WM_SIZE` parent), par le `WM_SIZE`
+  de la grille, à la fin du scan, et par le contrôle timer 500 ms
+  qui vérifie en plus les colonnes attendues sur la largeur client
+  réelle vs `gridCols` et relance recalcul + repaint si incohérent.
+- `PaintGrid` peint avec `gridCols` recalculé sur la largeur réelle,
+  invalidation complète sans erase au redimensionnement,
+  anti-clignotement préservé hors resize.
+- Second `Layout` après affichage : premier affichage déjà au bon
+  nombre de colonnes, y compris démarrage maximisé.
+- Log attendu chez Jerome en 1920, vignettes 160 px : après
+  maximisation, « geometrie : fenetre 1920x1027, grille client
+  reelle ~1599x963, colonnes 8 » puis « grille : 19 lignes total,
+  … colonnes 8 » pour 145 fichiers.
+- Le reste inchangé : 340 formats image dont .iaf/.gra/.9xi natifs,
+  images uniquement, aucun repli icône, arbre, non récursif, scroll,
+  fluidité.
+
+## v13 — Version dans le titre de la fenêtre
+
+Demande de Jerome : titre de fenêtre
+« Navigateur de vignettes v13 (assembleur x64 Haswell) - lecture seule ».
+Numéro de version en source unique dans `main.asm`
+(`%define APP_VERSION "v13"`), utilisé à la fois dans le titre de la
+fenêtre et dans la ligne de démarrage du log
+(`[navigateur-vignettes v13 build 2026-12-23] demarrage ...`), et
+synchronisé avec le nom de l'exécutable livré
+(`navigateur-vignettes-v13.exe`). Pour une future version, changer la
+constante et le nom d'exe suffit.
+Le reste inchangé : 340 formats image dont .iaf/.gra/.9xi natifs,
+images uniquement, aucun repli icône, arbre, non récursif, scroll,
+fluidité, colonnes recalculées au redimensionnement (v12).
+
+## v14 — peinture pleine largeur après redimensionnement
+
+Capture v13 mesurée au pixel : calcul « colonnes 8, grille client 1599x963 »
+dans le log, mais dessin resté à 5 colonnes, fond blanc peint jusqu'à
+x=1267 seulement (largeur initiale 960 px + arbre 304), scrollbar au bord
+droit x=1904, grande bande grise à droite. La fenêtre grille avait bien
+grandi, le contenu peint non.
+
+Causes : la classe fenêtre grille n'avait ni CS_HREDRAW ni CS_VREDRAW
+(style 0x0008, CS_DBLCLKS seul) et PaintGrid ne blittait que rcPaint ;
+au redimensionnement, seule la bande nouvellement exposée était invalidée
+et l'ancien dessin restait affiché.
+
+Corrections :
+- classe grille CS_VREDRAW|CS_HREDRAW|CS_DBLCLKS (0x000B) ;
+- PaintGrid blitte toute la zone client depuis le double buffer
+  (déjà redessiné en entier), jamais rcPaint seul ;
+- Layout force un repaint synchrone après MoveWindow
+  (RedrawWindow RDW_INVALIDATE|RDW_UPDATENOW) ;
+- contrôle timer 500 ms étendu à ce qui est réellement peint
+  (taille client et colonnes du dernier PaintGrid) : écart = redraw
+  synchrone ;
+- log de peinture à chaque changement :
+  `peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u`
+  — le log prouve désormais dessin = calcul.
+
+Titre « Navigateur de vignettes v14 (assembleur x64 Haswell) - lecture
+seule ». Le reste inchangé : 340 formats image dont .iaf/.gra/.9xi natifs,
+images uniquement, aucun repli icône, arbre, non récursif, scroll, fluidité.
+
+## v15 — JPEG Photos en échec, diagnostics et replis
+
+Constat v14 : dossiers Photos (JPG appareil) 0 vignette décodée,
+Tmp 142/145. Chemins courts ASCII, route GDI+ déjà suivie du repli
+shell : ni longueur de chemin ni casse .JPG en cause dans le code.
+Hypothèses restantes : fichiers cloud non hydratés (O:\!!_cloud2022),
+échec GdipLoadImageFromFile ou GdipGetImageThumbnail sur JPEG
+appareil/EXIF, fournisseur shell sans cache.
+
+Corrections :
+- journalisation des 8 premiers échecs par dossier : chemin, route,
+  taille, statuts GDI+ load/thumbnail, HRESULT shell create/get,
+  erreur Win32 de lecture, statut GDI+ stream ;
+- si GdipLoadImageFromFile échoue : lecture complète du fichier
+  (force l'hydratation cloud) + GdipLoadImageFromStream ;
+- si GdipGetImageThumbnail échoue : dessin de l'image pleine réduite
+  au ratio dans un bitmap thumbSize (GdipDrawImageRectI) ;
+- shell : SIIGBF_THUMBNAILONLY|BIGGERSIZEOK, toujours aucune icône ;
+- taille de fichier capturée au scan (WIN32_FIND_DATA).
+
+## v16 — cause prouvée : arguments inversés dans la conversion HBITMAP
+
+Log v15 : JPG route G, gdiLoad=0, gdiThumb=0, puis échec et repli
+shell 8004B207. Cause dans le code depuis l'origine :
+GdipCreateHBITMAPFromBitmap(bitmap, HBITMAP*, ARGB) était appelé
+avec edx=0 (pointeur de sortie NULL) et r8=&locale (adresse prise
+pour la couleur de fond) — arguments 2 et 3 inversés. La conversion
+échouait donc toujours ; la route GDI+ n'a jamais produit de
+vignette, seuls les replis shell (cache Explorateur) décodaient,
+d'où Tmp OK et Photos en échec.
+
+Corrections :
+- lea rdx,[hbitmap], fond ARGB 0xFFFFFFFF, HBITMAP initialisé à 0
+  et vérifié non nul, pointeur thumbnail vérifié ;
+- diagnostics initialisés à 999 (non appelé ≠ Ok 0) ;
+- log d'échec : gdiHbitmap ajouté.
+
+## v17 — ratio préservé, qualité d'interpolation
+
+Constat v16 : vignettes JPG affichées 83/83 à 160/s, mais paysage
+étiré en carré, visages allongés. Cause : la voie GDI+ demandait
+GdipGetImageThumbnail(thumbSize, thumbSize) ; GDI+ livrait un bitmap
+carré déformé, que PaintGrid dessinait tel quel (son calcul de ratio
+était correct, mais sur un bitmap déjà carré).
+
+Corrections, les trois voies :
+- GDI+ : dimensions source lues (GdipGetImageWidth/Height), vignette
+  inscrite proportionnelle dans la boîte thumbSize×thumbSize demandée
+  à GdipGetImageThumbnail, dimensions réelles du bitmap reçu vérifiées
+  (tolérance 1 px) ; écart ou échec = repli dessin dans un bitmap aux
+  dimensions exactes, InterpolationModeHighQualityBicubic (7) +
+  PixelOffsetModeHighQuality (2).
+- Natif assembleur : ratio déjà strict, redimensionnement passé du
+  plus-proche-voisin au bilinéaire point fixe 8.8, centres alignés.
+- Shell : taille carrée = boîte max, bitmap rendu au ratio source,
+  dimensions réelles journalisées ; PaintGrid centre sans déformer.
+- PaintGrid : BitBlt 1:1 quand la taille affichée égale celle du
+  bitmap (zéro rééchantillonnage), sinon StretchBlt proportionnel en
+  mode HALFTONE (SetStretchBltMode + SetBrushOrgEx), plus aucun
+  nearest neighbor.
+- Log : « ratio premier fichier : <chemin> source LxH vignette LxH
+  route=X » pour le premier fichier du dossier décodé avec succès.
