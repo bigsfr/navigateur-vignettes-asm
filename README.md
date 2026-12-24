@@ -1,4 +1,13 @@
-# Navigateur de vignettes — v36 (fix corruption VP8 violet)
+# Navigateur de vignettes — v37 (log versionné + rotation)
+
+## v37 — Log versionné
+
+Le journal s'appelle désormais `navigateur-v37.log` à côté de l'exe
+(numéro de version dans le nom, un fichier par version, aucun écrasement
+entre versions). Au-delà de 8 Mio au démarrage, il est renommé en
+`navigateur-v37.log.old` et un nouveau log commence.
+
+## v36 — Fix corruption VP8 violet
 
 **Cause prouvée** : au macrobloc skippé (`mb_no_skip_coeff=1`,
 encodeurs méthode 0/1/2), le reset des contextes d'entropie
@@ -345,7 +354,7 @@ restaurer, tirer l'ascenseur jusqu'en bas, remonter, changer de
 dossier pendant un décodage, fermer. Log attendu : workers démarrés,
 `watchdog` toutes les 5 s pendant le décodage, une ligne `perf`,
 aucune éviction avant ~1024 vignettes prêtes, fermeture journalisée.
-En cas de plantage : renvoyer `navigateur.log` complet, la ligne
+En cas de plantage : renvoyer `navigateur-v37.log` complet, la ligne
 `EXCEPTION` (ou le dernier `watchdog BLOQUE`) désigne le fichier.
 
 Limite honnête : v21 assemblée et liée sous Linux (NASM + ld mingw),
@@ -369,7 +378,7 @@ réutilisés par thread, cache lu en une `ReadFile` et écrit en une
 hex manuel, peinture partielle pendant le chargement (cellules sales
 seulement), EXIF 160 px acceptée jusqu'à 256 px de vignette.
 Instrumentation : µs/vignette et vignettes/s par voie
-(cache/exif/jpeg/png/gif/natif) dans `navigateur.log`.
+(cache/exif/jpeg/png/gif/natif) dans `navigateur-v37.log`.
 
 Verdict 200/s honnête : cache disque et EXIF sur SSD largement au-dessus ;
 JPEG 12 Mpx sans EXIF en première ouverture proche mais non garanti selon
@@ -436,7 +445,7 @@ pour charger sa grille. Molette = défilement, Ctrl+molette = taille des
 vignettes (64 à 256 px), clic = sélection, double-clic = ouvrir dans la
 visionneuse par défaut. Case « Noms » (nom sous chaque vignette). Voyant en
 bas à droite : orange clignotant pendant le travail, vert quand terminé.
-Journal `navigateur.log` à côté de l'exe, avec les mesures de performance ;
+Journal `navigateur-v37.log` à côté de l'exe, avec les mesures de performance ;
 en cas de plantage, renvoyez-le complet.
 
 ## Formats : 337 formats image distincts, 423 extensions (v6)
@@ -868,7 +877,7 @@ transferts) ; pas de M.2 natif, SATA III.
 - **Scan progressif** : grille affichée dès les premiers fichiers
   (rafraîchissement tous les 512 fichiers reconnus), compteurs
   progressifs, sans attendre la fin du scan sur un dossier énorme.
-- **Mesures** : journal `navigateur.log` = temps de scan, temps de premier
+- **Mesures** : journal `navigateur-v37.log` = temps de scan, temps de premier
   affichage, vignettes décodées par seconde, taille du cache RAM ;
   barre de statut = compteurs + temps de scan + vignettes/s.
 - **GPU** : choix assumé GDI double buffer plutôt que Direct2D COM en
@@ -889,7 +898,7 @@ dans le log, constante d'expansion d'arbre TVN_ITEMEXPANDINGA = -405.
 
 ## Limites honnêtes
 - Non exécuté sous Windows réel ici : assemblé NASM sans erreur, PE32+ GUI
-  vérifié, premier lancement = test. Renvoyez `navigateur.log` si ça plante.
+  vérifié, premier lancement = test. Renvoyez `navigateur-v37.log` si ça plante.
 - Chemins ANSI 260 caractères, 16 384 fichiers max par dossier scanné.
 - Voie S dépendante des providers/codecs installés ; sinon placeholder
   discret, jamais d'icône. Reconnaître 337 formats ≠ tous décodables
