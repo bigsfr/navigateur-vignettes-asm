@@ -1,10 +1,48 @@
-# Navigateur de vignettes — v55 (AVIF SCT + grain + GBR, sur v54 AVIF fusion, v53 PSP/SVG, v52 XCF, v51 rétro)
+# Navigateur de vignettes — v56 (JXL Modular, sur v55 AVIF SCT + grain + GBR, v54 AVIF fusion, v53 PSP/SVG, v52 XCF, v51 rétro)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell**, **sans aucune librairie de
 décodage** : tous les décodeurs sont maison.
 
-Log : `navigateur-v55.log`. Cache rendu **`RENDER_VERSION` 51**.
+Log : `navigateur-v56.log`. Cache rendu **`RENDER_VERSION` 52**.
+
+## Nouveautés v56
+
+- **Décodeur JPEG XL maison, sous-ensemble Modular** (`jxl.inc`
+  wrapper `DecodeJxlNative`, voie `L`, detail 71 ; seuls
+  `jxl_container.inc` + `jxl_modular.inc` + wrapper sont liés dans
+  l'exe). Conteneur ISOBMFF (`jxlc` contigu zéro copie, `jxlp`
+  réassemblé dans le work, métadonnées/`brob` ignorées, `jxll`
+  5/10) et codestream nu `FF 0A`, puis Modular 8 bits gris/RGB +
+  alpha non prémultiplié : arbre MA, prédicteurs gradient/weighted,
+  RCT, palette explicite, groupes 256, entropie ANS + prefix.
+  **21/21 cas du corpus Modular pixel-exacts (MAE = 0)** via le
+  wrapper intégré, conteneurs `jxlc`/`jxlp` (dont en-tête découpé
+  à 1 octet) pixel-exacts, `tests/jxl/test_v56.py` (suite par
+  défaut de `tests/run_tests.py`).
+- **Dispatch** : extension `.jxl`, signature conteneur complète
+  (12 o) hors extension, conteneur déguisé en `.jpg`. Le
+  codestream nu déguisé hors `.jxl` n'est **pas** routé (`FF 0A`,
+  2 octets, faux positifs) — décision documentée.
+- **Refus honnêtes, jamais de faux pixel** : VarDCT/XYB/YCbCr/ICC,
+  animation, preview, profondeur ≠ 8 bits (16 bits inclus),
+  orientation ≠ 1, LZ77 entropique, upsampling/crop/blending,
+  restauration gab/EPF active = retour 4, placeholder raison 7,
+  detail `71 | contexte<<8` (contexte 1–7 conteneur, 8
+  wrapper/budget, 16+detail Modular). `sample.jxl` réel (VarDCT
+  XYB 320×200) : refus propre retour 4, detail 4935 (contexte 19).
+  Limites Modular connues préservées en retour 0 raison 3 :
+  efforts 2/3 RGB/RGBA (detail Modular 13) et certains flux
+  multi-groupes (detail 1) — voir `RAPPORT-JXL-V56.md`.
+- `jxl_entropy.inc` (headers/entropie) et `jxl_vardct.inc`
+  (reconstruction depuis coefficients) restent des **sources
+  prouvées non liées** : aucun de leurs symboles n'est dans l'exe,
+  le VarDCT n'est pas décodé bout-en-bout.
+- Cache rendu 51 → **52**, fenêtre de lecture 52 seule : les
+  vignettes JXL (placeholder jusqu'ici) sont redécodées une fois.
+  Validation sur le PC Windows de Jerome encore à faire
+  (titre/log v56, cache 52, dossier JXL mixte nu/conteneur/
+  déguisé).
 
 ## Nouveautés v55
 
@@ -360,7 +398,7 @@ Log : `navigateur-v55.log`. Cache rendu **`RENDER_VERSION` 51**.
 
 ## Usage
 
-1. Lancer `navigateur-vignettes-v48.exe` (voir Compilation).
+1. Lancer `navigateur-vignettes-v56.exe` (voir Compilation).
 2. Choisir un dossier dans l'arbre à gauche : les vignettes du
    dossier s'affichent en grille, **non récursif**, sans tri.
 3. Molette : défilement ; **Ctrl+molette : zoom** des vignettes.
@@ -369,7 +407,7 @@ Log : `navigateur-v55.log`. Cache rendu **`RENDER_VERSION` 51**.
 5. Double-clic : ouvre le fichier dans l'application associée
    Windows — **sauf** extensions exécutables/scripts, refusées et
    journalisées (voir Sécurité).
-6. Journal : `navigateur-v53.log` à côté de l'exe (rotation à
+6. Journal : `navigateur-v56.log` à côté de l'exe (rotation à
    8 Mio vers `.log.old`) ; cache disque borné dans
    `cache-vignettes\`.
 
@@ -383,11 +421,13 @@ Log : `navigateur-v55.log`. Cache rendu **`RENDER_VERSION` 51**.
   WebP lossless (VP8L) et lossy (VP8 intra), SVG, ANI/ICO/CUR,
   EPS (aperçu TIFF DOS), TIFF, PCX, PSD/PDD/PSB, PSP, DXF,
   **JP2/J2K**, **AVIF (sous-ensemble contraint ci-dessus
-  uniquement)**, XBM/XPM, WBMP, RAS, SGI, XWD, HDR, DDS, PCD,
+  uniquement)**, **JXL Modular 8 bits (sous-ensemble v56
+  ci-dessus uniquement)**, XBM/XPM, WBMP, RAS, SGI, XWD, HDR,
+  DDS, PCD,
   PES, MNG, PICT…
 - **Reconnus sans décodeur** (placeholder, raison 7 au journal) :
-  notamment AVIF hors sous-ensemble v48 (0/27 du corpus réel),
-  JXL,
+  notamment AVIF hors sous-ensemble, JXL hors sous-ensemble
+  Modular v56 (VarDCT/XYB/animation/16 bits…),
   HEIC/HEIF, JPEG XR/LS et les formats rétro rares. Le bilan des
   placeholders par raison/détail est journalisé à chaque dossier.
 

@@ -1,11 +1,16 @@
 @echo off
-rem Navigateur de vignettes v55 - assembleur x64 Haswell uniquement
+rem Navigateur de vignettes v56 - assembleur x64 Haswell uniquement
 rem Decodage 100% natif maison : aucun gdiplus.dll.
 rem shell32 uniquement pour ShellExecute (double-clic, garde
 rem securite.inc anti-executable), pas pour decoder.
 rem ole32 uniquement pour le drag and drop source (OleInitialize,
 rem DoDragDrop), pas pour decoder : IDataObject/IDropSource maison,
 rem CF_HDROP, effet copie uniquement.
+rem v56 : JXL Modular maison (jxl.inc wrapper voie L detail 71 +
+rem jxl_container.inc nu/jxlc/jxlp reassemble + jxl_modular.inc seuls
+rem lies ; jxl_entropy.inc/jxl_vardct.inc sources prouvees NON liees,
+rem VarDCT/XYB/animation/16 bits refus retour 4 raison 7), cache
+rem rendu 52, log navigateur-v56.log. RAPPORT-JXL-V56.md
 rem v55 : AVIF fusion SCT (palette + intra block copy) + film
 rem grain synthesis 7.18 + matrice identite GBR conforme
 rem (cp=1/tc=13/mc=0/plein/444), MAE=0 vs dav1d, corpus reel
@@ -50,7 +55,7 @@ setlocal
 cd /d "%~dp0"
 if not defined NASM set "NASM=nasm"
 if not defined GOLINK set "GOLINK=golink"
-set "TARGET=navigateur-vignettes-v55.exe"
+set "TARGET=navigateur-vignettes-v56.exe"
 if "%NASM%"=="nasm" where nasm >nul 2>nul
 if errorlevel 1 goto :err_nasm
 if "%GOLINK%"=="golink" where golink >nul 2>nul
