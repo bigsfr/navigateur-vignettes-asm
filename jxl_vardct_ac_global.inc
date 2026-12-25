@@ -79,7 +79,11 @@ JxlVAcGlobal:
     mov rcx,rbx
     lea rdx,[rsp+64]
     mov r8d,8
+%ifdef JXL_AC_PERM_EXPERIMENT
+    call JxlVTocHistograms      ; corrected shared permutation grammar
+%else
     call JxlE_ReadEntropyHeader
+%endif
     test eax,eax
     jnz .done
     mov rcx,rbx

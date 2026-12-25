@@ -16,9 +16,25 @@
 ; (pair_count each), sharpness (block_count). Raw syntax, not pixels.
 section .text
 JxlVdcGroup:
+    mov r9d,1
+    xor r8d,r8d
     xor edx,edx
     jmp JxlVdcGroupCore
 JxlVdcAcMetadata:
+    mov r9d,1
+    xor r8d,r8d
+    mov edx,1
+    jmp JxlVdcGroupCore
+; DC group only, indexed stream id. Existing entry points untouched.
+JxlVdcGroupIndexed:
+    mov r9d,1
+    mov r8d,edx
+    xor edx,edx
+    jmp JxlVdcGroupCore
+; Indexed DC + AC metadata, edx group id, r8d number of DC groups.
+JxlVdcAcMetadataIndexed:
+    mov r9d,r8d
+    mov r8d,edx
     mov edx,1
 JxlVdcGroupCore:
     push rbx
@@ -31,6 +47,10 @@ JxlVdcGroupCore:
     push r15
     sub rsp,72
     mov [rsp+32],edx
+    mov [rsp+56],r8d
+    mov [rsp+60],r9d
+    cmp r8d,15
+    ja .arg
     xor eax,eax
     mov rbp,rcx
     test rbp,rbp
@@ -39,6 +59,12 @@ JxlVdcGroupCore:
     mov [rbp+88],rax
     cmp dword [rsp+32],0
     je .base_args
+    cmp r9d,1
+    jb .arg
+    cmp r9d,16
+    ja .arg
+    cmp r8d,r9d
+    jae .arg
     mov [rbp+112],rax
     mov [rbp+120],rax
     cmp qword [rbp+96],0
@@ -128,7 +154,9 @@ JxlVdcGroupCore:
     call JxlM_Bits
     mov [rbp+80],eax
     mov dword [rbx+JM_INITCNT],3
-    mov dword [rbx+JM_DSSID],1
+    mov eax,[rsp+56]
+    inc eax
+    mov [rbx+JM_DSSID],eax
     lea rdi,[rbx+JM_INIT]
     mov ecx,3
 .channels:
@@ -213,9 +241,12 @@ JxlVdcGroupCore:
     mov [rsp+52],eax
     cmp rax,[rbp+104]
     ja .fail
-    ; ACMetadata stream id = 1+2*num_dc_groups+group_id = 3.
+    ; ACMetadata stream id = 1+2*num_dc_groups+group_id.
     mov dword [rbx+JM_INITCNT],4
-    mov dword [rbx+JM_DSSID],3
+    mov eax,[rsp+60]
+    lea eax,[rax*2+1]
+    add eax,[rsp+56]
+    mov [rbx+JM_DSSID],eax
     lea rdi,[rbx+JM_INIT]
     xor eax,eax
     mov ecx,32
