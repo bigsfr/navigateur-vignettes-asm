@@ -101,7 +101,7 @@ class XcfBuilder:
         else:
             head = b"gimp xcf v%03d\0" % self.version
         head += struct.pack(">III", self.w, self.h, self.img_type)
-        if self.version >= 11:
+        if self.version >= 4:
             head += struct.pack(">I", self.precision)
         props = [(17, bytes([self.compression]))]
         if self.palette:
@@ -112,9 +112,9 @@ class XcfBuilder:
         head += b"\0" * ptr_size * (len(self.layers) + 2)
         body = bytearray(head)
         layer_offs = []
-        bytes_chan = {100:1,150:1,200:2,250:2,300:4,350:4,400:2,450:2,
-                      500:4,550:4,600:8,650:8}[self.precision] \
-            if self.version >= 11 else 1
+        bytes_chan = {100:1,150:1,200:2,250:2,300:4,350:4,500:2,550:2,
+                      600:4,650:4,700:8,750:8}[self.precision] \
+            if self.version >= 4 else 1
         chans = {0:3,1:4,2:1,3:2,4:1,5:2}
         for lay in self.layers:
             layer_offs.append(len(body))
@@ -240,13 +240,13 @@ def main():
     exp = composite(8, 4, [([(100,100,100,255)] * 32, 8, 4, 128, (0,0), None),
                            (idx_rgba, 8, 4, 255, (0,0), None)])
     check("invisible+indexe+gris", b.build(), exp)
-    # 3. float precision 500, compression aucune
+    # 3. float precision 600, compression aucune
     px = []
     for i in range(16):
         px.append(struct.pack(">ffff", 1.0, 0.5, 0.0, 1.0))
     # pixels comme tuples d'octets bpp=16
     px = [tuple(p) for p in px]
-    b = XcfBuilder(4, 4, precision=500, compression=0)
+    b = XcfBuilder(4, 4, precision=600, compression=0)
     b.add_layer(4, 4, 1, px)
     exp = composite(4, 4, [([(255, 128, 0, 255)] * 16, 4, 4, 255, (0,0), None)])
     check("float aucune compression", b.build(), exp)

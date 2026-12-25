@@ -7,7 +7,8 @@
 ;
 ; Couverture :
 ; - versions "file" (v0) a v012+ ; pointeurs 32 bits avant v11,
-;   64 bits a partir de v11 ; precision lue a partir de v11.
+;   64 bits a partir de v11 ; precision lue a partir de v4
+;   (table moderne >=v7, variantes v4/v5-6).
 ; - calques RGB/RGBA/gris/gris+alpha/indexe/indexe+alpha, palette
 ;   PROP_COLORMAP, offsets, visibilite, opacite entiere et flottante,
 ;   masque de calque si PROP_APPLY_MASK, hierarchie niveau 0,
@@ -381,8 +382,9 @@ DecodeXcfNative:
     XCFM_U32BE eax,rsi
     mov [rbp-48],rax
     add rsi,4
-    mov qword [rbp-56],100  ; u8 par defaut avant v11
-    cmp r12,11
+    mov qword [rbp-56],150  ; u8 gamma par defaut avant v4
+    mov [rbp-440],r12       ; version XCF
+    cmp r12,4
     jb .noprec
     cmp qword [rbp-16],30
     jb .fail
@@ -409,8 +411,48 @@ DecodeXcfNative:
     mov eax,[rbp-40]
     mov [rcx+INF_SRCH],eax
     mov [rcx+INF_OUTH],eax
-    ; precision -> bytesChan/kind
+    ; precision -> bytesChan/kind (table GIMP >=7 ; variantes v4/v5-6)
     mov rax,[rbp-56]
+    cmp qword [rbp-440],7
+    jae .prec_modern
+    cmp qword [rbp-440],4
+    je .prec_v4
+    ; v5/6 : entiers comme moderne, float 400/450 half, 500/550 float32
+    cmp rax,400
+    je .prec_half
+    cmp rax,450
+    je .prec_half
+    cmp rax,500
+    je .prec_float
+    cmp rax,550
+    je .prec_float
+    jmp .prec_int
+.prec_v4:
+    cmp rax,0
+    je .prec_u8
+    cmp rax,1
+    je .prec_u16
+    cmp rax,2
+    je .prec_u32
+    cmp rax,3
+    je .prec_half
+    cmp rax,4
+    je .prec_float
+    jmp .unsupported
+.prec_modern:
+    cmp rax,500
+    je .prec_half
+    cmp rax,550
+    je .prec_half
+    cmp rax,600
+    je .prec_float
+    cmp rax,650
+    je .prec_float
+    cmp rax,700
+    je .prec_double
+    cmp rax,750
+    je .prec_double
+.prec_int:
     cmp rax,100
     je .prec_u8
     cmp rax,150
@@ -423,18 +465,6 @@ DecodeXcfNative:
     je .prec_u32
     cmp rax,350
     je .prec_u32
-    cmp rax,400
-    je .prec_half
-    cmp rax,450
-    je .prec_half
-    cmp rax,500
-    je .prec_float
-    cmp rax,550
-    je .prec_float
-    cmp rax,600
-    je .prec_double
-    cmp rax,650
-    je .prec_double
     jmp .unsupported
 .prec_u8:
     mov qword [rbp-176],1
@@ -557,6 +587,18 @@ DecodeXcfNative:
     jc .fail
     test rax,rax
     jnz .chanptrs
+    cmp qword [rbp-440],18
+    jb .pathsdone
+    mov qword [rbp-432],0
+.pathptrs:
+    inc qword [rbp-432]
+    cmp qword [rbp-432],1024
+    ja .fail
+    call XcfReadPtr
+    jc .fail
+    test rax,rax
+    jnz .pathptrs
+.pathsdone:
     ; zero sortie (premultiplie transparent)
     mov rdi,[rbp-112]
     mov rax,[rbp-32]
