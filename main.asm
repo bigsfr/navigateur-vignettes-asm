@@ -447,6 +447,7 @@ szFmtTreeRoots db "arbre : controle cree, %u lecteurs racines inseres",13,10,0
 szFmtTreeErr db "arbre : ECHEC creation controle SysTreeView32 code=%u",13,10,0
 szFmtExpand db "arbre expansion : %s -> %u sous-dossiers",13,10,0
 szFmtStatus db "%u fichiers | %u vignettes pretes | %u echecs | scan %u ms | %u vignettes/s | dossier : %s",0
+szFmtStatusLimit db "LIMITE : %u fichiers affiches, %u ignores | %u vignettes pretes | %u echecs",0
 szFmtStatusBlocked db "BLOQUE : aucun progres, %u worker(s) coinces, voyant rouge fixe (voir le log navigateur-",APP_VERSION,".log) | %u fichiers | %u vignettes pretes | %u echecs | dossier : %s",0
 szFmtFail db "echec vignette (placeholder) : %s route=%c taille=%u raison=%u erreur=%u src=%ux%u sig=%08X detail=%u/0x%08X diag=%u/%u (raisons 1=ouverture 2=signature 3=decodeur 4=buffer 5=vignette 6=lecture 7=sans decodeur ; detail=sous-code|contexte<<8, sous-codes au bilan raison3)",13,10,0
 szCacheDirName db "cache-vignettes\",0
@@ -11766,6 +11767,21 @@ UpdateStatus:
     call wsprintfA
     jmp .show
 .normal:
+    cmp dword [droppedCount],0
+    je .full
+    ; Erreur de capacite visible en tete, prioritaire sur les mesures
+    ; de vitesse. Le statut BLOQUE conserve sa priorite.
+    lea rcx,[rbp-512]
+    lea rdx,[szFmtStatusLimit]
+    mov r8d,[count]
+    mov r9d,[droppedCount]
+    mov eax,[readyCount]
+    mov [rsp+32],rax
+    mov eax,[failCount]
+    mov [rsp+40],rax
+    call wsprintfA
+    jmp .show
+.full:
     lea rcx,[rbp-512]
     lea rdx,[szFmtStatus]
     mov r8d,[count]
