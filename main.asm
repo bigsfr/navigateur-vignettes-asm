@@ -3042,6 +3042,39 @@ MakeThumb:
     ; sx=((2x+1)*sw)/(2*tw) borne, idem y. Aucun melange :
     ; upscale entier = blocs kxk nets, downscale = aliasing
     ; assume pixel art. Alpha copie tel quel.
+    ; Meme table X que le bilineaire : 256 dwords max.
+    ; Precalcul des centres une seule fois (y reste independant).
+    ; DDA entier exact : q,r pour (2*x+1)*sw/(2*tw),
+    ; deux divisions initiales, puis ajout avec retenue.
+    mov rdi,[rbp-32]
+    shl rdi,1
+    mov rax,[rbp-16]
+    xor edx,edx
+    div rdi
+    mov r8,rax                   ; q initial
+    mov r9,rdx                   ; r initial
+    mov rax,[rbp-16]
+    shl rax,1
+    xor edx,edx
+    div rdi
+    mov r10,rax                  ; q du pas
+    mov rsi,rdx                  ; r du pas
+    lea rcx,[rbp-4096]
+    xor r11d,r11d
+.nnxtab:
+    cmp r11,[rbp-32]
+    jae .nnxtabdone
+    mov [rcx+r11*4],r8d
+    add r8,r10
+    add r9,rsi
+    cmp r9,rdi
+    jb .nnxnocarry
+    sub r9,rdi
+    inc r8
+.nnxnocarry:
+    inc r11
+    jmp .nnxtab
+.nnxtabdone:
     xor r10d,r10d                 ; y dst
 .nny:
     cmp r10,[rbp-40]
@@ -3069,18 +3102,8 @@ MakeThumb:
 .nnx:
     cmp r11,[rbp-32]
     jae .nnxdone
-    mov rax,r11
-    lea rax,[rax*2+1]
-    imul rax,[rbp-16]
-    mov rcx,[rbp-32]
-    lea rcx,[rcx*2]
-    xor edx,edx
-    div rcx
-    cmp rax,[rbp-16]
-    jb .nnsx
-    mov rax,[rbp-16]
-    dec rax
-.nnsx:
+    lea rdx,[rbp-4096]
+    mov eax,[rdx+r11*4]
     mov eax,[r8+rax*4]
     mov [r9+r11*4],eax
     inc r11
