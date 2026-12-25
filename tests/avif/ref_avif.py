@@ -161,7 +161,8 @@ class Parser:
             lf_sharpness=0, lf_delta_enabled=0, lf_delta_update=0,
             lf_ref_deltas=[1,0,0,0,-1,0,-1,-1], lf_mode_deltas=[0,0],
             delta_q_res=0, delta_lf_present=0, delta_lf_res=0,
-            delta_lf_multi=0,
+            delta_lf_multi=0, lr_type=[0,0,0], uses_lr=0,
+            lr_unit_shift=0, lr_uv_shift=0, lr_unit_size=[64,64,64],
             enable_superres=0, film_grain_present=0, apply_grain=0,
             seg_enabled=0, delta_q_present=0, tx_mode=0, reference_select=0,
             skip_mode_present=0, allow_warped=0, reduced_tx_set=0,
@@ -907,6 +908,7 @@ class Parser:
         r['delta_lf_res'] = 0
         r['delta_lf_multi'] = 0
         if r['base_q'] > 0:
+            r['delta_q_bitpos'] = (r['item_off'] + r.get('_frame_item_rel', 0)) * 8 + br.pos
             r['delta_q_present'] = br.f(1)
             if r['delta_q_present']:
                 r['delta_q_res'] = br.f(2)
@@ -1174,24 +1176,44 @@ class Parser:
                 r['cdef_strengths'].append((pri, 4 if sec == 3 else sec))
 
     def lr(self, br):
+        # lr_params spec 5.9.20 : FrameRestorationType remappe
+        # {0:NONE, 1:SWITCHABLE(3), 2:WIENER(1), 3:SGRPROJ(2)},
+        # LoopRestorationSize[0] = 256 >> (2 - lr_unit_shift),
+        # chroma >> lr_uv_shift. Valeurs exposees pour les tests v51.
         r, s = self.r, self.seq
+        r['lr_type'] = [0, 0, 0]
+        r['uses_lr'] = 0
+        r['lr_unit_shift'] = 0
+        r['lr_uv_shift'] = 0
+        r['lr_unit_size'] = [64, 64, 64]
         if r['all_lossless'] or r['allow_intrabc'] or not s['enable_restoration']:
             return
+        r['lr_bitpos'] = (r['item_off'] + r.get('_frame_item_rel', 0)) * 8 + br.pos
+        remap = [0, 3, 1, 2]
         uses_lr = uses_chroma = 0
         for i in range(s['num_planes']):
-            lr_type = br.f(2)
+            lr_type = remap[br.f(2)]
+            r['lr_type'][i] = lr_type
             if lr_type != 0:
                 uses_lr = 1
                 if i > 0:
                     uses_chroma = 1
+        r['uses_lr'] = uses_lr
         if uses_lr:
             if s['use128']:
-                br.f(1)
+                shift = br.f(1) + 1
             else:
-                if br.f(1):
-                    br.f(1)
+                shift = br.f(1)
+                if shift:
+                    shift += br.f(1)
+            r['lr_unit_shift'] = shift
+            uv_shift = 0
             if s['subsx'] and s['subsy'] and uses_chroma:
-                br.f(1)
+                uv_shift = br.f(1)
+            r['lr_uv_shift'] = uv_shift
+            size0 = 256 >> (2 - shift)
+            r['lr_unit_size'] = [size0, size0 >> uv_shift,
+                                 size0 >> uv_shift]
 
     def film_grain(self, br, showable):
         r, s = self.r, self.seq

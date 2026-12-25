@@ -1210,7 +1210,42 @@ A3_CDF_FINTRA:                  ; Default_Filter_Intra_Cdf[22][3]
 %define A3_CDFLEN_FIMODE 6
 A3_CDF_FIMODE:                  ; Default_Filter_Intra_Mode_Cdf[6]
     dw 8949,12776,17211,29558,32768,0
-%define A3_CDF_TOTAL_BYTES 11242
+%define A3_CDFOFF_DELTAQ 11242
+%define A3_CDFLEN_DELTAQ 5
+A3_CDF_DELTAQ:                  ; Default_Delta_Q_Cdf[DELTA_Q_SMALL+2], v51
+    dw 28160,32120,32677,32768,0
+%define A3_CDFOFF_DELTALF 11252
+%define A3_CDFLEN_DELTALF 5
+A3_CDF_DELTALF:                 ; Default_Delta_Lf_Cdf[DELTA_LF_SMALL+2], v51
+    dw 28160,32120,32677,32768,0
+%define A3_CDFOFF_DELTALFM 11262
+%define A3_CDFLEN_DELTALFM 20
+A3_CDF_DELTALFM:                ; DeltaLFMultiCdf[FRAME_LF_COUNT] (4 copies), v51
+    dw 28160,32120,32677,32768,0,28160,32120,32677,32768,0
+    dw 28160,32120,32677,32768,0,28160,32120,32677,32768,0
+%define A3_CDFOFF_USEWIENER 11302
+%define A3_CDFLEN_USEWIENER 3
+A3_CDF_USEWIENER:               ; Default_Use_Wiener_Cdf[3], v51
+    dw 11570,32768,0
+%define A3_CDFOFF_USESGR 11308
+%define A3_CDFLEN_USESGR 3
+A3_CDF_USESGR:                  ; Default_Use_Sgrproj_Cdf[3], v51
+    dw 16855,32768,0
+%define A3_CDFOFF_RESTYPE 11314
+%define A3_CDFLEN_RESTYPE 4
+A3_CDF_RESTYPE:                 ; Default_Restoration_Type_Cdf[4], v51
+    dw 9413,22581,32768,0
+; v51 chantier C : Default_Partition_W128_Cdf[4][9] (spec 9.3, bsl=5,
+; 8 symboles : pas de HORZ_4/VERT_4 en 128x128). Ajoute en fin de zone
+; CDF pour ne pas deplacer les offsets existants.
+%define A3_CDFOFF_PART128 11322 ; v51 fusion : apres CDF LR/delta (11242..11321)
+%define A3_CDFLEN_PART128 36
+A3_CDF_PART128:
+    dw 27899,28219,28529,32484,32539,32619,32639,32768,0
+    dw 6607,6990,8268,32060,32219,32338,32371,32768,0
+    dw 5429,6676,7122,32027,32227,32531,32582,32768,0
+    dw 711,966,1172,32448,32538,32617,32664,32768,0
+%define A3_CDF_TOTAL_BYTES 11394 ; 11242 + 80 (LR/delta) + 72 (PART128)
 A3_MI_W_LOG2:
     db 0,0,1,1,1,2,2,2,3,3,3,4,4,4,5,5,0,2,1,3,2,4
 A3_MI_H_LOG2:

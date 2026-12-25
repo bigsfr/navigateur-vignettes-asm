@@ -132,7 +132,7 @@ def main():
         assert r['bgra'] == ref_bgra(fi_mod.ffmpeg_yuv(p), *r['src']), 'BGRA'
         print(f'  {os.path.basename(p)}: wrapper code=1 BGRA exact')
 
-        print('== CDEF/deblock v50 exact + negatif restoration ==')
+        print('== CDEF/deblock v50 exact + restoration v51 ==')
         p = fi_mod.encode(tmp, 'comb_cdef', 'sinus', 128, 96, 15,
                           COMB_FULL.replace('enable-cdef=0',
                                             'enable-cdef=1'), amp=10)
@@ -153,8 +153,8 @@ def main():
                                                 'enable-restoration=1'))]:
             p = fi_mod.encode(tmp, name, 'sinus', 128, 96, 15, opts, amp=10)
             code, w, h, yuv, trace = fi_mod.run_asm(exe, p, tmp)
-            print(f'{name}: code={code} (refus attendu)')
-            assert code == 1, (name, code)
+            print(f'{name}: code={code} (v51 restoration acceptee)')
+            assert code == 0 and yuv == fi_mod.ffmpeg_yuv(p), (name, code)
 
         print('== corpus reel 27 (wrapper) : debloques mesures ==')
         dec = ref = 0

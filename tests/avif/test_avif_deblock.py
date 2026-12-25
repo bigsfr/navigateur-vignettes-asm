@@ -457,7 +457,7 @@ def main():
                     'yuv420p'
                 check_file(exe, p, tmp, pix=pix)
 
-        print('== CDEF+deblock exact v50, negatifs resto/delta_lf ==')
+        print('== CDEF+deblock exact v50, resto/delta_lf v51 ==')
         p = fi_mod.encode(tmp, 'pos_cdef', 'sinus', 128, 96, 15,
                           LF_ON.replace('enable-cdef=0',
                                         'enable-cdef=1'), amp=10)
@@ -481,7 +481,8 @@ def main():
                   f"cdef_en={r['enable_cdef']} "
                   f"forces={r['cdef_strengths']} "
                   f"resto={r['enable_restoration']}")
-            assert code == 1, (name, code)
+            assert code == 0 and yuv == fi_mod.ffmpeg_yuv(p), \
+                (name, code)  # v51 : restoration acceptee
         # delta_lf_present=1 par chirurgie sur deltaq-mode=2
         p = fi_mod.encode(tmp, 'dq2', 'sinus', 128, 96, 35,
                           LF_ON + ':deltaq-mode=2', amp=10)
@@ -502,7 +503,8 @@ def main():
               f"res={r['delta_lf_res']} multi={r['delta_lf_multi']}")
         assert r['delta_lf_present'] == 1 and r['delta_lf_res'] == 2 \
             and r['delta_lf_multi'] == 1
-        assert code == 1, ('delta_lf accepte a tort', code)
+        assert code == 0 and yuv == fi_mod.ffmpeg_yuv(p), \
+            ('delta_lf v51 MAE', code)
 
         print('== corpus reel 27 : debloques mesures ==')
         dec = ref = 0
@@ -513,8 +515,22 @@ def main():
             if code == 0:
                 dec += 1
                 r = parse_avif(open(p, 'rb').read())[0]
-                pix = 'gray' if r['mono'] else 'yuv420p'
+                # v51 : pix natif + reduction octets du harnais
+                pix = {(0, 8): 'gray', (0, 10): 'gray10le',
+                       (0, 12): 'gray12le', (1, 8): 'yuv420p',
+                       (1, 10): 'yuv420p10le', (1, 12): 'yuv420p12le',
+                       (2, 8): 'yuv422p', (2, 10): 'yuv422p10le',
+                       (2, 12): 'yuv422p12le', (3, 8): 'yuv444p',
+                       (3, 10): 'yuv444p10le',
+                       (3, 12): 'yuv444p12le'}[(r['chroma'],
+                                                r['depth'])]
                 refy = fi_mod.ffmpeg_yuv(p, pix)
+                if r['depth'] > 8:
+                    import struct as _st
+                    sh = r['depth'] - 8
+                    refy = bytes((v + (1 << (sh - 1))) >> sh
+                                 for v in _st.unpack(
+                                     '<%dH' % (len(refy) // 2), refy))
                 mae = sum(abs(a - b) for a, b in zip(yuv, refy)) / \
                     len(refy)
                 print(f'  {os.path.basename(p)}: DECODE MAE={mae} '

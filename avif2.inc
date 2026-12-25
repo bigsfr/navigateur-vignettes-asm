@@ -45,19 +45,21 @@
 %define EC_STATE_SIZE 64
 
 ; ---- Masque Avif2Coverage (bits) ----
-%define AV2_BLK_DEPTH      1        ; depth != 8
-%define AV2_BLK_CHROMA     2        ; chroma ni mono ni 4:2:0
+%define AV2_BLK_DEPTH      1        ; depth hors {8,10,12} (v51)
+%define AV2_BLK_CHROMA     2        ; chroma 4:4:0/invalide, combinaison
+                                    ; profil invalide, matrice identite
+                                    ; GBR (v51 ; 422/444 acceptes)
 %define AV2_BLK_NOTKEY     4        ; pas keyframe intra montree / show_existing
-%define AV2_BLK_TILES      8        ; tuiles != 1x1 ou non localisees
+%define AV2_BLK_TILES      8        ; tuiles non localisees ou total > 32 (v51 multi-tuiles accepte)
 %define AV2_BLK_SUPERRES   16       ; superres actif
 %define AV2_BLK_GRAIN      32       ; film grain a appliquer
 %define AV2_BLK_SEG        64       ; segmentation active
 %define AV2_BLK_CDEF       128      ; historique : CDEF accepte v50, bit jamais pose
-%define AV2_BLK_LR         256      ; loop restoration utilisee
+%define AV2_BLK_LR         256      ; historique : restoration acceptee v51, bit jamais pose
 %define AV2_BLK_DEBLOCK    512      ; historique : deblock accepte v50, bit jamais pose
-%define AV2_BLK_DELTA_LF   131072   ; delta_lf_present (syntaxe par bloc non implementee)
+%define AV2_BLK_DELTA_LF   131072   ; historique : delta_lf accepte v51, bit jamais pose
 %define AV2_BLK_SCT        1024     ; screen content tools (palette/intrabc)
-%define AV2_BLK_ALPHA      2048     ; item alpha present (non compose)
+%define AV2_BLK_ALPHA      2048     ; historique : alpha compose v51, bit jamais pose
 %define AV2_BLK_QMATRIX    4096     ; qmatrix utilisee
 %define AV2_BLK_RENDER     8192     ; render != frame (resize)
 %define AV2_BLK_DIMS       16384    ; dimensions nulles ou > 16384
@@ -407,11 +409,16 @@ Av1EcExitCheck:
 ; ============================================================================
 ; Porte de couverture phase 2.
 ; Avif2Coverage(rcx=info phase1 4096 o) -> eax masque AV2_BLK_*.
-; 0 = fichier dans le sous-ensemble vise (8 bits, mono/420, keyframe,
-; 1 tuile, sans superres/grain/seg/LR/SCT/alpha/qmatrix/
-; resize/intrabc/delta-lf ; filter-intra, intra-edge-filter (v49),
-; CDEF et deblocking loop filter (v50) acceptes ; restoration
-; refusee, delta_lf refuse (bit 131072).
+; 0 = fichier dans le sous-ensemble vise (v51 fusion : 8/10/12
+; bits, mono/420/422/444 selon profil 0/1/2, keyframe, multi-
+; tuiles <=32 localisees, SB64/128, lossless, alpha compose par
+; le wrapper, sans superres/grain/seg/SCT/qmatrix/resize/intrabc ;
+; filter-intra, intra-edge-filter (v49), CDEF et deblocking (v50),
+; loop restoration et delta_q/delta_lf (v51) acceptes, bits
+; 128/256/512/2048/131072 jamais poses ; 4:4:0 et matrice
+; identite GBR refuses (bit chroma). Alpha hors sous-ensemble
+; (non mono/8 bits/dims differentes) refuse par le wrapper, jamais
+; ignore : ce masque ne le signale plus.
 ; ============================================================================
 Avif2Coverage:
     push rbx
@@ -419,13 +426,55 @@ Avif2Coverage:
     xor eax,eax
     cmp dword [rbx+AV_DEPTH],8
     je .c1
+    cmp dword [rbx+AV_DEPTH],10
+    je .c1
+    cmp dword [rbx+AV_DEPTH],12
+    je .c1
     or eax,AV2_BLK_DEPTH
 .c1:
+    ; chroma/profil/profondeur (v51) : mono/420/422/444 valides selon
+    ; profil ; 440 (code 4), combinaison invalide et GBR bloques.
+    cmp dword [rbx+AV_MONO],0
+    jne .mcok                   ; mono (dont alpha) : mc sans objet
+    cmp dword [rbx+AV_MC],0
+    je .chromablk               ; matrice identite GBR
+.mcok:
+    cmp dword [rbx+AV_PROFILE],2
+    ja .chromablk
+    cmp dword [rbx+AV_MONO],0
+    jne .mono
     mov ecx,[rbx+AV_CHROMA]
-    cmp ecx,0
-    je .c2
     cmp ecx,1
+    jb .chromablk               ; code 0 sans mono = incoherent
+    cmp ecx,3
+    ja .chromablk               ; 440 et au-dela
+    cmp dword [rbx+AV_PROFILE],0
+    je .p0
+    cmp dword [rbx+AV_PROFILE],1
+    je .p1
+    ; profil 2 : 422 (8/10/12), 420/444 en 12 bits seulement
+    cmp ecx,2
     je .c2
+    cmp dword [rbx+AV_DEPTH],12
+    je .c2
+    jmp .chromablk
+.p0:
+    cmp ecx,1
+    jne .chromablk
+    cmp dword [rbx+AV_DEPTH],12
+    je .chromablk
+    jmp .c2
+.p1:
+    cmp ecx,3
+    jne .chromablk
+    cmp dword [rbx+AV_DEPTH],12
+    je .chromablk
+    jmp .c2
+.mono:
+    cmp dword [rbx+AV_PROFILE],1
+    je .chromablk
+    jmp .c2
+.chromablk:
     or eax,AV2_BLK_CHROMA
 .c2:
     cmp dword [rbx+AV_FRAME_TYPE],0
@@ -439,11 +488,20 @@ Avif2Coverage:
 .notkey:
     or eax,AV2_BLK_NOTKEY
 .c3:
+    ; v51 : multi-tuiles accepte, table info = 32 tuiles max
     cmp dword [rbx+AV_TILE_COLS],1
-    jne .tiles
+    jb .tiles
+    cmp dword [rbx+AV_TILE_COLS],64
+    ja .tiles
     cmp dword [rbx+AV_TILE_ROWS],1
-    jne .tiles
-    cmp dword [rbx+AV_TILES_LOCATED],1
+    jb .tiles
+    cmp dword [rbx+AV_TILE_ROWS],64
+    ja .tiles
+    mov ecx,[rbx+AV_TILE_COLS]
+    imul ecx,[rbx+AV_TILE_ROWS]
+    cmp ecx,32
+    ja .tiles
+    cmp [rbx+AV_TILES_LOCATED],ecx
     je .c4
 .tiles:
     or eax,AV2_BLK_TILES
@@ -464,23 +522,19 @@ Avif2Coverage:
     ; aucun blocage pose ici, bit 128 jamais pose. Deblock (c9)
     ; accepte aussi v50.
 .c8:
-    cmp dword [rbx+AV_USES_LR],0
-    je .c9
-    or eax,AV2_BLK_LR
+    ; v51 : loop restoration acceptee (read_lr + filtre 7.17 dans
+    ; avif3.inc), bit 256 jamais pose, meme si UsesLr.
 .c9:
     ; v50 : loop filter (deblocking) accepte, aucun blocage pose ici.
-    ; delta_lf par bloc refuse explicitement (bit dedie).
-    cmp dword [rbx+AV_DELTA_LF_PRESENT],0
-    je .c10
-    or eax,AV2_BLK_DELTA_LF
+    ; v51 : delta_q/delta_lf par superbloc acceptes (read_delta_qindex
+    ; + read_delta_lf), bit 131072 jamais pose.
 .c10:
     cmp dword [rbx+AV_ALLOW_SCT],0
     je .c11
     or eax,AV2_BLK_SCT
 .c11:
-    cmp dword [rbx+AV_ALPHA_ID],0
-    je .c12
-    or eax,AV2_BLK_ALPHA
+    ; v51 : alpha accepte (decode mono + composition BGRA wrapper),
+    ; aucun blocage pose ici, bit 2048 jamais pose.
 .c12:
     cmp dword [rbx+AV_USING_QMATRIX],0
     je .c13
@@ -509,8 +563,8 @@ Avif2Coverage:
     or eax,AV2_BLK_DIMS
 .c15:
     ; v49 : enable_filter_intra (bit0) et enable_intra_edge_filter
-    ; (bit1) acceptes, aucun blocage pose ici. CDEF (c7) et
-    ; deblock (c9) acceptes v50, delta_lf refuse.
+    ; (bit1) acceptes, aucun blocage pose ici. CDEF (c7), deblock
+    ; (c9), restoration (c8) et delta_q/delta_lf acceptes v50/v51.
 .c16:
     cmp dword [rbx+AV_ALLOW_INTRABC],0
     je .done
@@ -883,132 +937,118 @@ Av1InvIdentity:
     pop rbx
     ret
 
-; Av1InvWht4(rcx=coeffs i32[16] ligne-major, edx=shift) en place.
-; Walsh-Hadamard inverse 4x4 spec 7.13.2.10 (lossless) : papillons
-; lignes puis colonnes, chaque etape (a+b, a-b), decalage final Round2.
-; Le shift total spec pour 4x4 lossless est fourni par l'appelant.
+; Av1InvWht4(rcx=coeffs i32[16] ligne-major, edx=shift ligne,
+; r8d=clamp hi entre passes) en place. Clamp spec 7.13.3 :
+; Clip3(-(1<<(colClampRange-1)), (1<<(colClampRange-1))-1, .) avec
+; colClampRange = Max(BitDepth+6,16) : hi=32767 (8/10 bits),
+; hi=131071 (12 bits, v51 fusion).
+; Walsh-Hadamard inverse 4x4 spec 7.13.2.10 + 7.13.3 (lossless) :
+; 1D : a=T0>>s, c=T1>>s, d=T2>>s, b=T3>>s ; a+=c ; d-=b ;
+; e=(a-d)>>1 ; b=e-b ; c=e-c ; a-=b ; d+=c ; T=[a,b,c,d].
+; Lignes avec s=edx (spec : 2), clamp intermediaire +-32768
+; (colClampRange=16 a 8 bits), colonnes avec s=0. Aucun Round2
+; final (rowShift=colShift=0 en lossless). Prouve MAE=0 v51 sur
+; corpus lossless libaom reel + genere (const/gradient/bruit/420).
 Av1InvWht4:
     push rbx
     push rsi
+    push rdi
     test rcx,rcx
     jz .bad
     cmp edx,15
     ja .bad
     mov rbx,rcx
-    mov esi,edx
-    ; lignes : pour chaque ligne r, indices 4r..4r+3
-    xor ecx,ecx                 ; r
+    mov esi,edx                 ; shift ligne
+    push r8                     ; clamp hi (r8 ecrase par les lignes)
+    xor edi,edi                 ; r
 .row:
-    cmp ecx,4
-    jae .cols
-    mov edx,ecx
+    cmp edi,4
+    jae .clamp
+    mov edx,edi
     shl edx,2                   ; base
     mov eax,[rbx+rdx*4]
+    mov ecx,esi
+    sar eax,cl                  ; x0
     mov r8d,[rbx+rdx*4+4]
+    mov ecx,esi
+    sar r8d,cl                  ; x1 = c
     mov r9d,[rbx+rdx*4+8]
+    mov ecx,esi
+    sar r9d,cl                  ; x2
     mov r10d,[rbx+rdx*4+12]
-    lea r11d,[rax+r8]
-    mov eax,eax
-    sub eax,r8d                 ; a0-a1 dans eax (temporaire)
-    ; ordre spec WHT : [x0+x1+x2+x3, x0-x1+x2-x3, x0+x1-x2-x3, x0-x1-x2+x3]
-    ; calcule directement pour eviter toute ambiguite d'etape
-    mov eax,[rbx+rdx*4]
-    add eax,r8d
-    add eax,r9d
-    add eax,r10d
-    push rax
-    mov eax,[rbx+rdx*4]
-    sub eax,r8d
-    add eax,r9d
-    sub eax,r10d
-    push rax
-    mov eax,[rbx+rdx*4]
-    add eax,r8d
-    sub eax,r9d
-    sub eax,r10d
-    push rax
-    mov eax,[rbx+rdx*4]
-    sub eax,r8d
-    sub eax,r9d
-    add eax,r10d
-    mov [rbx+rdx*4+12],eax
-    pop rax
-    mov [rbx+rdx*4+8],eax
-    pop rax
-    mov [rbx+rdx*4+4],eax
-    pop rax
+    mov ecx,esi
+    sar r10d,cl                 ; x3 = b
+    add eax,r8d                 ; a = x0+x1
+    sub r9d,r10d                ; d = x2-x3
+    mov r11d,eax
+    sub r11d,r9d
+    sar r11d,1                  ; e = (a-d)>>1
+    mov ecx,r11d
+    sub ecx,r10d                ; b = e-x3
+    sub r11d,r8d                ; c = e-x1
+    sub eax,ecx                 ; a -= b
+    add r9d,r11d                ; d += c
     mov [rbx+rdx*4],eax
-    inc ecx
+    mov [rbx+rdx*4+4],ecx
+    mov [rbx+rdx*4+8],r11d
+    mov [rbx+rdx*4+12],r9d
+    inc edi
     jmp .row
-.cols:
-    xor ecx,ecx                 ; c
-.col:
-    cmp ecx,4
-    jae .shift
-    mov eax,[rbx+rcx*4]
-    mov r8d,[rbx+rcx*4+16]
-    mov r9d,[rbx+rcx*4+32]
-    mov r10d,[rbx+rcx*4+48]
-    push rcx
-    mov eax,[rbx+rcx*4]
-    add eax,r8d
-    add eax,r9d
-    add eax,r10d
-    push rax
-    mov rcx,[rsp+8]
-    mov eax,[rbx+rcx*4]
-    sub eax,r8d
-    add eax,r9d
-    sub eax,r10d
-    push rax
-    mov rcx,[rsp+16]
-    mov eax,[rbx+rcx*4]
-    add eax,r8d
-    sub eax,r9d
-    sub eax,r10d
-    push rax
-    mov rcx,[rsp+24]
-    mov eax,[rbx+rcx*4]
-    sub eax,r8d
-    sub eax,r9d
-    add eax,r10d
-    mov [rbx+rcx*4+48],eax
-    pop rax
-    mov rcx,[rsp+16]
-    mov [rbx+rcx*4+32],eax
-    pop rax
-    mov rcx,[rsp+8]
-    mov [rbx+rcx*4+16],eax
-    pop rax
-    pop rcx
-    mov [rbx+rcx*4],eax
-    inc ecx
-    jmp .col
-.shift:
-    test esi,esi
-    jz .ok
-    mov edi,1
-    mov ecx,esi
-    dec ecx
-    shl edi,cl
+.clamp:
     xor edx,edx
-.sloop:
+.cloop:
     cmp edx,16
-    jae .ok
+    jae .cols
     mov eax,[rbx+rdx*4]
-    add eax,edi
-    mov ecx,esi
-    sar eax,cl
+    cmp eax,[rsp]               ; clamp hi
+    jle .c1
+    mov eax,[rsp]
+.c1:
+    mov ecx,[rsp]
+    neg ecx
+    dec ecx                     ; lo = -(hi+1)
+    cmp eax,ecx
+    jge .c2
+    mov eax,ecx
+.c2:
     mov [rbx+rdx*4],eax
     inc edx
-    jmp .sloop
+    jmp .cloop
+.cols:
+    xor edi,edi                 ; c
+.col:
+    cmp edi,4
+    jae .ok
+    mov eax,[rbx+rdi*4]         ; x0
+    mov r8d,[rbx+rdi*4+16]      ; x1
+    mov r9d,[rbx+rdi*4+32]      ; x2
+    mov r10d,[rbx+rdi*4+48]     ; x3
+    add eax,r8d                 ; a
+    sub r9d,r10d                ; d
+    mov r11d,eax
+    sub r11d,r9d
+    sar r11d,1                  ; e
+    mov ecx,r11d
+    sub ecx,r10d                ; b
+    sub r11d,r8d                ; c
+    sub eax,ecx                 ; a
+    add r9d,r11d                ; d
+    mov [rbx+rdi*4],eax
+    mov [rbx+rdi*4+16],ecx
+    mov [rbx+rdi*4+32],r11d
+    mov [rbx+rdi*4+48],r9d
+    inc edi
+    jmp .col
 .ok:
+    pop rax                     ; clamp hi empile
     xor eax,eax
+    pop rdi
     pop rsi
     pop rbx
     ret
 .bad:
     mov eax,2
+    pop rdi
     pop rsi
     pop rbx
     ret
@@ -1290,6 +1330,252 @@ Av1Yuv420ToBgra:
     pop r14
     pop r13
     pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    ret
+
+; ============================================================================
+; Conversion couleur uint16 natif YUV mono/420/422/444, 8/10/12 bits
+; -> BGRA (v51). Av1YuvToBgra16(rcx=params) : meme structure que
+; Av1Yuv420ToBgra (strides en echantillons uint16) plus :
+;   +72 depth d (8/10/12), +76 subx d, +80 suby d.
+; Reduction profondeur documentee : v8 = (v + (1<<(shift-1)))>>shift,
+; shift=depth-8 (identite en 8 bits), puis memes coefficients x256
+; et matrices 601/709/non-specifiee->601 que la conversion 8 bits.
+; Chroma nearest : echantillon (x>>subx, y>>suby).
+; Retour 0 ok, 1 matrice non supportee (GBR/2020/...), 2 arguments.
+; La preuve MAE=0 du decodeur porte sur les plans natifs ; cette
+; conversion est exacte par rapport a la formule ci-dessus.
+; ============================================================================
+Av1YuvToBgra16:
+    push rbx
+    push rsi
+    push rdi
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,40
+    mov rbx,rcx
+    test rbx,rbx
+    jz .bad
+    cmp qword [rbx],0
+    je .bad
+    cmp qword [rbx+56],0
+    je .bad
+    mov eax,[rbx+12]
+    test eax,eax
+    jz .bad
+    cmp eax,16384
+    ja .bad
+    mov eax,[rbx+16]
+    test eax,eax
+    jz .bad
+    cmp eax,16384
+    ja .bad
+    cmp dword [rbx+72],8
+    je .depthok
+    cmp dword [rbx+72],10
+    je .depthok
+    cmp dword [rbx+72],12
+    jne .bad
+.depthok:
+    cmp dword [rbx+76],1
+    ja .bad
+    cmp dword [rbx+80],1
+    ja .bad
+    cmp dword [rbx+76],0
+    jne .subsok
+    cmp dword [rbx+80],0
+    jne .bad                    ; 4:4:0 refuse
+.subsok:
+    cmp dword [rbx+68],0
+    jne .matrix
+    cmp qword [rbx+24],0
+    je .bad
+    cmp qword [rbx+32],0
+    je .bad
+    cmp dword [rbx+40],0
+    je .bad
+.matrix:
+    mov eax,[rbx+44]
+    cmp eax,6
+    je .coeff
+    cmp eax,2
+    je .coeff
+    cmp eax,1
+    je .coeff
+    mov eax,1
+    jmp .out
+.coeff:
+    ; r12=cy, r13=cRv, r14=cGu, r15=cGv, [rbp-8]=cBu, [rbp-16]=yoff,
+    ; [rbp-24]=shift, [rbp-32]=arrondi reduction
+    mov eax,[rbx+72]
+    sub eax,8
+    mov [rbp-24],eax
+    xor eax,eax
+    cmp dword [rbp-24],0
+    je .roundok
+    mov ecx,[rbp-24]
+    dec ecx
+    mov eax,1
+    shl eax,cl
+.roundok:
+    mov [rbp-32],eax
+    cmp dword [rbx+48],0
+    jne .full
+    mov r12d,298
+    mov qword [rbp-16],16
+    cmp dword [rbx+44],1
+    je .lim709
+    mov r13d,409
+    mov r14d,-100
+    mov r15d,-208
+    mov qword [rbp-8],517
+    jmp .go
+.lim709:
+    mov r13d,459
+    mov r14d,-55
+    mov r15d,-136
+    mov qword [rbp-8],541
+    jmp .go
+.full:
+    mov r12d,256
+    mov qword [rbp-16],0
+    cmp dword [rbx+44],1
+    je .full709
+    mov r13d,359
+    mov r14d,-88
+    mov r15d,-183
+    mov qword [rbp-8],454
+    jmp .go
+.full709:
+    mov r13d,403
+    mov r14d,-48
+    mov r15d,-120
+    mov qword [rbp-8],475
+.go:
+    xor r8d,r8d                 ; y
+.yloop:
+    cmp r8d,[rbx+16]
+    jae .ok
+    xor r9d,r9d                 ; x
+.xloop:
+    cmp r9d,[rbx+12]
+    jae .ynext
+    mov rax,[rbx]
+    mov ecx,r8d
+    imul ecx,[rbx+8]
+    add ecx,r9d
+    movzx eax,word [rax+rcx*2]
+    call .red
+    sub rax,[rbp-16]
+    imul eax,r12d
+    mov r10d,eax                ; base
+    xor r11d,r11d               ; U-128
+    xor esi,esi                 ; V-128
+    cmp dword [rbx+68],0
+    jne .rgb
+    mov ecx,[rbx+80]
+    mov eax,r8d
+    shr eax,cl                  ; cy = y>>suby
+    imul eax,[rbx+40]
+    mov ecx,[rbx+76]
+    mov edx,r9d
+    shr edx,cl                  ; cx = x>>subx
+    add eax,edx
+    mov rcx,[rbx+24]
+    movzx eax,word [rcx+rax*2]
+    call .red
+    lea r11d,[rax-128]
+    mov ecx,[rbx+80]
+    mov eax,r8d
+    shr eax,cl
+    imul eax,[rbx+40]
+    mov ecx,[rbx+76]
+    mov edx,r9d
+    shr edx,cl
+    add eax,edx
+    mov rcx,[rbx+32]
+    movzx eax,word [rcx+rax*2]
+    call .red
+    lea esi,[rax-128]
+.rgb:
+    mov eax,esi
+    imul eax,r13d
+    add eax,r10d
+    add eax,128
+    sar eax,8
+    call .clip
+    mov edi,eax                 ; R
+    mov eax,r11d
+    imul eax,r14d
+    mov ecx,esi
+    imul ecx,r15d
+    add eax,ecx
+    add eax,r10d
+    add eax,128
+    sar eax,8
+    call .clip
+    push rax                    ; G
+    mov eax,r11d
+    imul eax,[rbp-8]            ; cBu
+    add eax,r10d
+    add eax,128
+    sar eax,8
+    call .clip
+    mov ecx,eax                 ; B
+    pop rax                     ; G
+    mov rdx,[rbx+56]
+    push rcx
+    mov ecx,r8d
+    imul ecx,[rbx+64]
+    add rdx,rcx
+    pop rcx
+    lea rdx,[rdx+r9*4]
+    mov [rdx],cl
+    mov [rdx+1],al
+    mov [rdx+2],dil
+    mov byte [rdx+3],255
+    inc r9d
+    jmp .xloop
+.ynext:
+    inc r8d
+    jmp .yloop
+.ok:
+    xor eax,eax
+    jmp .out
+.red:                           ; eax natif -> eax 8 bits (v51)
+    cmp dword [rbp-24],0
+    je .reddone
+    add eax,[rbp-32]
+    mov ecx,[rbp-24]
+    shr eax,cl
+.reddone:
+    ret
+.clip:
+    test eax,eax
+    jns .cliphi
+    xor eax,eax
+    ret
+.cliphi:
+    cmp eax,255
+    jbe .clipdone
+    mov eax,255
+.clipdone:
+    ret
+.bad:
+    mov eax,2
+.out:
+    add rsp,40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
     pop rdi
     pop rsi
     pop rbx

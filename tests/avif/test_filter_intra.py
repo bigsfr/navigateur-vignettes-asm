@@ -101,6 +101,26 @@ def ffmpeg_yuv(path, pix='yuv420p'):
         capture_output=True, check=True).stdout
 
 
+NATIVE_PIX = {(0, 8): 'gray', (0, 10): 'gray10le', (0, 12): 'gray12le',
+              (1, 8): 'yuv420p', (1, 10): 'yuv420p10le',
+              (1, 12): 'yuv420p12le', (2, 8): 'yuv422p',
+              (2, 10): 'yuv422p10le', (2, 12): 'yuv422p12le',
+              (3, 8): 'yuv444p', (3, 10): 'yuv444p10le',
+              (3, 12): 'yuv444p12le'}
+
+
+def ffmpeg_native_reduced(path):
+    """Reference dav1d au pix_fmt natif, reduite en octets comme le
+    harnais historique ((v+arrondi)>>shift, identite 8 bits)."""
+    pr = parse_avif(open(path, 'rb').read())[0]
+    ref = ffmpeg_yuv(path, NATIVE_PIX[(pr['chroma'], pr['depth'])])
+    if pr['depth'] > 8:
+        sh = pr['depth'] - 8
+        ref = bytes((v + (1 << (sh - 1))) >> sh
+                    for v in struct.unpack('<%dH' % (len(ref) // 2), ref))
+    return ref
+
+
 def build_harness(tmp):
     obj = os.path.join(tmp, 'harness_avif3.o')
     exe = os.path.join(tmp, 'harness_avif3')
@@ -248,8 +268,7 @@ def main():
             if code != 0:
                 ref += 1
                 continue
-            pr = parse_avif(open(p, 'rb').read())[0]
-            r = ffmpeg_yuv(p, 'gray' if pr['mono'] else 'yuv420p')
+            r = ffmpeg_native_reduced(p)  # v51 natif
             assert yuv == r, (p, 'faux pixel corpus reel')
             dec += 1
         print(f'corpus reel: {dec} decodes exacts, {ref} refuses propres')

@@ -215,7 +215,8 @@ def ref_cdef_process(mi_cols, mi_rows, mono, damping, strengths, idxgrid,
                      skips, planes):
     """planes : [Y,U,V] listes de bytearray (stride, hauteur paddee).
     Retourne les plans filtres (copie). Spec 7.15, tuile unique."""
-    strides = [mi_cols * 4 + 64, mi_cols * 2 + 32, mi_cols * 2 + 32]
+    # v51 : stride chroma (mi_cols*4>>1)+64
+    strides = [mi_cols * 4 + 64, mi_cols * 2 + 64, mi_cols * 2 + 64]
     src = [bytes(p) for p in planes]
     dst = [bytearray(p) for p in planes]
     ncol = (mi_cols + 15) // 16
@@ -287,8 +288,9 @@ void CdefProcessWrap(void*);
 /* offsets etat avif3.inc (ST_*) et info avif.inc */
 static unsigned char state[1024];
 static unsigned char info[4096];
-static unsigned char plane0[300000], plane1[80000], plane2[80000];
-static unsigned char src0[300000], src1[80000], src2[80000];
+/* v51 : plans uint16 natifs (valeurs 8 bits ici) */
+static unsigned short plane0[300000], plane1[80000], plane2[80000];
+static unsigned short src0[300000], src1[80000], src2[80000];
 static unsigned char miarr[7*64*64];
 static signed char idxgrid[64];
 static void putq(int off, void *p){ memcpy(state+off,&p,8); }
@@ -305,10 +307,12 @@ int main(void){
             memset(state,0,sizeof state); memset(plane0,0,sizeof plane0);
             for (int i=0;i<8;i++) for (int j=0;j<8;j++){
                 int v; if (scanf("%d",&v)!=1) return 2;
-                plane0[i*128+j]=(unsigned char)v;
+                plane0[i*128+j]=(unsigned short)v;
             }
             putq(480, plane0);        /* ST_CDEF_SRC0 */
             putd(288, 128);           /* ST_STRIDE0 */
+            putd(632, 8);             /* ST_DEPTH v51 */
+            putd(648, 0);             /* ST_COEFFSHIFT */
             int var=-1;
             int dir=CdefDirectionWrap(state,0,0,&var);
             printf("%d %d\n", dir, var);
@@ -319,7 +323,7 @@ int main(void){
             memset(state,0,sizeof state); memset(info,0,sizeof info);
             memset(miarr,0,sizeof miarr);
             int stride0=micols*4+64, h0=mirows*4+64;
-            int stride1=micols*2+32, h1=mirows*2+32;
+            int stride1=micols*2+64, h1=mirows*2+64; /* v51 */
             for (int i=0;i<8;i++) for (int j=0;j<4;j++){
                 int v; if (scanf("%d",&v)!=1) return 2;
                 memcpy(info+580+(i*4+j)*4,&v,4);   /* AV_CDEF_STRENGTHS */
@@ -334,12 +338,12 @@ int main(void){
                 int v; if (scanf("%d",&v)!=1) return 2;
                 miarr[3*min_+i]=(unsigned char)v;  /* table Skips */
             }
-            unsigned char *planes[3]={plane0,plane1,plane2};
+            unsigned short *planes[3]={plane0,plane1,plane2};
             int sizes[3]={stride0*h0,stride1*h1,stride1*h1};
             for (int pl=0;pl<3;pl++)
                 for (int i=0;i<sizes[pl];i++){
                     int v; if (scanf("%d",&v)!=1) return 2;
-                    planes[pl][i]=(unsigned char)v;
+                    planes[pl][i]=(unsigned short)v;
                 }
             putq(64, info);           /* ST_INFO */
             putd(132, micols);        /* ST_MI_COLS */
@@ -353,6 +357,13 @@ int main(void){
             putq(464, idxgrid);       /* ST_CDEF_IDX */
             putd(472, ncol); putd(476, nrow);
             putq(480, src0); putq(488, src1); putq(496, src2);
+            putd(632, 8);             /* ST_DEPTH v51 */
+            putd(636, mono?0:1);      /* ST_SUBX */
+            putd(640, mono?0:1);      /* ST_SUBY */
+            putd(644, 255);           /* ST_CLIPMAX */
+            putd(648, 0);             /* ST_COEFFSHIFT */
+            putd(652, 128);           /* ST_MID */
+            putd(656, h1);            /* ST_PHEIGHT1 */
             CdefProcessWrap(state);
             for (int pl=0;pl<3;pl++){
                 for (int i=0;i<sizes[pl];i++) printf("%d ", planes[pl][i]);
@@ -419,8 +430,8 @@ def test_helpers(tmp):
                    for _ in range(ncol * nrow)]
         skips = [1 if rng.random() < 0.35 else 0
                  for _ in range(mi_cols * mi_rows)]
-        strides = [mi_cols * 4 + 64, mi_cols * 2 + 32, mi_cols * 2 + 32]
-        heights = [mi_rows * 4 + 64, mi_rows * 2 + 32, mi_rows * 2 + 32]
+        strides = [mi_cols * 4 + 64, mi_cols * 2 + 64, mi_cols * 2 + 64]
+        heights = [mi_rows * 4 + 64, mi_rows * 2 + 64, mi_rows * 2 + 64]
         planes = [bytearray(rng.randrange(256)
                              for _ in range(strides[p] * heights[p]))
                   for p in range(3)]
@@ -571,7 +582,7 @@ def main():
             check_cdef(exe, p, tmp)
             print(f'  {label}: MAE=0')
 
-        print('== deblock+CDEF / deblock seul exact v50, resto refus ==')
+        print('== deblock+CDEF / deblock seul exact v50, resto v51 ==')
         for name, opts in [
                 ('pos_deblock_cdef',
                  CDEF_OPTS.replace('loopfilter-control=0',
@@ -597,7 +608,8 @@ def main():
             code, w, h, yuv, trace = fi_mod.run_asm(exe, p, tmp)
             print(f"{name}: code={code} lf={r['lf_levels']} "
                   f"cdef={r['enable_cdef']} resto={r['enable_restoration']}")
-            assert code == 1, (name, code)
+            assert code == 0 and yuv == fi_mod.ffmpeg_yuv(p), \
+                (name, code)  # v51 : restoration acceptee
 
         print('== helpers vs reference spec 7.15 ==')
         test_helpers(tmp)
@@ -624,8 +636,24 @@ def main():
                 dec += 1
                 code, w, h, yuv, trace = fi_mod.run_asm(exe, p, tmp)
                 pr = parse_avif(open(p, 'rb').read())[0]
-                pix = 'gray' if pr['mono'] else 'yuv420p'
-                assert code == 0 and yuv == fi_mod.ffmpeg_yuv(p, pix), \
+                # v51 : pix natif + reduction octets du harnais
+                pix = {(0, 8): 'gray', (0, 10): 'gray10le',
+                       (0, 12): 'gray12le', (1, 8): 'yuv420p',
+                       (1, 10): 'yuv420p10le', (1, 12): 'yuv420p12le',
+                       (2, 8): 'yuv422p', (2, 10): 'yuv422p10le',
+                       (2, 12): 'yuv422p12le', (3, 8): 'yuv444p',
+                       (3, 10): 'yuv444p10le',
+                       (3, 12): 'yuv444p12le'}[(pr['chroma'],
+                                                pr['depth'])]
+                refyuv = fi_mod.ffmpeg_yuv(p, pix)
+                if pr['depth'] > 8:
+                    import struct as _st
+                    sh = pr['depth'] - 8
+                    refyuv = bytes((v + (1 << (sh - 1))) >> sh
+                                   for v in _st.unpack(
+                                       '<%dH' % (len(refyuv) // 2),
+                                       refyuv))
+                assert code == 0 and yuv == refyuv, \
                     (p, 'faux pixel corpus reel')
                 print(f'  {os.path.basename(p)}: DECODE exact')
             else:

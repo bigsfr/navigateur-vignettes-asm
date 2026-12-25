@@ -57,3 +57,23 @@ CDEF seul : 21 generes + 8 stockes corpus_cdef/, helpers spec
 chirurgies niveaux/sharpness 0-7/deltas (dont -64) + 9 stockes
 corpus_deblock/, champs info asm vs ref (harness_info.asm).
 Resultat 2026-12-25 : OK (voir RAPPORT-AVIF-V50.md).
+
+# Tests AVIF v51 fusion (integre en v54 : chroma/profondeur +
+# restoration/delta + tuiles/SB128/alpha/lossless)
+
+Verifier : python3 test_avif_v51.py [--quick]        (croises)
+          python3 test_avif_v51_chroma_depth.py [--quick]
+          python3 test_avif_restoration.py [--quick] [--write-corpus]
+          python3 test_avif_v51_tiles_alpha.py [--quick]
+Harnais natif harness_avif3_v51.asm (en-tete 32 o, plans uint16
+natifs) ; le harnais historique harness_avif3.asm reduit en octets
+((v+arrondi)>>shift). MAE=0 contre ffmpeg/libdav1d au pix_fmt
+natif. Croises : restoration x 422/444 x 8/10/12 bits,
+restoration/delta_q/delta_lf x SB128 et x multi-tuiles,
+tuiles/SB128 x chroma/profondeur, lossless x 422/444 x 10/12
+bits et x tuiles/SB128, alpha corpus BGRA+alpha exact (la
+generation alpha n'est pas emise par ce ffmpeg : cas generes
+sautes documentes), negatifs GBR/SCT/grain, corpus reel 27 :
+24/27 decodes exacts, 3 refuses (avis SCT, denoise grain, gbr),
+fuzz sources croisees sans crash.
+Resultat 2026-12-25 : OK (voir RAPPORT-AVIF-V51.md).

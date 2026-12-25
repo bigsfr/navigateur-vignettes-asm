@@ -167,6 +167,24 @@ def ffmpeg_yuv(path, pix='yuv420p'):
          '-f', 'rawvideo', '-pix_fmt', pix, '-'],
         capture_output=True, check=True).stdout
 
+NATIVE_PIX = {(0, 8): 'gray', (0, 10): 'gray10le', (0, 12): 'gray12le',
+              (1, 8): 'yuv420p', (1, 10): 'yuv420p10le',
+              (1, 12): 'yuv420p12le', (2, 8): 'yuv422p',
+              (2, 10): 'yuv422p10le', (2, 12): 'yuv422p12le',
+              (3, 8): 'yuv444p', (3, 10): 'yuv444p10le',
+              (3, 12): 'yuv444p12le'}
+
+
+def ffmpeg_native_reduced(path):
+    """Reference dav1d pix natif reduite en octets (harnais historique)."""
+    pr = parse_avif(open(path, 'rb').read())[0]
+    ref = ffmpeg_yuv(path, NATIVE_PIX[(pr['chroma'], pr['depth'])])
+    if pr['depth'] > 8:
+        sh = pr['depth'] - 8
+        ref = bytes((v + (1 << (sh - 1))) >> sh
+                    for v in struct.unpack('<%dH' % (len(ref) // 2), ref))
+    return ref
+
 
 def check_mae0(exe, path, tmp, pix='yuv420p'):
     ref = ffmpeg_yuv(path, pix)
@@ -337,14 +355,14 @@ HELPER_C = r'''
 #include <string.h>
 int A3EdgeStrength(int,int,int,int);
 int A3EdgeUpsampleSel(int,int,int,int);
-void A3EdgeFilter(unsigned char*,int,int);
-void A3EdgeUpsample(unsigned char*,int);
-static unsigned char mem[1024];
+void A3EdgeFilter(unsigned short*,int,int);
+void A3EdgeUpsampleTest(unsigned short*,int);
+static unsigned short mem[512]; /* uint16 natif v51 */
 /* ptr = mem+2 ; index spec k a ptr[k+1] ; gardes 0xA5 hors zone */
 static int guard_ok(int lo, int hi) { /* indices spec autorises lo..hi */
-    for (int i = 0; i < (int)sizeof(mem); i++) {
+    for (int i = 0; i < 512; i++) {
         int k = i - 3; /* mem[i] = ptr[i-2] = index spec i-3 */
-        if ((k < lo || k > hi) && mem[i] != 0xA5) return 0;
+        if ((k < lo || k > hi) && mem[i] != 0xA5A5) return 0;
     }
     return 1;
 }
@@ -358,8 +376,8 @@ int main(void) {
                                    : A3EdgeUpsampleSel(w,h,ft,delta));
         } else if (op == 'F') {
             int sz,strength; if (scanf("%d %d",&sz,&strength)!=2) return 2;
-            memset(mem,0xA5,sizeof(mem));
-            unsigned char *ptr = mem+2;
+            for (int i=0;i<512;i++) mem[i]=0xA5A5;
+            unsigned short *ptr = mem+2;
             for (int i=0;i<sz;i++){int v;if(scanf("%d",&v)!=1)return 2;ptr[i]=v;}
             /* ptr[i] = index spec i-1 : entrees -1..sz-2 */
             A3EdgeFilter(ptr,sz,strength);
@@ -367,11 +385,11 @@ int main(void) {
             printf("%d\n", guard_ok(-1,sz-2));
         } else if (op == 'P') {
             int n; if (scanf("%d",&n)!=1) return 2;
-            memset(mem,0xA5,sizeof(mem));
-            unsigned char *ptr = mem+2;
+            for (int i=0;i<512;i++) mem[i]=0xA5A5;
+            unsigned short *ptr = mem+2;
             for (int i=0;i<n+1;i++){int v;if(scanf("%d",&v)!=1)return 2;ptr[i]=v;}
             /* entrees index -1..n-1 */
-            A3EdgeUpsample(ptr,n);
+            A3EdgeUpsampleTest(ptr,n);
             for (int k=-2;k<=2*n-2;k++) printf("%d ",ptr[k+1]);
             printf("%d\n", guard_ok(-2,2*n-2));
         } else return 2;
@@ -515,10 +533,14 @@ def main():
                       EDGE_OPTS.replace('enable-cdef=0', 'enable-cdef=1'))
         check_mae0(exe, avif, tmp)
         print('  cdef sequence=1: MAE=0 (CDEF accepte v50)')
+        # v51 : restoration sequence=1 decode exact (ex-refus)
+        png = make_png(os.path.join(tmp, 'resto.png'), 128, 96, 'quad')
+        avif = encode(png, os.path.join(tmp, 'resto.avif'), 28, 4,
+                      EDGE_OPTS.replace('enable-restoration=0',
+                                        'enable-restoration=1'))
+        check_mae0(exe, avif, tmp)
+        print('  restoration sequence=1: MAE=0 (accepte v51)')
         refusals = [
-            ('restoration sequence=1',
-             EDGE_OPTS.replace('enable-restoration=0',
-                               'enable-restoration=1'), 'quad'),
             ('SCT (checker)', EDGE_OPTS, 'checker'),
         ]
         for label, opts, kind in refusals:
@@ -555,9 +577,7 @@ def main():
                 real_ref += real
                 continue
             try:
-                ref = ffmpeg_yuv(p, 'yuv420p')
-                if len(ref) != len(yuv):
-                    ref = ffmpeg_yuv(p, 'gray')
+                ref = ffmpeg_native_reduced(p)  # v51 natif
             except subprocess.CalledProcessError:
                 # v50 : syn_* conteneur (extents...) decode par notre
                 # parseur mais inouvrable par ffmpeg : aucune reference

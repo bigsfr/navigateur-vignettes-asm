@@ -1,5 +1,9 @@
 ; Harnais Linux avif3 v48 integre (memes sources que main.asm) : harness fichier.avif sortie.bin
 ; sortie : u32 code, u32 w, u32 h, u32 trace_len, YUV crop, trace (8*u32/ev)
+; v51 : le decodeur sort des plans uint16 natifs ; ce harnais
+; historique les reduit en octets ((v+arrondi)>>shift, identite en
+; 8 bits) pour garder le format des anciens tests. Le harnais natif
+; est harness_avif3_v51.asm (en-tete 32 o, plans uint16).
 ; code : 0 ok, 1 non supporte, 2 corrompu, 3 args, 100+ erreur harnais/parse
 bits 64
 global _start
@@ -13,9 +17,9 @@ section .bss
 filebuf: resb 16777216
 info:    resb 4096
 work:    resb 67108864
-outy:    resb 16777216
-outu:    resb 4194304
-outv:    resb 4194304
+outy:    resb 33554432
+outu:    resb 33554432
+outv:    resb 33554432
 trace:   resb 1048576*32
 params:  resb 80
 hdr:     resb 16
@@ -106,23 +110,39 @@ _start:
     call .writeall
     test r14d,r14d
     jnz .writetrace
-    ; Y
+    ; Y : reduction uint16 -> octets en place, puis ecriture
     mov eax,[info+AV_FRAME_W]
     imul eax,[info+AV_FRAME_H]
+    mov r15d,eax
+    lea rsi,[outy]
+    mov ecx,eax
+    call .down
     mov rdi,r12
     lea rsi,[outy]
-    mov edx,eax
+    mov edx,r15d
     call .writeall
     cmp dword [info+AV_MONO],0
     jne .writetrace
-    mov eax,[info+AV_FRAME_W]
+    mov eax,[info+AV_FRAME_W]   ; cw = subx ? ceil(w/2) : w
+    cmp dword [info+AV_SUBSX],0
+    je .cwok
     inc eax
     shr eax,1
-    mov ecx,[info+AV_FRAME_H]
+.cwok:
+    mov ecx,[info+AV_FRAME_H]   ; ch = suby ? ceil(h/2) : h
+    cmp dword [info+AV_SUBSY],0
+    je .chok
     inc ecx
     shr ecx,1
+.chok:
     imul eax,ecx
     mov r15d,eax
+    lea rsi,[outu]
+    mov ecx,eax
+    call .down
+    lea rsi,[outv]
+    mov ecx,r15d
+    call .down
     mov rdi,r12
     lea rsi,[outu]
     mov edx,r15d
@@ -173,6 +193,41 @@ _start:
     mov edi,2
     mov eax,60
     syscall
+.down:                          ; rsi=buf uint16, rcx=n -> octets en place
+    push rbx
+    push r13
+    push r14
+    mov r13,rsi
+    mov r14,rcx
+    mov edx,[info+AV_DEPTH]
+    sub edx,8                   ; shift
+    xor ebx,ebx                 ; arrondi
+    test edx,edx
+    jz .dinit
+    mov ecx,edx
+    dec ecx
+    mov ebx,1
+    shl ebx,cl
+.dinit:
+    xor r10d,r10d
+.dloop:
+    cmp r10,r14
+    jae .ddone
+    movzx eax,word [r13+r10*2]
+    test edx,edx
+    jz .dstore
+    add eax,ebx
+    mov ecx,edx
+    shr eax,cl
+.dstore:
+    mov [r13+r10],al
+    inc r10
+    jmp .dloop
+.ddone:
+    pop r14
+    pop r13
+    pop rbx
+    ret
 .writeall:                      ; rdi=fd rsi=buf rdx=len, preserve r12-r15
     test rdx,rdx
     jz .wadone

@@ -1,11 +1,18 @@
 @echo off
-rem Navigateur de vignettes v53 - assembleur x64 Haswell uniquement
+rem Navigateur de vignettes v54 - assembleur x64 Haswell uniquement
 rem Decodage 100% natif maison : aucun gdiplus.dll.
 rem shell32 uniquement pour ShellExecute (double-clic, garde
 rem securite.inc anti-executable), pas pour decoder.
 rem ole32 uniquement pour le drag and drop source (OleInitialize,
 rem DoDragDrop), pas pour decoder : IDataObject/IDropSource maison,
 rem CF_HDROP, effet copie uniquement.
+rem v54 : AVIF fusion 3 chantiers prouves - chroma 422/444 +
+rem profondeur 10/12 bits (plans uint16), loop restoration 7.17
+rem (Wiener/SGRPROJ/switchable) + delta_q/delta_lf, multi-tuiles
+rem <=32 + SB128 + alpha compose + lossless ; ordre spec deblock
+rem puis CDEF puis restoration, MAE=0 combinaisons croisees,
+rem corpus reel 24/27, cache rendu 50. RAPPORT-AVIF-V51.md
+rem (chantier v51 integre en v54 : v51=retro, v52=XCF, v53=PSP/SVG).
 rem v53 : correctifs PSP reel v4 (plans=1, canaux WORD, RLE exact,
 rem miniature JPEG dernier recours) + SVG image data PNG/JPEG/GIF,
 rem extension .nc retiree (G-code CNC), cache rendu 49.
@@ -38,7 +45,7 @@ setlocal
 cd /d "%~dp0"
 if not defined NASM set "NASM=nasm"
 if not defined GOLINK set "GOLINK=golink"
-set "TARGET=navigateur-vignettes-v53.exe"
+set "TARGET=navigateur-vignettes-v54.exe"
 if "%NASM%"=="nasm" where nasm >nul 2>nul
 if errorlevel 1 goto :err_nasm
 if "%GOLINK%"=="golink" where golink >nul 2>nul

@@ -219,16 +219,20 @@ def test_intra():
           '6 modes refuses proprement')
 
 def ref_wht4(c, shift):
+    # spec 7.13.2.10 + 7.13.3 : lignes shift, clamp +-32768, colonnes 0
+    def wht(v, s):
+        x = [t >> s for t in v]
+        a = x[0] + x[1]
+        d = x[2] - x[3]
+        e = (a - d) >> 1
+        b = e - x[3]
+        cc = e - x[1]
+        return [a - b, b, cc, d + cc]
     m = [list(c[i * 4:(i + 1) * 4]) for i in range(4)]
-    def wht(v):
-        return [v[0] + v[1] + v[2] + v[3], v[0] - v[1] + v[2] - v[3],
-                v[0] + v[1] - v[2] - v[3], v[0] - v[1] - v[2] + v[3]]
-    m = [wht(r) for r in m]
-    m = [list(r) for r in zip(*[wht(list(col)) for col in zip(*m)])]
-    flat = [x for r in m for x in r]
-    if shift:
-        flat = [(x + (1 << (shift - 1))) >> shift for x in flat]
-    return flat
+    m = [wht(r, shift) for r in m]
+    m = [[max(-32768, min(32767, x)) for x in r] for r in m]
+    m = [list(r) for r in zip(*[wht(list(col), 0) for col in zip(*m)])]
+    return [x for r in m for x in r]
 
 def test_tx():
     for shift in (0, 1, 2, 4):
@@ -302,19 +306,35 @@ def test_yuv():
 def expected_mask(info):
     d = lambda off: struct.unpack('<i', info[off:off + 4])[0]
     m = 0
-    if d(16) != 8: m |= 1
-    if d(20) not in (0, 1): m |= 2
+    if d(16) not in (8, 10, 12): m |= 1
+    # v51 fusion : mono/420/422/444 selon profil, GBR (mc=0 non
+    # mono) et 440 bloques (offsets info : chroma 20, profil 24,
+    # mono 160, mc 172)
+    chroma, prof, mono, mc, depth = d(20), d(24), d(160), d(172), d(16)
+    if prof > 2 or (not mono and mc == 0):
+        m |= 2
+    elif mono:
+        if prof == 1: m |= 2
+    elif chroma not in (1, 2, 3):
+        m |= 2
+    elif prof == 0 and (chroma != 1 or depth == 12):
+        m |= 2
+    elif prof == 1 and (chroma != 3 or depth == 12):
+        m |= 2
+    elif prof == 2 and chroma != 2 and depth != 12:
+        m |= 2
     if d(140) != 0 or d(424) != 0 or d(216) != 0 or d(136) == 0: m |= 4
-    if d(112) != 1 or d(116) != 1 or d(376) != 1: m |= 8
+    # v51 : multi-tuiles <=32 accepte ; bit 8 si hors bornes/localisees
+    if not (1 <= d(112) <= 64) or not (1 <= d(116) <= 64) or d(112) * d(116) > 32 or d(376) != d(112) * d(116): m |= 8
     if d(108) != 8: m |= 16
     if d(280) != 0: m |= 32
     if d(284) != 0: m |= 64
     # v50 : CDEF accepte, bit 128 jamais pose
-    if d(728) != 0: m |= 256
-    # v50 : deblock accepte, bit 512 jamais pose ; delta_lf refuse
-    if d(3952) != 0: m |= 131072
+    # v51 : loop restoration acceptee, bit 256 jamais pose
+    # v50 : deblock accepte, bit 512 jamais pose
+    # v51 : delta_q/delta_lf acceptes, bit 131072 jamais pose
     if d(144) != 0: m |= 1024
-    if d(64) != 0: m |= 2048
+    # v51 : alpha compose par wrapper, bit 2048 jamais pose
     if d(532) != 0: m |= 4096
     if d(96) != d(88) or d(100) != d(92): m |= 8192
     if not (1 <= d(88) <= 16384) or not (1 <= d(92) <= 16384): m |= 16384
@@ -322,12 +342,12 @@ def expected_mask(info):
     if d(232) != 0: m |= 65536
     return m
 
-BLK = [(1, 'depth'), (2, 'chroma'), (4, 'non-key'), (8, 'tuiles'),
+BLK = [(1, 'depth'), (2, 'chroma'), (4, 'non-key'), (8, 'tuiles hors bornes'),
        (16, 'superres'), (32, 'grain'), (64, 'seg'), (128, 'CDEF (v50 accepte)'),
-       (256, 'restoration'), (512, 'deblock (v50 accepte)'), (1024, 'SCT'),
-       (2048, 'alpha'), (4096, 'qmatrix'), (8192, 'resize'),
+       (256, 'restoration (v51 accepte)'), (512, 'deblock (v50 accepte)'), (1024, 'SCT'),
+       (2048, 'alpha (v51 compose)'), (4096, 'qmatrix'), (8192, 'resize'),
        (16384, 'dims'), (32768, 'filter-intra/edge (v49 accepte)'), (65536, 'intrabc'),
-       (131072, 'delta-lf')]
+       (131072, 'delta-lf (v51 accepte)')]
 
 def test_coverage():
     files = sorted(os.listdir(CORPUS))

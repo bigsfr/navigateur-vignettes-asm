@@ -27,6 +27,8 @@ CORPUS1 = os.path.join(HERE, 'corpus')
 NASM = os.environ.get('NASM') or shutil.which('nasm') or \
     os.path.expanduser('~/workspace/tools/nasm/nasm')
 QUICK = '--quick' in sys.argv
+sys.path.insert(0, HERE)
+from ref_avif import parse_avif  # noqa: E402
 
 BASE_OPTS = ('enable-cdef=0:enable-restoration=0:enable-filter-intra=0:'
              'enable-intra-edge-filter=0:enable-smooth-intra=0:'
@@ -40,6 +42,24 @@ def ffmpeg_yuv(path, pix='yuv420p'):
         ['ffmpeg', '-v', 'error', '-i', path, '-frames:v', '1',
          '-f', 'rawvideo', '-pix_fmt', pix, '-'],
         capture_output=True, check=True).stdout
+
+NATIVE_PIX = {(0, 8): 'gray', (0, 10): 'gray10le', (0, 12): 'gray12le',
+              (1, 8): 'yuv420p', (1, 10): 'yuv420p10le',
+              (1, 12): 'yuv420p12le', (2, 8): 'yuv422p',
+              (2, 10): 'yuv422p10le', (2, 12): 'yuv422p12le',
+              (3, 8): 'yuv444p', (3, 10): 'yuv444p10le',
+              (3, 12): 'yuv444p12le'}
+
+
+def ffmpeg_native_reduced(path):
+    """Reference dav1d pix natif reduite en octets (harnais historique)."""
+    pr = parse_avif(open(path, 'rb').read())[0]
+    ref = ffmpeg_yuv(path, NATIVE_PIX[(pr['chroma'], pr['depth'])])
+    if pr['depth'] > 8:
+        sh = pr['depth'] - 8
+        ref = bytes((v + (1 << (sh - 1))) >> sh
+                    for v in struct.unpack('<%dH' % (len(ref) // 2), ref))
+    return ref
 
 
 def gen(tmp, name, w, h, crf, opts, pix='yuv420p', cpu=8):
@@ -352,9 +372,7 @@ def main():
                 real_ref += real
                 continue
             try:
-                ref = ffmpeg_yuv(p, 'yuv420p')
-                if len(ref) != len(yuv):
-                    ref = ffmpeg_yuv(p, 'gray')
+                ref = ffmpeg_native_reduced(p)  # v51 natif
             except subprocess.CalledProcessError:
                 # v50 : syn_* conteneur decode par notre parseur mais
                 # inouvrable par ffmpeg, aucune reference pixel
@@ -389,11 +407,11 @@ def main():
             assert r['bgra'] in (full, ref_bgra(ref, 64, 48, mono=True))
             print('  mono: wrapper code=1 BGRA exact '
                   f"({'plein' if r['bgra'] == full else 'limite'})")
-        # hors sous-ensemble + alpha : retour 4 detail 72 raison=7
-        # v50 : real_64x48_420 decode desormais (deblock+CDEF) ;
-        # refus : alpha, 444, multi-tuiles, restoration sequence
-        for name in ('real_800x8_420.avif', 'real_64x48_alpha.avif',
-                     'real_64x48_444.avif', 'real_1024x768_tiles2x2.avif'):
+        # hors sous-ensemble : retour 4 detail 72 raison=7
+        # v51 fusion : alpha/444/multi-tuiles/restoration/lossless444
+        # decodes ; refus restants : SCT (avis), grain (denoise), GBR
+        for name in ('real_128x96_avis.avif', 'real_333x257_denoise.avif',
+                     'real_64x48_gbr.avif'):
             r = run_wrap(wexe, os.path.join(CORPUS1, name), tmp)
             assert r['code'] == 4 and (r['detail'] & 255) == 72, (name, r)
             print(f"  {name}: refus code=4 detail={r['detail']} "

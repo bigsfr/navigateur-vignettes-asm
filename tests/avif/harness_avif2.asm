@@ -309,6 +309,7 @@ op_tx:
 .tx_wht:
     lea rcx,[coeffbuf]
     mov edx,edi
+    mov r8d,32767               ; clamp hi 8/10 bits (v51)
     call Av1InvWht4
 .tx_out:
     mov [r13],eax

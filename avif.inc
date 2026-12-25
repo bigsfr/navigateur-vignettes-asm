@@ -264,6 +264,10 @@
 %define AV_DELTA_LF_MULTI 3960
 %define AV_LF_DELTA_UPDATE 3964
 %define AV_DELTA_Q_RES 3968
+%define AV_ALPHA_AV1C_OFF 3976      ; q configOBUs av1C alpha (v51, 0 si absent)
+%define AV_ALPHA_AV1C_LEN 3984      ; q
+%define AV_ALPHA_AV1C_DEPTH 3992    ; profondeur av1C alpha
+%define AV_ALPHA_AV1C_CHROMA 3996   ; chroma av1C alpha
 
 ; Macros bit-reader : r12 = info dans toutes les fonctions de parsing OBU.
 %macro AVF 1
@@ -1416,7 +1420,29 @@ AvApplyProp:
     jmp .ok
 .av1c:
     cmp qword [rbp-16],0
+    je .av1c_prim
+    ; v51 alpha : stocker ses configOBUs (seq de repli si l'item
+    ; alpha n'en contient pas), sans ecraser les champs primaires.
+    cmp qword [r12+AV_ALPHA_AV1C_LEN],0
     jne .ok
+    cmp qword [rbp-32],4
+    jb .err8
+    lea rax,[r13]
+    add rax,[rbp-40]
+    movzx eax,byte [rax]
+    test eax,0x80
+    jz .err8
+    and eax,0x7F
+    cmp eax,1
+    jne .err8
+    mov rax,[rbp-40]
+    lea rax,[rax+4]
+    mov [r12+AV_ALPHA_AV1C_OFF],rax
+    mov rax,[rbp-32]
+    sub rax,4
+    mov [r12+AV_ALPHA_AV1C_LEN],rax
+    jmp .ok
+.av1c_prim:
     cmp dword [r12+AV_HAS_AV1C],0
     jne .ok
     mov rcx,[rbp-40]
@@ -3064,9 +3090,11 @@ AvParseTileGroup:
 .storetile:
     cmp qword [rbp-96],0
     je .err12
-    cmp dword [r12+AV_TILES_LOCATED],32
+    ; v51 : stockage par tile_id (groupes multiples, ordre quelconque),
+    ; pas par ordre de localisation ; table = 32 premieres tuiles.
+    cmp qword [rbp-80],32
     jae .countonly
-    mov eax,[r12+AV_TILES_LOCATED]
+    mov rax,[rbp-80]
     lea rcx,[r12+AV_TILES]
     lea rdx,[rax*2]
     lea rcx,[rcx+rdx*8]
@@ -4233,5 +4261,139 @@ AvifParse:
     mov r15,[rbp-40]
     mov rdi,[rbp-48]
     mov rax,[rbp-296]
+    leave
+    ret
+
+; AvifParseAlpha(rcx=buf, rdx=len, r8=info primaire, r9=info alpha)
+; -> eax 0 ok, 1 arguments/pas d'alpha, 6 extents alpha absents/hors
+; bornes, sinon code AvParseObus (9/10/11/12/13/33). v51 chantier C.
+; Remplit info alpha (4096 o, memes defauts que AvifParse) avec les
+; parametres OBU de l'item alpha : item_off/len = alpha_off/len du
+; primaire (extraction contigue deja verifiee par iloc, idat resolu),
+; ispe alpha, configOBUs av1C alpha en repli sequence. alpha_id=0
+; dans l'info alpha (pas d'alpha d'alpha). Aucun etat global.
+AvifParseAlpha:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],rbx
+    mov [rbp-16],r12
+    mov [rbp-24],r13
+    mov [rbp-32],r14
+    mov [rbp-40],r15
+    mov [rbp-48],rdi
+    mov [rbp-56],rsi
+    test rcx,rcx
+    jz .err1
+    test r8,r8
+    jz .err1
+    test r9,r9
+    jz .err1
+    cmp dword [r8+AV_ALPHA_ID],0
+    je .err1
+    mov r13,rcx                 ; buf
+    mov r14,rdx                 ; len
+    mov r15,r8                  ; info primaire
+    mov r12,r9                  ; info alpha
+    cmp qword [r15+AV_ALPHA_LEN],0
+    je .err6
+    mov rax,[r15+AV_ALPHA_OFF]
+    cmp rax,r14
+    ja .err6
+    mov rcx,[r15+AV_ALPHA_LEN]
+    add rcx,rax
+    jc .err6
+    cmp rcx,r14
+    ja .err6
+    ; zero + defauts (miroir AvifParse)
+    mov rdi,r12
+    xor eax,eax
+    mov ecx,AV_INFO_SIZE/8
+    rep stosq
+    mov dword [r12+AV_SUPERRES_DENOM],8
+    mov dword [r12+AV_TILE_SIZE_BYTES],1
+    mov dword [r12+AV_CP],2
+    mov dword [r12+AV_TC],2
+    mov dword [r12+AV_MC],2
+    mov dword [r12+AV_SUBSX],1
+    mov dword [r12+AV_SUBSY],1
+    mov dword [r12+AV_NUM_PLANES],3
+    mov qword [r12+AV_BUDGET],50000000
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov rdx,10000000000
+    add rax,rdx
+    mov [r12+AV_DEADLINE],rax
+    mov dword [r12+AV_PRIMARY_REF],7
+    mov dword [r12+AV_SEQ_FORCE_SCT],2
+    mov dword [r12+AV_SEQ_FORCE_IMV],2
+    mov dword [r12+AV_CDEF_DAMPING],3
+    ; champs repris du primaire
+    mov eax,[r15+AV_ALPHA_ID]
+    mov [r12+AV_PRIMARY_ID],eax
+    mov rax,[r15+AV_ALPHA_OFF]
+    mov [r12+AV_ITEM_OFF],rax
+    mov rax,[r15+AV_ALPHA_LEN]
+    mov [r12+AV_ITEM_LEN],rax
+    mov eax,[r15+AV_ALPHA_EXTENTS]
+    mov [r12+AV_EXTENT_COUNT],eax
+    mov eax,[r15+AV_ALPHA_ISPE_W]
+    mov [r12+AV_ISPE_W],eax
+    mov [r12+AV_WIDTH],eax
+    mov eax,[r15+AV_ALPHA_ISPE_H]
+    mov [r12+AV_ISPE_H],eax
+    mov [r12+AV_HEIGHT],eax
+    cmp dword [r12+AV_ISPE_W],0
+    je .noispe
+    mov dword [r12+AV_HAS_ISPE],1
+.noispe:
+    mov rax,[r15+AV_ALPHA_AV1C_OFF]
+    mov [r12+AV_AV1C_CONFIG_OFF],rax
+    mov rax,[r15+AV_ALPHA_AV1C_LEN]
+    mov [r12+AV_AV1C_CONFIG_LEN],rax
+    test rax,rax
+    jz .obus
+    mov dword [r12+AV_HAS_AV1C],1
+.obus:
+    mov rcx,r13
+    add rcx,[r12+AV_ITEM_OFF]
+    mov rdx,[r12+AV_ITEM_LEN]
+    call AvParseObus
+    test eax,eax
+    jnz .out
+    cmp dword [r12+AV_WIDTH],0
+    jne .ok
+    mov eax,[r12+AV_FRAME_W]
+    test eax,eax
+    jnz .wframe
+    mov eax,[r12+AV_MAX_FRAME_W]
+.wframe:
+    mov [r12+AV_WIDTH],eax
+    mov eax,[r12+AV_FRAME_H]
+    test eax,eax
+    jnz .hframe
+    mov eax,[r12+AV_MAX_FRAME_H]
+.hframe:
+    mov [r12+AV_HEIGHT],eax
+.ok:
+    xor eax,eax
+    jmp .out
+.err1:
+    mov eax,1
+    jmp .restore
+.err6:
+    mov eax,6
+    jmp .restore
+.out:
+    mov [r12+AV_STATUS],eax
+.restore:
+    mov rbx,[rbp-8]
+    mov r12,[rbp-16]
+    mov r13,[rbp-24]
+    mov r14,[rbp-32]
+    mov r15,[rbp-40]
+    mov rdi,[rbp-48]
+    mov rsi,[rbp-56]
     leave
     ret

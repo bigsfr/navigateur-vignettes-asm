@@ -1,10 +1,42 @@
-# Navigateur de vignettes — v53 (PSP réel + SVG images + SAI/SAI2/GRP, sur v52 XCF)
+# Navigateur de vignettes — v54 (AVIF fusion, sur v53 PSP/SVG, v52 XCF, v51 rétro)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell**, **sans aucune librairie de
 décodage** : tous les décodeurs sont maison.
 
-Log : `navigateur-v53.log`. Cache rendu **`RENDER_VERSION` 49**.
+Log : `navigateur-v54.log`. Cache rendu **`RENDER_VERSION` 50**.
+
+## Nouveautés v54
+
+- **AVIF : fusion des trois chantiers prouvés** (chantier « v51 »
+  intégré en v54, v51 étant les décodeurs rétro, v52 le XCF et v53 PSP/SVG ;
+  `RAPPORT-AVIF-V51.md` + rapports des trois copies) :
+  chroma 4:2:2/4:4:4 et profondeurs 10/12 bits (profils 0/1/2,
+  plans internes et sorties uint16 natifs), loop restoration
+  7.17 complète (Wiener/SGRPROJ/switchable, unités 64/128/256)
+  et `delta_q`/`delta_lf`, multi-tuiles ≤ 32, superbloc 128,
+  alpha mono 8 bits composé dans le canal A (jamais ignoré),
+  lossless (WHT, CfL spec 8.3.2). Ordre spec : deblock 7.14,
+  CDEF 7.15, restoration 7.17. 4:4:0 et matrice identité GBR
+  refusés proprement, comme SCT, grain, segmentation, qmatrix,
+  superres, palette/intrabc : placeholder honnête raison=7,
+  detail 72, jamais de faux pixel.
+- **Preuves MAE = 0 contre ffmpeg/libdav1d au pix_fmt natif** :
+  les trois suites des copies rejouées sur sources fusionnées
+  (`test_avif_v51_chroma_depth.py`, `test_avif_restoration.py`,
+  `test_avif_v51_tiles_alpha.py`) et combinaisons croisées
+  (`tests/avif/test_avif_v51.py`) : restoration × 422/444 ×
+  8/10/12 bits, restoration/delta × SB128 et × tuiles,
+  tuiles/SB128 × chroma/profondeur, lossless × 422/444 ×
+  10/12 bits et × tuiles/SB128, alpha corpus BGRA exact,
+  fuzz sans crash.
+- **Corpus réel : 24/27 décodés exacts, 3/27 refusés
+  proprement** (v50 : 7/27) : restent refusés SCT
+  (`real_128x96_avis`), grain (`real_333x257_denoise`) et GBR
+  (`real_64x48_gbr`). Le 24e, `real_64x48_lossless444`, vient du
+  croisement chroma 444 + lossless.
+- Cache rendu 49 → **50**, fenêtre de lecture 50 seule : les
+  vignettes AVIF sont redécodées une fois.
 
 ## Nouveautés v53
 
@@ -39,15 +71,7 @@ Log : `navigateur-v53.log`. Cache rendu **`RENDER_VERSION` 49**.
   Corpus 125 cas, fuzz guard 3 889 cas 0 crash.
 - **Extension `.nc` retirée** de `formats.inc` : en pratique
   `.nc` est du G-code CNC, pas une image ; NetCDF reste
-  reconnu via `.cdf`. **342 formats, 429 extensions** avant ajout `.grp` ci-dessous.
-- **SAI1/SAI2/GRP** (`sai1.inc` detail 77, `sai2grp.inc`
-  detail 78/79) : SAI1 déchiffré pages 4096, vignette embarquée
-  (case-5 129×66, aaa 375×281 prouvés) ; SAI2 vignette thum
-  jssf convertie JPEG maison (310×439, canvas 2480×3508,
-  dpcm refusé raison 7) ; GRP SZDD LZSS puis BMP interne
-  (CARD04 400×40, S_YAN 1728×400, YAN1 64×176 exacts).
-  TGA fresnelBasic 512×1 vérifié exact. **343 formats,
-  430 extensions.**
+  reconnu via `.cdf` (342 formats, 429 extensions avant `.grp`).
 - Cache rendu 48 → **49** (pixels PSP/SVG nouveaux),
   fenêtre `CacheLoad` 49 seule. `build.bat` cible
   `navigateur-vignettes-v53.exe` (il visait encore v51).
@@ -298,9 +322,9 @@ Log : `navigateur-v53.log`. Cache rendu **`RENDER_VERSION` 49**.
 
 ## Formats : reconnus ≠ décodés
 
-- **Reconnus** (listés dans la grille) : **342 formats, 429
-  extensions** (`formats.inc` ; `.nc` retiré en v53, G-code
-  CNC, NetCDF via `.cdf`).
+- **Reconnus** (listés dans la grille) : **343 formats, 430
+  extensions** (`formats.inc` ; `.nc` retiré et `.grp` ajouté
+  en v53, G-code CNC, NetCDF via `.cdf`).
 - **Décodés en natif maison** (pixels réels) : JPEG, PNG, GIF,
   BMP, TGA, PPM/PNM et famille Netpbm, QOI, IAF, GRA/Pi, TI,
   WebP lossless (VP8L) et lossy (VP8 intra), SVG, ANI/ICO/CUR,
@@ -395,7 +419,7 @@ la preuve finale.
 ## Cache et `RENDER_VERSION`
 
 Le cache disque est versionné par `RENDER_VERSION`
-(actuellement **44**). **Règle** : bumper `RENDER_VERSION` dès
+(actuellement **50**). **Règle** : bumper `RENDER_VERSION` dès
 qu'un changement modifie les **pixels** produits pour un même
 fichier (décodeur corrigé/ajouté, redimensionnement,
 placeholder, orientation) ; ne pas bumper pour une perf

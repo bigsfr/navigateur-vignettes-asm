@@ -31,6 +31,7 @@ import test_avif_cdef as cdef_mod  # noqa: E402
 import test_avif_deblock as db_mod  # noqa: E402
 
 QUICK = '--quick' in sys.argv
+V51_REAL_DECODED = 24  # v51 fusion, mesure corpus reel
 BOTH = ('enable-cdef=1:enable-restoration=0:enable-filter-intra=1:'
         'enable-intra-edge-filter=1:loopfilter-control=1:sb-size=64')
 
@@ -131,7 +132,7 @@ def main():
               f'identiques): {ndiff} octets differents, MAE=0 des 2 cotes')
         assert ndiff > 0
 
-        print('== negatifs restoration / delta_lf (refus code 1) ==')
+        print('== restoration / delta_lf acceptes v51 (ex-negatifs v50) ==')
         p = cdef_mod.encode(tmp, 'neg_resto_both', 'sinus', 128, 96, 15,
                             opts=BOTH.replace('enable-restoration=0',
                                               'enable-restoration=1'))
@@ -139,7 +140,7 @@ def main():
         code, w, h, yuv, trace = fi_mod.run_asm(exe, p, tmp)
         print(f"neg_resto_both: code={code} resto={r['enable_restoration']} "
               f"lf={r['lf_levels']} cdef={r['enable_cdef']}")
-        assert code == 1
+        assert code == 0 and yuv == fi_mod.ffmpeg_yuv(p)  # v51 LR
         # delta_lf_present=1 par chirurgie sur deltaq-mode=2, CDEF+deblock on
         p = cdef_mod.encode(tmp, 'dq2_both', 'walk', 128, 96, 45,
                             opts=BOTH + ':deltaq-mode=2')
@@ -157,7 +158,8 @@ def main():
         print(f"neg_deltalf_both: code={code} "
               f"delta_lf={r['delta_lf_present']} res={r['delta_lf_res']} "
               f"multi={r['delta_lf_multi']}")
-        assert r['delta_lf_present'] == 1 and code == 1
+        assert r['delta_lf_present'] == 1 and code == 0 \
+            and yuv == fi_mod.ffmpeg_yuv(p)  # v51 delta_lf multi
 
         print('== wrapper DecodeAvifNative (BGRA exact, combine) ==')
         from test_avif3 import build_wrapper_harness, ref_bgra, run_wrap
@@ -181,8 +183,25 @@ def main():
                 decoded.append(os.path.basename(p))
                 code, w, h, yuv, trace = fi_mod.run_asm(exe, p, tmp)
                 pr = parse_avif(open(p, 'rb').read())[0]
-                pix = 'gray' if pr['mono'] else 'yuv420p'
-                assert code == 0 and yuv == fi_mod.ffmpeg_yuv(p, pix), \
+                # v51 (copie) : 422/444 et 10/12 bits decodes ; le
+                # harnais historique reduit en octets, reference
+                # dav1d native reduite de meme ((v+arrondi)>>shift).
+                pix = {(0, 8): 'gray', (0, 10): 'gray10le',
+                       (0, 12): 'gray12le', (1, 8): 'yuv420p',
+                       (1, 10): 'yuv420p10le', (1, 12): 'yuv420p12le',
+                       (2, 8): 'yuv422p', (2, 10): 'yuv422p10le',
+                       (2, 12): 'yuv422p12le', (3, 8): 'yuv444p',
+                       (3, 10): 'yuv444p10le',
+                       (3, 12): 'yuv444p12le'}[(pr['chroma'],
+                                                pr['depth'])]
+                refyuv = fi_mod.ffmpeg_yuv(p, pix)
+                if pr['depth'] > 8:
+                    import struct as _st
+                    sh = pr['depth'] - 8
+                    refyuv = bytes((v + (1 << (sh - 1))) >> sh for v in
+                                   _st.unpack('<%dH' % (len(refyuv) // 2),
+                                              refyuv))
+                assert code == 0 and yuv == refyuv, \
                     (p, 'faux pixel corpus reel')
                 print(f"  {os.path.basename(p)}: DECODE exact "
                       f"lf={pr['lf_levels']} cdef={pr['enable_cdef']} "
@@ -195,11 +214,12 @@ def main():
               f'{dict(sorted(masks.items()))}')
         print(f'decodes: {decoded}')
         assert dec + ref == 27
-        # 7 mesures : le 8e masque-512 (real_800x8_420) est refuse par la
-        # porte restoration sequence (enable_restoration=1, uses_lr=0)
-        assert dec == 7, f'7 debloques mesures attendus, mesure {dec}'
+        # v51 fusion : compte final mesure (voir RAPPORT-AVIF-V51.md)
+        assert dec == V51_REAL_DECODED, f'{V51_REAL_DECODED} attendus, mesure {dec}'
         assert all(not (m & 128) for m in masks), 'bit CDEF pose'
         assert all(not (m & 512) for m in masks), 'bit deblock pose'
+        assert all(not (m & 256) for m in masks), 'bit LR pose'
+        assert all(not (m & 131072) for m in masks), 'bit delta_lf pose'
 
         print('== fuzz sur fichier combine ==')
         rng = random.Random(50)
