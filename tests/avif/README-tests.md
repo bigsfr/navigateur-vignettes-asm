@@ -16,3 +16,14 @@ et 300 fuzz deterministes (aucun crash, accord succes/echec).
 
 Resultat 2026-12-23 : corpus 47/47, corruptions 36/36 (codes
 identiques), fuzz 300 sans probleme.
+
+# Tests tuile AVIF v48 (avif3.inc + av1_tables.inc + wrapper)
+
+Verifier : python3 test_avif3.py [--quick]
+Harnais Linux harness_avif3.asm (memes sources integrees que
+main.asm) : corpus contraint MAE=0 contre ffmpeg/dav1d, variantes
+generees smooth/CfL/angle-delta/mono jusqu'a 1024x768 MAE=0,
+corpus phase1 0/47 decode (0/27 reels, refus propres), wrapper
+DecodeAvifNative extrait de main.asm (BGRA exact, refus detail 72,
+grow work/pix, budget 33), fuzz 300, assemblage win64.
+Resultat 2026-12-25 : OK (voir RAPPORT-AVIF-V48.md).

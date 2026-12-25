@@ -4,8 +4,9 @@
 ; 100% assembleur x64 NASM, aucune librairie, aucun appel externe.
 ; A inclure APRES avif.inc (utilise les %define AV_* de la structure info).
 ;
-; ETAT HONNETE (voir RAPPORT-AVIF-PHASE2.md) : ce fichier ne decode PAS
-; encore une tuile AV1 complete (syntaxe partition/modes/coefficients +
+; ETAT (v48 : tuile decodee par avif3.inc, voir RAPPORT-AVIF-V48.md ;
+; ce fichier fournit entropie/couverture/YUV->BGRA) : il ne decode PAS
+; a lui seul une tuile AV1 complete (syntaxe partition/modes/coefficients +
 ; tables CDF par defaut spec 9.4 + directionnels/CfL/palette + deblock/
 ; CDEF/restoration restent a faire, ~plusieurs milliers de lignes).
 ; Il fournit, prouves exacts contre une reference Python ecrite depuis la
@@ -535,8 +536,12 @@ Avif2Coverage:
 ;   +24 above q (w octets), +32 left q (h octets), +40 corner d,
 ;   +44 availU d, +48 availL d
 ; Modes : 0 DC, 1 V, 2 H, 12 PAETH. Autres : retour 1 (non implemente).
-; Bords indisponibles : above=127, left=129, corner=127 (spec 7.11.2.2
-; valeurs de remplissage 8 bits), DC sans bord = 128.
+; Bords indisponibles : construction spec 7.11.2.1 (corrige v48,
+; defauts signales par le chantier A) : sans above mais avec left,
+; AboveRow est constant = left[0] (et symetriquement LeftCol =
+; above[0]) ; sans aucun bord above=127, left=129, corner=128 ;
+; corner = above[0] si seul above, left[0] si seul left.
+; DC sans bord = 128.
 ; Retour eax 0 ok, 1 mode non implemente, 2 arguments invalides.
 ; ============================================================================
 %define IP_DST 0
@@ -555,18 +560,30 @@ Av1IntraEdge:
     test edx,edx
     jnz .left
     cmp dword [rbx+IP_AVAILU],0
-    je .fillu
+    je .noabove
     mov rax,[rbx+IP_ABOVE]
     movzx eax,byte [rax+rcx]
+    ret
+.noabove:                       ; spec : AboveRow = left[0] si left dispo
+    cmp dword [rbx+IP_AVAILL],0
+    je .fillu
+    mov rax,[rbx+IP_LEFT]
+    movzx eax,byte [rax]
     ret
 .fillu:
     mov eax,127
     ret
 .left:
     cmp dword [rbx+IP_AVAILL],0
-    je .filll
+    je .noleft
     mov rax,[rbx+IP_LEFT]
     movzx eax,byte [rax+rcx]
+    ret
+.noleft:                        ; spec : LeftCol = above[0] si above dispo
+    cmp dword [rbx+IP_AVAILU],0
+    je .filll
+    mov rax,[rbx+IP_ABOVE]
+    movzx eax,byte [rax]
     ret
 .filll:
     mov eax,129
@@ -725,7 +742,7 @@ Av1IntraPred:
     jmp .hy
 .paeth:
     ; pred = argmin |base - candidat|, base = above[x]+left[y]-corner,
-    ; candidats above,left,corner ; egalites : above, puis left (spec).
+    ; candidats left,above,corner ; egalites : left d'abord (spec).
     xor r14d,r14d               ; y
 .py:
     cmp r14d,[rbx+IP_H]
@@ -744,10 +761,20 @@ Av1IntraPred:
     mov r13d,eax                ; left
     mov esi,[rbx+IP_CORNER]
     cmp dword [rbx+IP_AVAILU],0
-    jne .pcorner
+    je .pnoabove
     cmp dword [rbx+IP_AVAILL],0
-    jne .pcorner
-    mov esi,127
+    jne .pcorner                ; les deux bords : corner fourni
+    mov rax,[rbx+IP_ABOVE]      ; seul above : corner = above[0]
+    movzx esi,byte [rax]
+    jmp .pcorner
+.pnoabove:
+    cmp dword [rbx+IP_AVAILL],0
+    je .pnobord
+    mov rax,[rbx+IP_LEFT]       ; seul left : corner = left[0]
+    movzx esi,byte [rax]
+    jmp .pcorner
+.pnobord:
+    mov esi,128                 ; aucun bord : corner spec = 128
 .pcorner:
     and esi,255
     lea eax,[r12+r13]
@@ -770,19 +797,21 @@ Av1IntraPred:
     jns .d3
     neg edi
 .d3:                            ; edi = pCorner
-    mov eax,r12d                ; choix par defaut above
-    cmp ecx,edx
-    jbe .chkcorner              ; pAbove <= pLeft : garder above
+    ; ordre spec 7.11.2.2 (corrige v48) : left si pLeft<=pTop et
+    ; pLeft<=pCorner (egalite pLeft=pTop -> Left), sinon top si
+    ; pTop<=pCorner, sinon corner.
+    cmp edx,ecx
+    ja .chkabove                ; pLeft > pAbove
     cmp edx,edi
-    jbe .chooseleft             ; pLeft <= pCorner
-    mov eax,esi
+    ja .chkabove                ; pLeft > pCorner
+    mov eax,r13d                ; left
     jmp .store
-.chooseleft:
-    mov eax,r13d
-    jmp .store
-.chkcorner:
+.chkabove:
     cmp ecx,edi
-    jbe .store                  ; pAbove <= pCorner
+    ja .choosecorner            ; pAbove > pCorner
+    mov eax,r12d                ; above
+    jmp .store
+.choosecorner:
     mov eax,esi
 .store:
     mov rcx,[rbx+IP_DST]

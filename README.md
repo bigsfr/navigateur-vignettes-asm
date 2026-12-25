@@ -1,4 +1,4 @@
-# Navigateur de vignettes — v47 (perf JPEG turbo bit-identique + socle AVIF phase 2 sans pixel, sur v46 JP2/GIF/sécurité)
+# Navigateur de vignettes — v48 (AVIF pixels sous-ensemble prouvé, sur v47 perf JPEG turbo + socle AVIF)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell** (AVX2/BMI2/CRC32 exigés,
@@ -7,10 +7,50 @@ décodage** : tous les décodeurs sont maison. Aucun GDI+, aucun
 fournisseur de vignettes de l'Explorateur, aucune icône de repli :
 un format sans décodeur affiche un placeholder honnête.
 
-Log : `navigateur-v47.log` (titre, log et exe en v47, source
-unique `APP_VERSION "v47"` dans `main.asm`).
-Cache rendu **`RENDER_VERSION` 43, inchangé** : la v47 est
-bit-identique, le cache v46 reste valide.
+Log : `navigateur-v48.log` (titre, log et exe en v48, source
+unique `APP_VERSION "v48"` dans `main.asm`).
+Cache rendu **`RENDER_VERSION` 44** : les pixels AVIF sont
+nouveaux, le cache 43 est rejeté et les vignettes redécodées
+une fois.
+
+## Nouveautés v48
+
+- **AVIF pixels, sous-ensemble prouvé** (`avif3.inc` 5 973 lignes
+  + `av1_tables.inc` tables normatives générées, voie `A`,
+  detail 72, `RAPPORT-AVIF-V48.md`) : décodeur de tuile AV1 intra
+  100 % assembleur maison (partition, modes directionnels/smooth/
+  PAETH/CfL, coefficients, DCT/ADST/identité, déquantisation),
+  **MAE = 0 contre ffmpeg/libdav1d** sur le corpus contraint
+  `tests/avif/corpus_phase2/` (4 fichiers) et des variantes
+  générées (smooth/CfL/angle-delta réactivés, monochrome,
+  jusqu'à 1024×768). Accepté uniquement : profil 0, 8 bits,
+  mono/4:2:0, keyframe intra `primary_ref=7`, superbloc 64,
+  **1 tuile**, CDEF/restoration/filter-intra/edge-filter
+  désactivés en séquence, loop filter 0, pas de
+  screen-content-tools/intrabc/palette/segmentation/delta-q/
+  qmatrix/superres/film grain/**alpha**, pas lossless, tx
+  largest/select, dimensions ≤ 4096×4096, matrice BT.601/709
+  (non spécifiée → 601). Tout le reste : **placeholder honnête
+  raison=7, detail 72, jamais de faux pixel** ; tuile corrompue
+  dans le sous-ensemble : raison=3 detail 72 ; budget dépassé :
+  detail 33.
+- **Corpus réel : 0/27 décodé, 27/27 refusés proprement** (et
+  0/47 sur le corpus phase 1 complet, synthétiques inclus) :
+  les AVIF réels activent filter-intra en séquence (27/27),
+  CDEF (23/27) et deblocking (21/27), entre autres blocages.
+  La v48 décode donc les AVIF du sous-ensemble contraint, pas
+  encore les AVIF « réels » courants ; les prochains chantiers
+  par impact sont filter-intra + edge-filter, CDEF, deblocking,
+  multi-tuiles (briques B/C prouvées en réserve, non intégrées :
+  voir le rapport). Preuve : `tests/avif/test_avif3.py`
+  (MAE, refus, fuzz, wrapper, assemblage win64).
+- **Défauts avif2 corrigés** (signalés par le chantier A) :
+  PAETH à égalité choisit Left (spec), bords indisponibles
+  construits selon l'autre bord (AboveRow constant = left[0],
+  coin 128 sans bord). Le chemin v48 n'utilisait pas ces
+  primitives, mais elles sont désormais spec.
+- **Cache** : `RENDER_VERSION` 43 → **44** (pixels AVIF
+  nouveaux) ; fenêtre de lecture 44 seule.
 
 ## Nouveautés v47
 
@@ -87,7 +127,7 @@ bit-identique, le cache v46 reste valide.
 
 ## Usage
 
-1. Lancer `navigateur-vignettes-v47.exe` (voir Compilation).
+1. Lancer `navigateur-vignettes-v48.exe` (voir Compilation).
 2. Choisir un dossier dans l'arbre à gauche : les vignettes du
    dossier s'affichent en grille, **non récursif**, sans tri.
 3. Molette : défilement ; **Ctrl+molette : zoom** des vignettes.
@@ -96,7 +136,7 @@ bit-identique, le cache v46 reste valide.
 5. Double-clic : ouvre le fichier dans l'application associée
    Windows — **sauf** extensions exécutables/scripts, refusées et
    journalisées (voir Sécurité).
-6. Journal : `navigateur-v47.log` à côté de l'exe (rotation à
+6. Journal : `navigateur-v48.log` à côté de l'exe (rotation à
    8 Mio vers `.log.old`) ; cache disque borné dans
    `cache-vignettes\`.
 
@@ -108,10 +148,12 @@ bit-identique, le cache v46 reste valide.
   BMP, TGA, PPM/PNM et famille Netpbm, QOI, IAF, GRA/Pi, TI,
   WebP lossless (VP8L) et lossy (VP8 intra), SVG, ANI/ICO/CUR,
   EPS (aperçu TIFF DOS), TIFF, PCX, PSD/PDD/PSB, PSP, DXF,
-  **JP2/J2K**, XBM/XPM, WBMP, RAS, SGI, XWD, HDR, DDS, PCD,
+  **JP2/J2K**, **AVIF (sous-ensemble contraint ci-dessus
+  uniquement)**, XBM/XPM, WBMP, RAS, SGI, XWD, HDR, DDS, PCD,
   PES, MNG, PICT…
 - **Reconnus sans décodeur** (placeholder, raison 7 au journal) :
-  notamment AVIF (parse du conteneur seul, aucun pixel), JXL,
+  notamment AVIF hors sous-ensemble v48 (0/27 du corpus réel),
+  JXL,
   HEIC/HEIF, JPEG XR/LS et les formats rétro rares. Le bilan des
   placeholders par raison/détail est journalisé à chaque dossier.
 
@@ -158,15 +200,15 @@ Compilation :
 build.bat
 ```
 
-Produit **`navigateur-vignettes-v47.exe`** dans le dossier du
-projet (version synchronisée avec `APP_VERSION "v47"` dans
+Produit **`navigateur-vignettes-v48.exe`** dans le dossier du
+projet (version synchronisée avec `APP_VERSION "v48"` dans
 `main.asm`, source unique du titre et du log
-`navigateur-v47.log`). `build.bat` contrôle d'abord
+`navigateur-v48.log`). `build.bat` contrôle d'abord
 `where nasm` / `where golink` et s'arrête avec un message clair
 si l'un des deux est absent du `PATH` ; il supprime ensuite
-`main.obj`, `main.exe` et `navigateur-vignettes-v47.exe` avant
+`main.obj`, `main.exe` et `navigateur-vignettes-v48.exe` avant
 de compiler, pour qu'un ancien exe ne soit jamais pris pour le
-résultat d'un build en échec (si l'exe v47 est encore là après
+résultat d'un build en échec (si l'exe v48 est encore là après
 suppression, par exemple parce qu'il est en cours d'exécution,
 le script s'arrête : fermer le navigateur, puis relancer).
 Chaque étape est vérifiée **y compris le renommage final**,
@@ -176,7 +218,7 @@ en cas d'échec. Commandes exécutées par `build.bat` :
 ```bat
 nasm -f win64 main.asm -o main.obj
 golink /entry WinMain main.obj kernel32.dll user32.dll gdi32.dll shell32.dll comctl32.dll ole32.dll
-ren main.exe navigateur-vignettes-v47.exe
+ren main.exe navigateur-vignettes-v48.exe
 ```
 
 `ole32.dll` ne sert qu'au glisser-déposer source OLE
@@ -196,7 +238,7 @@ la preuve finale.
 ## Cache et `RENDER_VERSION`
 
 Le cache disque est versionné par `RENDER_VERSION`
-(actuellement **43**). **Règle** : bumper `RENDER_VERSION` dès
+(actuellement **44**). **Règle** : bumper `RENDER_VERSION` dès
 qu'un changement modifie les **pixels** produits pour un même
 fichier (décodeur corrigé/ajouté, redimensionnement,
 placeholder, orientation) ; ne pas bumper pour une perf
@@ -204,7 +246,8 @@ bit-identique, la sécurité, le journal ou la documentation.
 En v46 les pixels changent (JP2, GIF) : bump 42 → 43, fenêtre
 de lecture resserrée à 43 seule. En v47 (perf JPEG
 bit-identique + socle AVIF sans pixel) : aucun bump, le cache
-43 reste valide.
+43 reste valide. En v48 (pixels AVIF nouveaux) : bump 43 → 44,
+fenêtre de lecture resserrée à 44 seule.
 
 ## Tests (clone neuf)
 

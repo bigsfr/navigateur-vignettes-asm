@@ -166,8 +166,10 @@ def test_ec():
 
 # ---------- references primitives ----------
 def ref_intra(w, h, mode, au, al, corner, above, left):
-    def ea(x): return above[x] if au else 127
-    def el(y): return left[y] if al else 129
+    # construction spec 7.11.2.1 (v48) : bord manquant = premier
+    # pixel de l'autre bord si disponible, sinon 127/129.
+    def ea(x): return above[x] if au else (left[0] if al else 127)
+    def el(y): return left[y] if al else (above[0] if au else 129)
     out = bytearray(w * h)
     if mode == 0:
         vals = ([above[x] for x in range(w)] if au else []) + \
@@ -182,11 +184,13 @@ def ref_intra(w, h, mode, au, al, corner, above, left):
                 out[y * w + x] = el(y)
             elif mode == 12:
                 a, l = ea(x), el(y)
-                c = corner if (au or al) else 127
+                c = corner if (au and al) else \
+                    (above[0] if au else (left[0] if al else 128))
                 base = a + l - c
                 pa, pl, pc = abs(base - a), abs(base - l), abs(base - c)
-                out[y * w + x] = a if (pa <= pl and pa <= pc) else \
-                    (l if pl <= pc else c)
+                # ordre spec : left d'abord a egalite
+                out[y * w + x] = l if (pl <= pa and pl <= pc) else \
+                    (a if pa <= pc else c)
     return bytes(out)
 
 def test_intra():
@@ -356,7 +360,7 @@ def test_coverage():
                 out = run(struct.pack('<I', 6) + data)
                 status, mask = struct.unpack('<II', out[:8])
                 assert status == 0 and mask == 0, f'{f} masque {mask}'
-                print(f'  corpus_phase2/{f}: masque=0 (cible, non decode)')
+                print(f'  corpus_phase2/{f}: masque=0 (cible v48, decode par avif3 : test_avif3.py)')
     return len(real), in_subset, counts
 
 def test_fuzz():
@@ -384,4 +388,4 @@ if __name__ == '__main__':
     test_yuv()
     test_coverage()
     test_fuzz()
-    print('TOUT OK phase2 (primitives exactes, 0 pixel corpus decode)')
+    print('TOUT OK phase2 (primitives exactes ; pixels v48 : test_avif3.py)')
