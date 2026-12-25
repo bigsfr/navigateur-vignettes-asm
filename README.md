@@ -1,17 +1,30 @@
-# Navigateur de vignettes — v50 (AVIF deblock + CDEF, sur v49 filter-intra + edge)
+# Navigateur de vignettes — v51 (décodeurs rétro, sur v50 AVIF deblock + CDEF)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
-assembleur x64 NASM, optimisé Haswell** (AVX2/BMI2/CRC32 exigés,
-aucun mode de compatibilité), **sans aucune librairie de
-décodage** : tous les décodeurs sont maison. Aucun GDI+, aucun
-fournisseur de vignettes de l'Explorateur, aucune icône de repli :
-un format sans décodeur affiche un placeholder honnête.
+assembleur x64 NASM, optimisé Haswell**, **sans aucune librairie de
+décodage** : tous les décodeurs sont maison.
 
-Log : `navigateur-v50.log` (titre, log et exe en v50, source
-unique `APP_VERSION "v50"` dans `main.asm`).
-Cache rendu **`RENDER_VERSION` 46** : les AVIF deblock/CDEF sont
-nouveaux, le cache 45 est rejeté et les vignettes redécodées
-une fois.
+Log : `navigateur-v51.log`. Cache rendu **`RENDER_VERSION` 47**.
+
+## Nouveautés v51
+
+- **Décodeurs rétro réels** (voie `R`, nearest pixel-art) :
+  Amiga IFF ILBM/LBM (ByteRun1, HAM/EHB, masque), PBM, ACBM,
+  RGB8/RGBN, ANIM 1re frame, CDXL 1re frame (`retro_amiga.inc`,
+  detail 73) ; Atari DEGAS PI/PC 1-3, NEOchrome, Spectrum 512
+  SPC/SPS/SPU, C64 Koala/Doodle/Art Studio, FLI/FLC 1re frame,
+  MacPaint, GEM IMG (`retro_atari_c64.inc`, detail 74) ; MSX
+  SC2/SC5/SC7/SC8/GE5, Amstrad CPC, Apple II HGR/SHR, PC-98 MAG,
+  NES CHR, Game Boy tuiles, Falcon XGA (`retro_misc.inc`,
+  detail 75). ZX Spectrum écran par contenu seulement, extension
+  `.scr` jamais réintroduite (exécutable Windows).
+- **Preuves pixel-exact** : 113 + 120 + 132 contrôles, fuzz guard
+  994 + 280 + 819 cas sans crash. Fichier réel de Jerome
+  `loadscreen.ilbm` 320×200 décodé pixel-exact (SHA BGRA en
+  régression dans `tests/test_retro_amiga.py`).
+- Échantillons valides : `echantillons-retro-v51.zip`.
+- Limites : SHAM/CTBL, ILBM deep, ANIM op J, CDXL YUV/DCTV,
+  MAKI01, CPC sans palette = repli documenté.
 
 ## Nouveautés v50
 

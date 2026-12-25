@@ -243,8 +243,8 @@
 BITS 64
 default rel
 
-%define APP_VERSION "v50" ; source unique titre/log/exe
-%define RENDER_VERSION 46 ; version du rendu mis en cache disque
+%define APP_VERSION "v51" ; source unique titre/log/exe
+%define RENDER_VERSION 47 ; version du rendu mis en cache disque
 ; REGLE CACHE (revue secu, a appliquer a chaque changement) :
 ; bumper RENDER_VERSION des qu'un changement modifie les PIXELS
 ; produits pour un meme fichier (correction/ajout de decodeur,
@@ -446,7 +446,7 @@ szFmtBilanDetail5 db "bilan placeholders raison3 detail 40-47 : 40=%u 41=%u 42=%
 szFmtBilanDetail6 db "bilan placeholders raison3 detail 48-55 : 48=%u 49=%u 50=%u 51=%u 52=%u 53=%u 54=%u 55=%u (50 formats1 Netpbm/XBM/XPM/WBMP/RAS/SGI/XWD)",13,10,0
 szFmtBilanDetail7 db "bilan placeholders raison3 detail 56-63 : 56=%u 57=%u 58=%u 59=%u 60=%u 61=%u 62=%u 63=%u (60 formats2 HDR/DDS/PCD/PES/MNG/PICT)",13,10,0
 szFmtBilanDetail8 db "bilan placeholders raison3 detail 64-71 : 64=%u 65=%u 66=%u 67=%u 68=%u 69=%u 70=%u 71=%u (70 JP2 decodeur etape<<8 : 1 boxes 2 SIZ 3 COD/QCD 4 tuile/SOT 5 tier2 paquets 6 MQ/EBCOT 7 DWT 8 MCT/couleur 9 non supporte ; 71 JXL sans decodeur)",13,10,0
-szFmtBilanDetail9 db "bilan placeholders raison3 detail 72-79 : 72=%u 73=%u 74=%u 75=%u 76=%u 77=%u 78=%u 79=%u (72 AVIF decodeur etape<<8 : 1 parse diag=code 2 hors sous-ensemble raison7 diag=masque 3 tuile corrompue diag=code 4 matrice couleur raison7 ; budget=33)",13,10,0
+szFmtBilanDetail9 db "bilan placeholders raison3 detail 72-79 : 72=%u 73=%u 74=%u 75=%u 76=%u 77=%u 78=%u 79=%u (73 retro Amiga, 74 retro Atari/C64, 75 retro MSX/CPC/Apple/MAG/CHR/GB/XGA, contexte<<8 ; 72 AVIF decodeur etape<<8 : 1 parse diag=code 2 hors sous-ensemble raison7 diag=masque 3 tuile corrompue diag=code 4 matrice couleur raison7 ; budget=33)",13,10,0
 szBilanDetailFmts dq szFmtBilanDetail0,szFmtBilanDetail1,szFmtBilanDetail2,szFmtBilanDetail3,szFmtBilanDetail4,szFmtBilanDetail5,szFmtBilanDetail6,szFmtBilanDetail7,szFmtBilanDetail8,szFmtBilanDetail9
 szBilanExtHead db "bilan placeholders par extension : ",0
 szFmtBilanExt db ".%s=%u ",0
@@ -2788,6 +2788,11 @@ MakeThumb:
     jbe .pixyes
     cmp qword [rbp-88],0
     je .pixdone
+    mov rcx,[rbp-88]            ; v51 retro : pixel art, nearest
+    lea rdx,[szExtRetroAll]
+    call IsExtIn
+    test eax,eax
+    jnz .pixyes
     mov rcx,[rbp-88]
     lea rsi,[rcx+E_PATH]
     xor edx,edx                   ; offset dernier point
@@ -5352,6 +5357,30 @@ DecodeViaDecoder:
     mov rcx,[rbp-24]
     mov edx,3                   ; phase decodage
     call SetPhase
+    ; v51 : 5e argument = pointeur extension (retro par extension),
+    ; calcule depuis le chemin de l'entree, ignore par les autres
+    mov rax,[rbp-24]
+    lea rax,[rax+E_PATH]
+    xor ecx,ecx
+    xor edx,edx
+.extscan51:
+    cmp byte [rax+rcx],0
+    je .extdone51
+    cmp byte [rax+rcx],'\'
+    jne .extdot51
+    xor edx,edx
+    jmp .extnext51
+.extdot51:
+    cmp byte [rax+rcx],'.'
+    jne .extnext51
+    lea rdx,[rcx+1]
+.extnext51:
+    inc rcx
+    cmp rcx,259
+    jb .extscan51
+.extdone51:
+    lea rax,[rax+rdx]
+    mov [rsp+32],rax
     mov rcx,[rbp-8]
     mov rdx,[rbp-16]
     mov r8d,[thumbSize]
@@ -5407,6 +5436,8 @@ DecodeViaDecoder:
     cmp qword [rbp-32],'2'      ; v46 JP2 variante non supportee -> raison 7
     je .nodecoder7
     cmp qword [rbp-32],'A'      ; v48 AVIF hors sous-ensemble -> raison 7
+    je .nodecoder7
+    cmp qword [rbp-32],'R'      ; v51 retro variante non supportee -> raison 7
     jne .refuse3
 .nodecoder7:
     mov rcx,[rbp-24]
@@ -5659,6 +5690,20 @@ szExtFormats db "pbm",0,"pgm",0,"ppm",0,"pam",0,"pnm",0,"xbm",0,"xpm",0
     db "hdr",0,"dds",0,"pcd",0,"pes",0,"mng",0,"pict",0,"pct",0,0
 szExtJp2 db "jp2",0,"jpx",0,"j2k",0,"jpf",0,"j2c",0,"jpc",0,0
 szExtJxl db "jxl",0,0
+; v51 retro : listes par groupe de decodeurs maison
+szExtRetroAmiga db "iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
+    db "rgb8",0,"rgbn",0,"cdxl",0,"anim",0,0
+szExtRetroAtari db "pi1",0,"pi2",0,"pi3",0,"pc1",0,"pc2",0,"pc3",0
+    db "neo",0,"spc",0,"sps",0,"koa",0,"kla",0,"dd",0,"ddl",0,"aas",0
+    db "fli",0,"flc",0,"macp",0,"mpnt",0,"img",0,0
+szExtRetroMisc db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"cpc",0
+    db "hgr",0,"shr",0,"mag",0,"chr",0,"gbt",0,"xga",0,0
+szExtRetroAll db "iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
+    db "rgb8",0,"rgbn",0,"cdxl",0,"anim",0,"pi1",0,"pi2",0,"pi3",0
+    db "pc1",0,"pc2",0,"pc3",0,"neo",0,"spc",0,"sps",0,"koa",0,"kla",0
+    db "dd",0,"ddl",0,"aas",0,"fli",0,"flc",0,"macp",0,"mpnt",0,"img",0
+    db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"cpc",0,"hgr",0,"shr",0
+    db "mag",0,"chr",0,"gbt",0,"xga",0,0
 
 ; IsExtIn(rcx=entree, rdx=liste) -> eax 1/0 (extension minuscules)
 IsExtIn:
@@ -6423,6 +6468,24 @@ DecodeNativeAll:
     je .formats
 .v42ext:
     mov rcx,[rbp-8]
+    lea rdx,[szExtRetroAmiga]
+    call IsExtIn
+    test eax,eax
+    jnz .retroamiga
+    mov rcx,[rbp-8]
+    lea rdx,[szExtRetroAtari]
+    call IsExtIn
+    test eax,eax
+    jnz .retroataric64
+    mov rcx,[rbp-8]
+    lea rdx,[szExtRetroMisc]
+    call IsExtIn
+    test eax,eax
+    jnz .retromisc
+    mov rax,[rbp-16]
+    cmp dword [rax],'FORM'      ; IFF deguise autre extension
+    je .retroamiga
+    mov rcx,[rbp-8]
     lea rdx,[szExtFormats]
     call IsExtIn
     test eax,eax
@@ -6452,6 +6515,21 @@ DecodeNativeAll:
     lea rax,[DecodeDxfNative]
     mov [rbp-32],rax
     mov qword [rbp-40],'X'
+    jmp .whole
+.retroamiga:
+    lea rax,[DecodeRetroAmigaNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'R'
+    jmp .whole
+.retroataric64:
+    lea rax,[DecodeRetroExtNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'R'
+    jmp .whole
+.retromisc:
+    lea rax,[DecodeRetroMiscExtNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'R'
     jmp .whole
 .formats:
     lea rax,[DecodeFormatsNative]
@@ -6716,6 +6794,9 @@ DecodeNativeAll:
 %include "dxf.inc" ; v41 DXF ASCII/binaire rendu maison
 %include "formats1.inc" ; v42 Netpbm/XBM/XPM/PICON/WBMP/RAS/SGI/XWD maison
 %include "formats2.inc" ; v42 HDR/DDS/PCD/PES/MNG/PICT maison
+%include "retro_amiga.inc" ; v51 Amiga IFF ILBM/HAM/EHB/ACBM/RGB8/RGBN/ANIM/CDXL detail73
+%include "retro_atari_c64.inc" ; v51 Atari DEGAS/NEO/Spectrum512 C64 Koala/Doodle/AAS FLI/FLC MacPaint GEM detail74
+%include "retro_misc.inc" ; v51 MSX CPC Apple HGR/SHR MAG CHR GB XGA ZX-contenu detail75 ; v42 HDR/DDS/PCD/PES/MNG/PICT maison
 %include "jp2.inc" ; v46 decodeur JP2/J2K maison (voie 2, detail 70)
 %include "webp.inc" ; v25 decodeur WebP lossless VP8L maison
 %include "vp8.inc" ; v35 decodeur WebP lossy VP8 intra maison
