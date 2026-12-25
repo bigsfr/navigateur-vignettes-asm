@@ -3,7 +3,7 @@
 ; Based on ISO/IEC 18181-1 and libjxl 0.11.1 public format implementation.
 ; Supported: still RGB XYB, 8/10/12 integer bits, default color and opsin,
 ; no extra channels or extensions, regular final VarDCT frame, one pass,
-; no crop/blend/flags/upsampling, default filter weights, unpermuted TOC.
+; no crop/blend/flags/upsampling, default filter weights, unpermuted TOC (optional JXL_VARDCT_THUMB extended bounded permutation).
 ; ABI Win64 rcx=file, rdx=len, r8=disjoint out pointer, r9=out capacity.
 ; rc 1 header+TOC established, 0 malformed/truncated, 2 output too small,
 ; 4 unsupported. Never rc 1 means pixels. Output valid only on rc 1,
@@ -17,6 +17,7 @@
 ; Padding must be zero, TOC lengths must sum to exact codestream end.
 %define JXVH_MAX_TOC 2048
 %define JXVH_OUT_SIZE (64+16*JXVH_MAX_TOC)
+%define JXVH_EXT_SIZE 0x500000
 section .rdata
 align 8
 JxvhTocDist: dd 10,0,14,1024,22,17408,30,4211712
@@ -66,6 +67,8 @@ JxlVarDctProbe:
     jz .small
     cmp r9,JXVH_OUT_SIZE
     jb .small
+    mov [rbp-88],r9
+    mov dword [rbp-96],0
     mov r12,rcx
     mov r13,r8
     lea r14,[rbp-1280]
@@ -204,7 +207,29 @@ JxlVarDctProbe:
     cmp ecx,JXVH_MAX_TOC
     ja .unsupported
     mov [rbp-80],ecx
+%ifdef JXL_VARDCT_THUMB
+    JXVH_BITS 1                 ; permutation flag
+    test eax,eax
+    jz .toc_align
+    cmp qword [rbp-88],JXVH_EXT_SIZE
+    jb .unsupported
+    mov rcx,[r14+JXLC_CS_PTR]
+    test rcx,rcx
+    jz .unsupported
+    mov rdx,[r14+JXLC_CS_LEN]
+    mov r8,[rbp-72]
+    mov r9,r13
+    mov eax,[rbp-80]
+    mov [rsp+32],rax
+    call JxlVReadTocPermutation
+    test eax,eax
+    jnz .unsupported
+    mov [rbp-72],rdx
+    mov dword [rbp-96],1
+.toc_align:
+%else
     JXVH_ZERO 1                 ; permutation
+%endif
     JXVH_ALIGN
     xor ebx,ebx
     xor r15d,r15d
@@ -239,13 +264,40 @@ JxlVarDctProbe:
     xor ebx,ebx
 .offsets:
     cmp ebx,[rbp-80]
-    jae .success
+    jae .permute
     mov ecx,ebx
     shl rcx,4
     mov [r13+64+rcx],rax
     add rax,[r13+64+rcx+8]
     inc ebx
     jmp .offsets
+.permute:
+%ifdef JXL_VARDCT_THUMB
+    cmp dword [rbp-96],0
+    je .success
+    ; Physical TOC -> logical table. Permutation is logical -> physical.
+    lea rsi,[r13+64]
+    lea rdi,[r13+0x11000]
+    mov ecx,[rbp-80]
+    shl ecx,1
+    rep movsq
+    xor ecx,ecx
+.reorder:
+    cmp ecx,[rbp-80]
+    jae .success
+    mov eax,[r13+0xc000+rcx*4]
+    cmp eax,[rbp-80]
+    jae .invalid
+    shl eax,4
+    mov edx,ecx
+    shl edx,4
+    mov r8,[r13+0x11000+rax]
+    mov r9,[r13+0x11000+rax+8]
+    mov [r13+64+rdx],r8
+    mov [r13+64+rdx+8],r9
+    inc ecx
+    jmp .reorder
+%endif
 .success:
     mov eax,[rbp-80]
     mov [r13+48],eax

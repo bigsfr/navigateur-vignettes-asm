@@ -149,6 +149,133 @@ DecodeJxlNative:
     jnz .unsup_frame            ; animation/preview : jamais la 1re frame
     cmp dword [rax+JXLC_ORIENTATION],1
     jne .unsup_meta             ; orientation != 1 (pas de rotation maison)
+%ifdef JXL_DC_PREVIEW_EXPERIMENT
+    ; Thumbnail-enabled callers: reduced DC preview, unchanged Modular.
+    ; Contiguous raw/jxlc only. Full-size caller (thumb=0) stays ordinary.
+    mov rcx,[rbp-32]
+    cmp qword [rbp-1352],0
+    je .ordinary_decode
+    cmp qword [rbp-1360],0x1000000
+    ja .ordinary_decode
+    mov eax,[rcx+INF_SRCW]
+    mov edx,[rcx+INF_SRCH]
+    cmp eax,edx
+    cmovb eax,edx
+    cmp eax,512
+    jbe .ordinary_decode
+    mov edx,[rbp-24]
+    cmp edx,64
+    jb .ordinary_decode
+    cmp edx,256
+    ja .ordinary_decode
+    mov rax,[rcx+INF_WORKPTR]
+    test rax,rax
+    jz .ordinary_decode
+    test al,15
+    jnz .ordinary_decode
+    cmp qword [rcx+INF_WORKSIZE],JXVH_EXT_SIZE
+    jb .ordinary_decode
+    ; Header probe and budget check first; no full-raster reservation.
+    mov r8,rax
+    mov r9d,JXVH_EXT_SIZE
+    mov rcx,[rbp-1352]
+    mov rdx,[rbp-1360]
+    call JxlVarDctProbe
+    cmp eax,1
+    jne .ordinary_decode
+    mov rcx,[rbp-32]
+    mov rax,[rcx+INF_WORKPTR]
+    cmp dword [rax+8],8
+    jne .ordinary_decode
+    cmp dword [rax+16],2
+    jb .ordinary_decode
+    cmp dword [rax+20],16
+    ja .ordinary_decode
+    mov eax,[rcx+INF_SRCW]
+    or eax,[rcx+INF_SRCH]
+    test eax,7
+    jnz .ordinary_decode
+    mov eax,[rcx+INF_SRCW]
+    mov edx,[rcx+INF_SRCH]
+    cmp eax,edx
+    cmovb eax,edx
+    mov edx,[rbp-24]
+    shl edx,3
+    cmp eax,edx
+    jb .dc_grid_too_small
+    ; Only once full bounded scratch is provided charge decode budget.
+    cmp qword [rcx+INF_WORKSIZE],JVT_NEED
+    jb .thumb_call
+    mov rdx,[rbp-1376]
+    shr rdx,1
+    call BudgetCharge
+    test eax,eax
+    jz .ret0
+.thumb_call:
+    mov rcx,[rbp-32]
+    lea rax,[rbp-1544]
+    mov rdx,[rcx+INF_OUTCAP]
+    mov [rax+16],rdx
+    mov rdx,[rcx+INF_WORKPTR]
+    mov [rax+24],rdx
+    mov rdx,[rcx+INF_WORKSIZE]
+    mov [rax+32],rdx
+    mov edx,[rbp-24]
+    mov [rax+48],edx
+    mov r8,[rcx+INF_OUTPTR]
+    mov rcx,[rbp-1352]
+    mov rdx,[rbp-1360]
+    mov r9,rax
+    call JxlVarDctThumbDC
+    mov rcx,[rbp-32]
+    mov edx,[rbp-1544+8]
+    test edx,edx
+    jz .thumb_fail
+    mov [rcx+INF_OUTW],edx
+    mov edx,[rbp-1544+12]
+    mov [rcx+INF_OUTH],edx
+    cmp eax,1
+    je .thumb_ok
+    cmp eax,2
+    je .thumb_out
+    cmp eax,3
+    je .thumb_work
+.thumb_fail:
+    mov edx,[rbp-1544+52]
+    mov [rcx+INF_DIAG1],edx
+    mov eax,edx
+    add eax,80
+    shl eax,8
+    or eax,71
+    mov [rcx+INF_DETAIL],eax
+    mov eax,4
+    jmp .ret
+.thumb_work:
+    mov rax,[rbp-1544+40]
+    jmp .workneed
+.thumb_out:
+    mov dword [rcx+INF_DETAIL],71+((16+18)<<8)
+    mov eax,2
+    jmp .ret
+.thumb_ok:
+    ; Distinct diagnostic tag. Full AC is deliberately unvalidated.
+    mov dword [rcx+INF_DIAG1],0x4a584c44 ; JXLD: DC-only preview
+    mov dword [rcx+INF_DETAIL],71+(80<<8)
+    mov dword [rcx+INF_SCALE],8
+    mov edx,1048576
+    call BudgetCharge
+    test eax,eax
+    jz .ret0
+    mov eax,1
+    jmp .ret
+.dc_grid_too_small:
+    ; Confirmed VarDCT >512 cannot use bounded full PR11 decoder.
+    ; Avoid allocating the full raster solely to report this refusal.
+    mov dword [rcx+INF_DETAIL],71+(79<<8)
+    mov eax,4
+    jmp .ret
+.ordinary_decode:
+%endif
     ; --- outCap (avant work, modele JP2 : growpix puis growwork)
     mov rax,[rbp-1376]
     shl rax,2
