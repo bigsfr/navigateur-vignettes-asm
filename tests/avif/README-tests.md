@@ -27,3 +27,16 @@ corpus phase1 0/47 decode (0/27 reels, refus propres), wrapper
 DecodeAvifNative extrait de main.asm (BGRA exact, refus detail 72,
 grow work/pix, budget 33), fuzz 300, assemblage win64.
 Resultat 2026-12-25 : OK (voir RAPPORT-AVIF-V48.md).
+
+# Tests AVIF v49 (filter-intra + edge, fusion)
+
+Verifier : python3 test_avif_v49.py [--quick] [--write-corpus]
+Corpus combine FI+edge sans CDEF/deblock (18 generes + 8 stockes
+corpus_fi_edge/) MAE=0 vs ffmpeg/dav1d, traces type6/type9,
+negatifs CDEF/deblock/restoration refuses, corpus reel 27 mesure
+via wrapper (0/27 decode, masques diag1), fuzz 500.
+Rejouer aussi : test_filter_intra.py (319 blocs, corpus stocke
+corpus_filter_intra/), test_avif_edge.py (22 cas, corpus_edge/,
+helpers spec), test_avif3.py, test_avif2.py (masque sans bit
+32768 : FI+edge acceptes, CDEF 23/27, deblock 21/27).
+Resultat 2026-12-25 : OK (voir RAPPORT-AVIF-V49.md).

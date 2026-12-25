@@ -317,7 +317,7 @@ def expected_mask(info):
     if d(532) != 0: m |= 4096
     if d(96) != d(88) or d(100) != d(92): m |= 8192
     if not (1 <= d(88) <= 16384) or not (1 <= d(92) <= 16384): m |= 16384
-    if d(476) != 0: m |= 32768
+    # v49: filter-intra+edge acceptes, bit 32768 jamais pose
     if d(232) != 0: m |= 65536
     return m
 
@@ -325,7 +325,7 @@ BLK = [(1, 'depth'), (2, 'chroma'), (4, 'non-key'), (8, 'tuiles'),
        (16, 'superres'), (32, 'grain'), (64, 'seg'), (128, 'CDEF'),
        (256, 'restoration'), (512, 'deblock'), (1024, 'SCT'),
        (2048, 'alpha'), (4096, 'qmatrix'), (8192, 'resize'),
-       (16384, 'dims'), (32768, 'filter-intra'), (65536, 'intrabc')]
+       (16384, 'dims'), (32768, 'filter-intra/edge (v49 accepte)'), (65536, 'intrabc')]
 
 def test_coverage():
     files = sorted(os.listdir(CORPUS))
@@ -360,7 +360,7 @@ def test_coverage():
                 out = run(struct.pack('<I', 6) + data)
                 status, mask = struct.unpack('<II', out[:8])
                 assert status == 0 and mask == 0, f'{f} masque {mask}'
-                print(f'  corpus_phase2/{f}: masque=0 (cible v48, decode par avif3 : test_avif3.py)')
+                print(f'  corpus_phase2/{f}: masque=0 (decode par avif3 : test_avif3.py)')
     return len(real), in_subset, counts
 
 def test_fuzz():
@@ -388,4 +388,4 @@ if __name__ == '__main__':
     test_yuv()
     test_coverage()
     test_fuzz()
-    print('TOUT OK phase2 (primitives exactes ; pixels v48 : test_avif3.py)')
+    print('TOUT OK phase2 (primitives exactes ; pixels v49 : test_avif3.py)')

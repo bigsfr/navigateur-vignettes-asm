@@ -157,6 +157,7 @@ class Parser:
             allow_intrabc=0, disable_cdf=0, primary_ref=7,
             refresh_flags=0, order_hint=0, error_resilient=0,
             uniform_tiles=0, use128=0, enable_cdef=0, enable_restoration=0,
+            enable_filter_intra=0, enable_intra_edge_filter=0, lf_levels=[0,0,0,0], cdef_strengths=[],
             enable_superres=0, film_grain_present=0, apply_grain=0,
             seg_enabled=0, delta_q_present=0, tx_mode=0, reference_select=0,
             skip_mode_present=0, allow_warped=0, reduced_tx_set=0,
@@ -698,7 +699,8 @@ class Parser:
             s['delta_frame_id_len_m2'] = br.f(4)
             s['add_frame_id_len_m1'] = br.f(3)
         s['use128'] = br.f(1)
-        br.f(1); br.f(1)  # filter intra, intra edge filter
+        s['enable_filter_intra'] = br.f(1)
+        s['enable_intra_edge_filter'] = br.f(1)
         if s['reduced']:
             s['enable_warped'] = 0
             s['enable_order_hint'] = 0
@@ -781,6 +783,8 @@ class Parser:
             max_frame_w=s['max_frame_w'], max_frame_h=s['max_frame_h'],
             frame_id_present=s['frame_id_present'],
             use128=s['use128'], enable_cdef=s['enable_cdef'],
+            enable_filter_intra=s.get('enable_filter_intra',0),
+            enable_intra_edge_filter=s.get('enable_intra_edge_filter',0),
             enable_restoration=s['enable_restoration'],
             enable_superres=s['enable_superres'],
             film_grain_present=s['film_grain_present'],
@@ -1112,8 +1116,9 @@ class Parser:
         if r['coded_lossless'] or r['allow_intrabc']:
             return
         lv0, lv1 = br.f(6), br.f(6)
+        r['lf_levels'] = [lv0, lv1, 0, 0]
         if s['num_planes'] > 1 and (lv0 or lv1):
-            br.f(6); br.f(6)
+            r['lf_levels'][2] = br.f(6); r['lf_levels'][3] = br.f(6)
         br.f(3)
         if br.f(1):
             if br.f(1):
@@ -1130,10 +1135,11 @@ class Parser:
             return
         br.f(2)
         cdef_bits = br.f(2)
+        r['cdef_strengths'] = []
         for _ in range(1 << cdef_bits):
-            br.f(4); br.f(2)
+            r['cdef_strengths'].append((br.f(4), br.f(2)))
             if s['num_planes'] > 1:
-                br.f(4); br.f(2)
+                r['cdef_strengths'].append((br.f(4), br.f(2)))
 
     def lr(self, br):
         r, s = self.r, self.seq

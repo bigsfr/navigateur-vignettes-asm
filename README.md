@@ -1,4 +1,4 @@
-# Navigateur de vignettes — v48 (AVIF pixels sous-ensemble prouvé, sur v47 perf JPEG turbo + socle AVIF)
+# Navigateur de vignettes — v49 (AVIF filter-intra + edge-filter, sur v48 AVIF pixels)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell** (AVX2/BMI2/CRC32 exigés,
@@ -7,11 +7,47 @@ décodage** : tous les décodeurs sont maison. Aucun GDI+, aucun
 fournisseur de vignettes de l'Explorateur, aucune icône de repli :
 un format sans décodeur affiche un placeholder honnête.
 
-Log : `navigateur-v48.log` (titre, log et exe en v48, source
-unique `APP_VERSION "v48"` dans `main.asm`).
-Cache rendu **`RENDER_VERSION` 44** : les pixels AVIF sont
-nouveaux, le cache 43 est rejeté et les vignettes redécodées
-une fois.
+Log : `navigateur-v49.log` (titre, log et exe en v49, source
+unique `APP_VERSION "v49"` dans `main.asm`).
+Cache rendu **`RENDER_VERSION` 45** : les AVIF filter-intra/edge
+sont nouveaux, le cache 44 est rejeté et les vignettes
+redécodées une fois.
+
+## Nouveautés v49
+
+- **Filter-intra + intra-edge-filter AV1 intégrés ensemble**
+  (`avif3.inc` 6 807 lignes, fusion des deux copies prouvées
+  `avif-v49-filterintra` et `avif-v49-edge`, voie `A`, detail 72,
+  `RAPPORT-AVIF-V49.md`) : `enable_filter_intra` et
+  `enable_intra_edge_filter` de séquence acceptés (0/1 chacun,
+  ensemble inclus). Filter-intra : syntaxe tuile
+  `use_filter_intra`/`filter_intra_mode` par bloc (CDF spec),
+  prédiction récursive 7.11.2.3, `intraDir` transformée. Edge :
+  aucun bit par bloc, filter corner / force / upsample dérivés
+  (7.11.2.4–12, `filterType` depuis les modes smooth voisins).
+  **CDEF, deblocking et loop restoration toujours refusés**,
+  comme le reste hors sous-ensemble v48 (profil 0, 8 bits,
+  mono/4:2:0, 1 tuile, superbloc 64, pas alpha/lossless/grain/
+  SCT/palette/segmentation, tx largest/select, ≤ 4096×4096) :
+  placeholder honnête raison=7, detail 72, jamais de faux pixel.
+- **Preuves MAE = 0 contre ffmpeg/libdav1d** : corpus combiné
+  FI+edge sans CDEF/deblock 18 fichiers générés (424 blocs
+  filter-intra, 5/5 modes, 1 453 tx edge, mono/impairs/crf
+  extrêmes/512×384) + corpus stocké `corpus_fi_edge/` 8/8
+  (`tests/avif/test_avif_v49.py`) ; corpus filter-intra seul
+  319 blocs et corpus edge seul 22 cas rejoués verts ;
+  négatifs CDEF/deblock/restoration refusés ; fuzz 500 combiné
+  (+ 300 FI, 500 edge, 300 v48) sans crash ; wrapper BGRA exact.
+- **Corpus réel : toujours 0/27 décodé, 27/27 refusés
+  proprement** — mesuré, pas supposé : les deux portes levées
+  ne suffisent pas, il reste CDEF actif 23/27 et deblocking
+  21/27 (plus chroma 8/27, profondeur 5/27, multi-tuiles 2/27,
+  SCT/grain/alpha 1/27 chacun ; 2 fichiers à masque couverture 0
+  restent refusés par les portes renforcées restoration
+  séquence et lossless). Prochains chantiers par impact :
+  CDEF, deblocking.
+- **Cache** : `RENDER_VERSION` 44 → **45** ; fenêtre de lecture
+  45 seule.
 
 ## Nouveautés v48
 

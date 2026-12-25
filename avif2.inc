@@ -60,7 +60,8 @@
 %define AV2_BLK_QMATRIX    4096     ; qmatrix utilisee
 %define AV2_BLK_RENDER     8192     ; render != frame (resize)
 %define AV2_BLK_DIMS       16384    ; dimensions nulles ou > 16384
-%define AV2_BLK_FILTERINTRA 32768   ; filter intra / edge filter actifs
+%define AV2_BLK_FILTERINTRA 32768   ; historique : filter-intra+edge acceptes depuis v49, bit jamais pose
+%define AV2_BLK_EDGEFILTER 32768    ; alias historique, meme bit (jamais pose v49)
 %define AV2_BLK_INTRABC    65536    ; allow_intrabc
 
 ; ============================================================================
@@ -407,8 +408,7 @@ Av1EcExitCheck:
 ; Avif2Coverage(rcx=info phase1 4096 o) -> eax masque AV2_BLK_*.
 ; 0 = fichier dans le sous-ensemble vise (8 bits, mono/420, keyframe,
 ; 1 tuile, sans superres/grain/seg/CDEF/LR/deblock/SCT/alpha/qmatrix/
-; resize/filter-intra/intrabc). NE SIGNIFIE PAS "decodable aujourd'hui" :
-; la syntaxe de tuile reste a implementer, placeholder raison=7 maintenu.
+; resize/intrabc ; filter-intra ET intra-edge-filter acceptes v49).
 ; ============================================================================
 Avif2Coverage:
     push rbx
@@ -519,9 +519,9 @@ Avif2Coverage:
 .dims:
     or eax,AV2_BLK_DIMS
 .c15:
-    cmp dword [rbx+AV_FILTER_INTRA_BITS],0
-    je .c16
-    or eax,AV2_BLK_FILTERINTRA
+    ; v49 : enable_filter_intra (bit0) et enable_intra_edge_filter
+    ; (bit1) acceptes, aucun blocage pose ici. CDEF (c7) et
+    ; deblock (c9) restent refuses.
 .c16:
     cmp dword [rbx+AV_ALLOW_INTRABC],0
     je .done

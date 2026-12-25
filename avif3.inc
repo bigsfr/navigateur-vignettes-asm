@@ -1,16 +1,28 @@
 ; ============================================================================
-; avif3.inc - Decodeur de tuile AV1 intra (chantier A v48, isole).
+; avif3.inc - Decodeur de tuile AV1 intra (chantier A v48 + filter-intra + edge v49).
 ; 100% assembleur x64 NASM, aucune librairie. A inclure APRES avif.inc,
 ; avif2.inc et av1_tables.inc (tables normatives spec AV1 generees).
 ;
 ; Sous-ensemble prouve (refus propre code 1 hors sous-ensemble, jamais de
 ; faux pixel) : profil 0, 8 bits, mono/4:2:0, superbloc 64, 1 tuile,
-; keyframe intra primary_ref=7, CDEF/restoration/filter-intra/edge-filter
-; desactives en sequence, loop filter 0, pas de segmentation/delta-q/
+; keyframe intra primary_ref=7, CDEF/restoration desactives en
+; sequence, filter-intra ET intra-edge-filter acceptes (v49 :
+; enable_filter_intra 0/1 syntaxe par bloc 5.11.24 + prediction
+; recursive 7.11.2.3 ; enable_intra_edge_filter 0/1, voir ci-dessous),
+; loop filter 0, pas de segmentation/delta-q/
 ; delta-lf/qmatrix/SCT/intrabc/palette/superres/grain, pas lossless,
 ; tx mode largest/select, reduced tx set 0/1, disable_cdf_update 0/1.
-; Modes intra complets (directionnels sans edge filter, smooth, PAETH
-; spec, CfL), transformees DCT/ADST/identite, coefficients complets.
+; Modes intra complets (directionnels AVEC intra edge filter +
+; edge upsample si enable_intra_edge_filter=1 en sequence, spec
+; 7.11.2.4/7/8/9/10/11/12 : aucun bit par bloc, filterType derive
+; des modes smooth voisins (7.11.2.8), force/upsample derives de
+; w+h et de l'angle ; smooth, PAETH spec, CfL), transformees
+; DCT/ADST/identite, coefficients complets.
+; Trace type 6 (bloc use_filter_intra=1) : [6,row,col,MiSize,mode].
+; Trace type 9 (edge actif, angle != 90/180, par tx directionnel) :
+; [9, plane|w<<8|h<<16|mode<<24, pAngle, filterType, strengthAbove
+;  (-1 si pas de bord above), strengthLeft (-1 si pas de bord left),
+;  upsampleAbove, upsampleLeft].
 ; Dimensions <= 4096x4096. Code scalaire entier (Haswell et au-dela).
 ;
 ; Av1TileDecode(rcx=params) -> eax 0 ok, 1 non supporte, 2 corrompu,
@@ -101,6 +113,10 @@
 %define ST_TB_TXSZ   416
 %define ST_SB_R      420
 %define ST_SB_C      424
+%define ST_ENABLEFI  436        ; enable_filter_intra sequence (bit0)
+%define ST_USEFI     440        ; use_filter_intra bloc courant
+%define ST_FIMODE    444        ; filter_intra_mode 0..4
+%define ST_EDGE_EN   448        ; enable_intra_edge_filter (seq, bit1) ; v49 fusion : 436 pris par FI
 %define ST_STATE_SIZE 1024
 
 ; lire un symbole : %1 offset CDF copie, %2 index ligne (reg), %3 longueur ligne
@@ -259,8 +275,13 @@ Av1TileDecode:
     mov rcx,[r12+ST_INFO]
     call Avif2Coverage
     test eax,eax
-    jnz .unsupported
+    jnz .unsupported            ; v49 : FI+edge acceptes, CDEF/deblock/etc refuses
+.covok:
     mov rbp,[r12+ST_INFO]
+    mov eax,[rbp+AV_FILTER_INTRA_BITS]
+    shr eax,1
+    and eax,1
+    mov [r12+ST_EDGE_EN],eax    ; enable_intra_edge_filter accepte
     cmp dword [rbp+AV_PROFILE],0
     jne .unsupported
     cmp dword [rbp+AV_DEPTH],8
@@ -277,6 +298,9 @@ Av1TileDecode:
     jne .unsupported
     cmp dword [rbp+AV_ENABLE_RESTORATION],0
     jne .unsupported
+    mov eax,[rbp+AV_FILTER_INTRA_BITS]
+    and eax,1                   ; enable_filter_intra : accepte
+    mov [r12+ST_ENABLEFI],eax
     cmp dword [rbp+AV_TX_MODE],1
     je .txok
     cmp dword [rbp+AV_TX_MODE],2
@@ -409,10 +433,15 @@ Av1TileDecode:
     add r13,4096*4
     mov [r12+ST_TBUF],r13
     add r13,128*4
-    mov [r12+ST_EDGEA],r13
-    add r13,256
-    mov [r12+ST_EDGEL],r13
-    add r13,256
+    ; bords : index i a ptr+i+1 ; ptr decale de +2 dans l'allocation
+    ; pour que buf[-2] (edge upsample, 7.11.2.11) soit a ptr-1, dans
+    ; l'allocation, et jamais sur le tampon precedent.
+    lea rax,[r13+2]
+    mov [r12+ST_EDGEA],rax
+    add r13,260
+    lea rax,[r13+2]
+    mov [r12+ST_EDGEL],rax
+    add r13,260
     ; controle taille workspace
     mov rax,r13
     sub rax,r12
@@ -455,6 +484,8 @@ Av1TileDecode:
     A3COPYCDF BASEEOB,1
     A3COPYCDF BASE,1
     A3COPYCDF BR,1
+    A3COPYCDF FINTRA,0
+    A3COPYCDF FIMODE,0
     ; ---- tuile : bornes ----
     mov rax,[rbp+AV_ITEM_OFF]
     mov rcx,[rbp+AV_ITEM_LEN]
@@ -1401,7 +1432,7 @@ A3ModeInfo:
     mov dword [r12+ST_CFLU],0
     mov dword [r12+ST_CFLV],0
     cmp dword [r12+ST_HASCHROMA],0
-    je .done
+    je .filterintra
     ; uv : CfL autorise si max(bw,bh)<=32
     lea rax,[A3_NUM4_W]
     mov ecx,[r12+ST_MI_SIZE]
@@ -1430,6 +1461,38 @@ A3ModeInfo:
     mov edi,[r12+ST_UVMODE]
     call A3AngleDelta
     mov [r12+ST_ANGLEUV],eax
+.filterintra:                   ; filter_intra_mode_info (spec 5.11.24)
+    mov dword [r12+ST_USEFI],0
+    mov dword [r12+ST_FIMODE],0
+    cmp dword [r12+ST_ENABLEFI],0
+    je .done
+    cmp dword [r12+ST_YMODE],0  ; DC_PRED uniquement (PaletteSizeY=0: SCT refuse)
+    jne .done
+    lea rax,[A3_NUM4_W]         ; Max(Block_Width,Block_Height) <= 32
+    mov ecx,[r12+ST_MI_SIZE]
+    movzx eax,byte [rax+rcx]
+    cmp eax,8
+    ja .done
+    lea rax,[A3_NUM4_H]
+    mov ecx,[r12+ST_MI_SIZE]
+    movzx eax,byte [rax+rcx]
+    cmp eax,8
+    ja .done
+    A3SYM A3_CDFOFF_FINTRA,dword [r12+ST_MI_SIZE],3
+    mov [r12+ST_USEFI],eax
+    test eax,eax
+    jz .done
+    A3SYM A3_CDFOFF_FIMODE,0,6
+    mov [r12+ST_FIMODE],eax
+    mov edi,6                   ; trace type6 : bloc filter-intra utilise
+    mov esi,[r12+ST_MI_ROW]
+    mov edx,[r12+ST_MI_COL]
+    mov ecx,[r12+ST_MI_SIZE]
+    mov r8d,eax
+    xor r9d,r9d
+    xor r10d,r10d
+    xor r11d,r11d
+    call A3Trace8
 .done:
     pop r14
     pop r13
@@ -1698,6 +1761,23 @@ A3ResetBlockContext:
 
 section .rdata
 A3_INTRA_MODE_CTX: db 0,1,2,3,4,4,4,4,3,0,1,2,0
+A3_FI_TO_DIR: db 0,1,2,6,0     ; Filter_Intra_Mode_To_Intra_Dir (DC,V,H,D157,DC)
+A3_FI_TAPS:                     ; Intra_Filter_Taps[5][8][7] (spec 7.11.2.3, ex avif-v48-c prouve)
+    db -6,10,0,0,0,12,0,  -5,2,10,0,0,9,0,  -3,1,1,10,0,7,0
+    db -3,1,1,2,10,5,0,   -4,6,0,0,0,2,12,  -3,2,6,0,0,2,9
+    db -3,2,2,6,0,2,7,    -3,1,2,2,6,3,5
+    db -10,16,0,0,0,10,0, -6,0,16,0,0,6,0,  -4,0,0,16,0,4,0
+    db -2,0,0,0,16,2,0,   -10,16,0,0,0,0,10,-6,0,16,0,0,0,6
+    db -4,0,0,16,0,0,4,   -2,0,0,0,16,0,2
+    db -8,8,0,0,0,16,0,   -8,0,8,0,0,16,0,  -8,0,0,8,0,16,0
+    db -8,0,0,0,8,16,0,   -4,4,0,0,0,0,16,  -4,0,4,0,0,0,16
+    db -4,0,0,4,0,0,16,   -4,0,0,0,4,0,16
+    db -2,8,0,0,0,10,0,   -1,3,8,0,0,6,0,   -1,2,3,8,0,4,0
+    db 0,1,2,3,8,2,0,     -1,4,0,0,0,3,10,  -1,3,4,0,0,4,6
+    db -1,2,3,4,0,4,4,    -1,2,2,3,4,3,3
+    db -12,14,0,0,0,14,0, -10,0,14,0,0,12,0,-9,0,0,14,0,11,0
+    db -8,0,0,0,14,10,0,  -10,12,0,0,0,0,14,-9,1,12,0,0,0,12
+    db -8,0,0,12,0,1,11,  -7,0,0,1,12,1,9
 section .text
 
 %define ST_CUL   428
@@ -2078,12 +2158,378 @@ A3TransformBlock:
     pop rbp
     ret
 
+; ============================================================================
+; Intra edge filter / upsample (spec 7.11.2.7 a 7.11.2.12, v49 edge).
+; Aucune syntaxe par bloc : enable_intra_edge_filter est un bit de
+; sequence ; par tx directionnel, filterType (7.11.2.8) derive des
+; modes des blocs voisins, la force (7.11.2.9) et l'upsample
+; (7.11.2.10) de w+h, filterType et pAngle-90 / pAngle-180.
+; Bords : buf[i] a [ptr+i+1], buf[-1] a [ptr], buf[-2] a [ptr-1].
+; Helpers : preservent rbx/rbp/r13-r15/r12, ecrasent le reste.
+; ============================================================================
+
+; A3EdgeStrength(edi=w, esi=h, edx=filterType, ecx=delta) -> eax 0..3
+; Spec 7.11.2.9.
+A3EdgeStrength:
+    mov r8d,ecx                 ; d = Abs(delta)
+    test r8d,r8d
+    jns .d
+    neg r8d
+.d:
+    lea r9d,[rdi+rsi]           ; blkWh = w+h
+    xor eax,eax
+    test edx,edx
+    jnz .ft1
+    cmp r9d,8
+    ja .f0_12
+    cmp r8d,56
+    jb .done
+    mov eax,1
+    ret
+.f0_12:
+    cmp r9d,12
+    ja .f0_16
+    cmp r8d,40
+    jb .done
+    mov eax,1
+    ret
+.f0_16:
+    cmp r9d,16
+    ja .f0_24
+    cmp r8d,40
+    jb .done
+    mov eax,1
+    ret
+.f0_24:
+    cmp r9d,24
+    ja .f0_32
+    cmp r8d,8
+    jb .done
+    mov eax,1
+    cmp r8d,16
+    jb .done
+    mov eax,2
+    cmp r8d,32
+    jb .done
+    mov eax,3
+    ret
+.f0_32:
+    cmp r9d,32
+    ja .s3
+    mov eax,1
+    cmp r8d,4
+    jb .done
+    mov eax,2
+    cmp r8d,32
+    jb .done
+    mov eax,3
+    ret
+.s3:
+    mov eax,3
+    ret
+.ft1:
+    cmp r9d,8
+    ja .f1_16
+    cmp r8d,40
+    jb .done
+    mov eax,1
+    cmp r8d,64
+    jb .done
+    mov eax,2
+    ret
+.f1_16:
+    cmp r9d,16
+    ja .f1_24
+    cmp r8d,20
+    jb .done
+    mov eax,1
+    cmp r8d,48
+    jb .done
+    mov eax,2
+    ret
+.f1_24:
+    cmp r9d,24
+    ja .s3
+    cmp r8d,4
+    jb .done
+    mov eax,3
+.done:
+    ret
+
+; A3EdgeUpsampleSel(edi=w, esi=h, edx=filterType, ecx=delta) -> eax 0/1
+; Spec 7.11.2.10.
+A3EdgeUpsampleSel:
+    mov eax,ecx                 ; d = Abs(delta)
+    test eax,eax
+    jns .d
+    neg eax
+.d:
+    test eax,eax
+    jz .no
+    cmp eax,40
+    jae .no
+    lea eax,[rdi+rsi]           ; blkWh
+    test edx,edx
+    jnz .ft1
+    cmp eax,16
+    jbe .yes
+    jmp .no
+.ft1:
+    cmp eax,8
+    ja .no
+.yes:
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+
+; A3EdgeFilter(rdi=buf, esi=sz, edx=strength) : spec 7.11.2.12.
+; sz <= 129 par construction (w,h <= 64) ; garde dure a 160.
+A3EdgeFilter:
+    test edx,edx
+    jz .ret
+    cmp esi,1
+    jbe .ret
+    cmp esi,160
+    ja .ret                     ; impossible, jamais d'acces hors bornes
+    push rbx
+    push r13
+    push r14
+    push r15
+    sub rsp,192
+    mov rbx,rdi                 ; buf
+    mov r13d,esi                ; sz
+    lea r15,[A3_EDGE_KERNEL]
+    lea eax,[rdx-1]
+    lea r15,[r15+rax*4]
+    add r15,rax                 ; noyau[strength-1] (5 octets)
+    xor ecx,ecx                 ; copie edge[k]=buf[k-1], k=0..sz-1
+.copy:
+    cmp ecx,r13d
+    jae .copied
+    mov al,[rbx+rcx]
+    mov [rsp+rcx],al
+    inc ecx
+    jmp .copy
+.copied:
+    mov r14d,1                  ; i
+.iloop:
+    cmp r14d,r13d
+    jae .done
+    xor r9d,r9d                 ; s
+    xor r8d,r8d                 ; j
+.jloop:
+    cmp r8d,5
+    jae .store
+    lea edx,[r14+r8-2]          ; k = Clip3(0, sz-1, i-2+j)
+    test edx,edx
+    jns .k1
+    xor edx,edx
+.k1:
+    cmp edx,r13d
+    jb .k2
+    lea edx,[r13-1]
+.k2:
+    movzx eax,byte [rsp+rdx]    ; edge[k]
+    movzx ecx,byte [r15+r8]     ; noyau[j]
+    imul eax,ecx
+    add r9d,eax
+    inc r8d
+    jmp .jloop
+.store:
+    lea eax,[r9+8]
+    shr eax,4                   ; (s+8)>>4
+    mov [rbx+r14],al            ; buf[i-1] a ptr+i
+    inc r14d
+    jmp .iloop
+.done:
+    add rsp,192
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+.ret:
+    ret
+
+; A3EdgeUpsample(rdi=buf, esi=numPx) : spec 7.11.2.11.
+; numPx <= 16 quand la selection (7.11.2.10) l'autorise (w+h <= 16) ;
+; garde dure a 64. Ecrit buf[-2..2*numPx-2].
+A3EdgeUpsample:
+    cmp esi,0
+    jle .ret
+    cmp esi,64
+    ja .ret                     ; impossible, jamais d'acces hors bornes
+    push rbx
+    push r13
+    push r14
+    sub rsp,96
+    mov rbx,rdi                 ; buf
+    mov r13d,esi                ; numPx
+    mov al,[rbx]                ; dup[0] = dup[1] = buf[-1]
+    mov [rsp],al
+    mov [rsp+1],al
+    xor ecx,ecx                 ; dup[i+2] = buf[i], i=0..numPx-1
+.copy:
+    cmp ecx,r13d
+    jae .copied
+    mov al,[rbx+rcx+1]
+    mov [rsp+rcx+2],al
+    inc ecx
+    jmp .copy
+.copied:
+    mov eax,r13d
+    mov cl,[rbx+rax]            ; dup[numPx+2] = buf[numPx-1]
+    mov [rsp+rax+2],cl
+    mov al,[rsp]
+    mov [rbx-1],al              ; buf[-2] = dup[0]
+    xor r14d,r14d               ; i
+.iloop:
+    cmp r14d,r13d
+    jae .done
+    movzx eax,byte [rsp+r14]    ; s = -dup[i] + 9*dup[i+1]
+    neg eax                     ;     + 9*dup[i+2] - dup[i+3]
+    movzx ecx,byte [rsp+r14+1]
+    lea ecx,[rcx+rcx*8]
+    add eax,ecx
+    movzx ecx,byte [rsp+r14+2]
+    lea ecx,[rcx+rcx*8]
+    add eax,ecx
+    movzx ecx,byte [rsp+r14+3]
+    sub eax,ecx
+    add eax,8
+    sar eax,4                   ; Round2(s,4)
+    test eax,eax                ; Clip1
+    jns .clip1
+    xor eax,eax
+.clip1:
+    cmp eax,255
+    jbe .clip2
+    mov eax,255
+.clip2:
+    lea edx,[r14*2]
+    mov [rbx+rdx],al            ; buf[2*i-1] a ptr+2*i
+    movzx eax,byte [rsp+r14+2]
+    mov [rbx+rdx+1],al          ; buf[2*i] a ptr+2*i+1
+    inc r14d
+    jmp .iloop
+.done:
+    add rsp,96
+    pop r14
+    pop r13
+    pop rbx
+.ret:
+    ret
+
+; A3IsSmooth(edi=plane, esi=r, edx=c) -> eax 1 si mode voisin smooth.
+; Spec 7.11.2.8 is_smooth (intra seulement : pas de RefFrames a tester).
+; Bornes defensives : hors grille = 0 (impossible en partition valide).
+A3IsSmooth:
+    test esi,esi
+    js .no
+    cmp esi,[r12+ST_MI_ROWS]
+    jae .no
+    test edx,edx
+    js .no
+    cmp edx,[r12+ST_MI_COLS]
+    jae .no
+    xor ecx,ecx                 ; tableau MI 0 = YModes
+    test edi,edi
+    jz .tab
+    mov ecx,1                   ; tableau MI 1 = UVModes
+.tab:
+    mov r8d,edx                 ; c
+    mov edx,esi                 ; r
+    call A3MiPtr
+    movzx eax,byte [rax]
+    cmp eax,9                   ; SMOOTH / SMOOTH_V / SMOOTH_H
+    jb .no
+    cmp eax,11
+    ja .no
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+
+; A3FilterType(edi=plane) -> eax filterType 0/1. Spec 7.11.2.8
+; get_filter_type : MiRow/MiCol et Avail* du BLOC (pas du tx), modes
+; des blocs au-dessus / a gauche, ajustements chroma 4:2:0
+; (subsampling_x = subsampling_y = 1 dans le sous-ensemble).
+A3FilterType:
+    push rbx
+    push r13
+    mov ebx,edi                 ; plane
+    xor r13d,r13d               ; aboveSmooth | leftSmooth
+    test ebx,ebx
+    jnz .au_chroma
+    cmp dword [r12+ST_AVAILU],0
+    je .left
+    jmp .above
+.au_chroma:
+    cmp dword [r12+ST_AVAILUC],0
+    je .left
+.above:
+    mov esi,[r12+ST_MI_ROW]
+    dec esi                     ; r = MiRow-1
+    mov edx,[r12+ST_MI_COL]     ; c = MiCol
+    test ebx,ebx
+    jz .above_call
+    test dword [r12+ST_MI_COL],1
+    jnz .above_r
+    inc edx                     ; subsx && !(MiCol&1) : c++
+.above_r:
+    test dword [r12+ST_MI_ROW],1
+    jz .above_call
+    dec esi                     ; subsy && (MiRow&1) : r--
+.above_call:
+    mov edi,ebx
+    call A3IsSmooth
+    or r13d,eax
+.left:
+    test ebx,ebx
+    jnz .al_chroma
+    cmp dword [r12+ST_AVAILL],0
+    je .done
+    jmp .left_go
+.al_chroma:
+    cmp dword [r12+ST_AVAILLC],0
+    je .done
+.left_go:
+    mov esi,[r12+ST_MI_ROW]     ; r = MiRow
+    mov edx,[r12+ST_MI_COL]
+    dec edx                     ; c = MiCol-1
+    test ebx,ebx
+    jz .left_call
+    test dword [r12+ST_MI_COL],1
+    jz .left_r
+    dec edx                     ; subsx && (MiCol&1) : c--
+.left_r:
+    test dword [r12+ST_MI_ROW],1
+    jnz .left_call
+    inc esi                     ; subsy && !(MiRow&1) : r++
+.left_call:
+    mov edi,ebx
+    call A3IsSmooth
+    or r13d,eax
+.done:
+    mov eax,r13d
+    pop r13
+    pop rbx
+    ret
+
+section .rdata
+A3_EDGE_KERNEL: db 0,4,8,4,0, 0,5,6,5,0, 2,4,4,4,2 ; Intra_Edge_Kernel
+section .text
+
 ; A3PredictIntra(edi=plane, esi=x, edx=y, ecx=mode, r8d=have_left,
 ;   r9d=have_above, r10d=have_above_right, r11d=have_below_left)
 ; tx_sz dans ST_TB_TXSZ. Bords dans ST_EDGEA/ST_EDGEL (index+1).
 ; locaux: -4 plane,-8 x,-12 y,-16 mode,-20 hl,-24 ha,-28 har,-32 hbl,
 ; -36 w,-40 h,-44 log2w,-48 log2h,-52 corner,-56 p_angle,-60 dx,-64 dy,
-; -68 i,-72 j ; -80 ptr plan q, -88 stride q
+; -68 i,-72 j ; -80 ptr plan q, -88 stride q ;
+; -92 upsampleAbove,-96 upsampleLeft,-100 filterType,
+; -104 strengthAbove,-108 strengthLeft (v49 edge)
 A3PredictIntra:
     push rbx
     push rbp
@@ -2091,7 +2537,7 @@ A3PredictIntra:
     push r14
     push r15
     mov rbp,rsp
-    sub rsp,104
+    sub rsp,128
     mov [rbp-4],edi
     mov [rbp-8],esi
     mov [rbp-12],edx
@@ -2281,6 +2727,11 @@ A3PredictIntra:
     mov rcx,[r12+ST_EDGEL]
     mov [rcx],al
     ; ---- modes ----
+    cmp dword [rbp-4],0         ; filter-intra : plan luma uniquement
+    jne .modes
+    cmp dword [r12+ST_USEFI],0
+    jne .filterintra
+.modes:
     mov eax,[rbp-16]
     cmp eax,1
     jb .dc
@@ -2306,6 +2757,174 @@ A3PredictIntra:
     mov [rbp-56],eax            ; p_angle
     mov dword [rbp-60],0
     mov dword [rbp-64],0
+    mov dword [rbp-92],0        ; upsampleAbove
+    mov dword [rbp-96],0        ; upsampleLeft
+    mov dword [rbp-100],0       ; filterType
+    mov dword [rbp-104],0       ; strengthAbove
+    mov dword [rbp-108],0       ; strengthLeft
+    ; ---- intra edge filter + upsample (7.11.2.4) ----
+    cmp dword [r12+ST_EDGE_EN],0
+    je .d_dx
+    cmp eax,90
+    je .d_dx
+    cmp eax,180
+    je .d_dx
+    ; filter corner (7.11.2.7) si 90<pAngle<180 et w+h>=24
+    cmp eax,90
+    jbe .d_ft
+    cmp eax,180
+    jae .d_ft
+    mov ecx,[rbp-36]
+    add ecx,[rbp-40]
+    cmp ecx,24
+    jb .d_ft
+    mov rdx,[r12+ST_EDGEL]
+    movzx eax,byte [rdx+1]      ; LeftCol[0]*5
+    imul eax,5
+    mov rdx,[r12+ST_EDGEA]
+    movzx ecx,byte [rdx]        ; AboveRow[-1]*6
+    imul ecx,6
+    add eax,ecx
+    movzx ecx,byte [rdx+1]      ; AboveRow[0]*5
+    imul ecx,5
+    add eax,ecx
+    mov ecx,4
+    call A3Round2               ; Round2(s,4)
+    mov [rbp-52],eax
+    mov rdx,[r12+ST_EDGEA]
+    mov [rdx],al                ; AboveRow[-1]
+    mov rdx,[r12+ST_EDGEL]
+    mov [rdx],al                ; LeftCol[-1]
+.d_ft:
+    mov edi,[rbp-4]             ; plane
+    call A3FilterType
+    mov [rbp-100],eax
+    ; bord above : force puis filtre si haveAbove
+    cmp dword [rbp-24],0
+    je .d_left_f
+    mov edi,[rbp-36]
+    mov esi,[rbp-40]
+    mov edx,[rbp-100]
+    mov ecx,[rbp-56]
+    sub ecx,90
+    call A3EdgeStrength
+    mov [rbp-104],eax
+    mov eax,[r12+ST_MI_COLS]    ; maxX = (MiCols*4>>subx)-1
+    lea eax,[rax*4]
+    cmp dword [rbp-4],0
+    je .d_maxx
+    shr eax,1
+.d_maxx:
+    dec eax
+    sub eax,[rbp-8]
+    inc eax                     ; maxX-x+1
+    cmp eax,[rbp-36]
+    jle .d_npa
+    mov eax,[rbp-36]            ; numPx = Min(w, maxX-x+1)
+.d_npa:
+    cmp dword [rbp-56],90
+    jae .d_npa2
+    add eax,[rbp-40]            ; + (pAngle<90 ? h : 0)
+.d_npa2:
+    inc eax                     ; + 1
+    mov esi,eax
+    mov rdi,[r12+ST_EDGEA]
+    mov edx,[rbp-104]
+    call A3EdgeFilter
+.d_left_f:
+    cmp dword [rbp-20],0
+    je .d_up_a
+    mov edi,[rbp-36]
+    mov esi,[rbp-40]
+    mov edx,[rbp-100]
+    mov ecx,[rbp-56]
+    sub ecx,180
+    call A3EdgeStrength
+    mov [rbp-108],eax
+    mov eax,[r12+ST_MI_ROWS]    ; maxY = (MiRows*4>>suby)-1
+    lea eax,[rax*4]
+    cmp dword [rbp-4],0
+    je .d_maxy
+    shr eax,1
+.d_maxy:
+    dec eax
+    sub eax,[rbp-12]
+    inc eax                     ; maxY-y+1
+    cmp eax,[rbp-40]
+    jle .d_npl
+    mov eax,[rbp-40]            ; numPx = Min(h, maxY-y+1)
+.d_npl:
+    cmp dword [rbp-56],180
+    jbe .d_npl2
+    add eax,[rbp-36]            ; + (pAngle>180 ? w : 0)
+.d_npl2:
+    inc eax                     ; + 1
+    mov esi,eax
+    mov rdi,[r12+ST_EDGEL]
+    mov edx,[rbp-108]
+    call A3EdgeFilter
+.d_up_a:
+    mov edi,[rbp-36]
+    mov esi,[rbp-40]
+    mov edx,[rbp-100]
+    mov ecx,[rbp-56]
+    sub ecx,90
+    call A3EdgeUpsampleSel
+    mov [rbp-92],eax
+    test eax,eax
+    jz .d_up_l
+    mov esi,[rbp-36]            ; numPx = w + (pAngle<90 ? h : 0)
+    cmp dword [rbp-56],90
+    jae .d_up_a2
+    add esi,[rbp-40]
+.d_up_a2:
+    mov rdi,[r12+ST_EDGEA]
+    call A3EdgeUpsample
+.d_up_l:
+    mov edi,[rbp-36]
+    mov esi,[rbp-40]
+    mov edx,[rbp-100]
+    mov ecx,[rbp-56]
+    sub ecx,180
+    call A3EdgeUpsampleSel
+    mov [rbp-96],eax
+    test eax,eax
+    jz .d_trace
+    mov esi,[rbp-40]            ; numPx = h + (pAngle>180 ? w : 0)
+    cmp dword [rbp-56],180
+    jbe .d_up_l2
+    add esi,[rbp-36]
+.d_up_l2:
+    mov rdi,[r12+ST_EDGEL]
+    call A3EdgeUpsample
+.d_trace:
+    mov edi,9
+    mov esi,[rbp-36]
+    shl esi,8
+    mov eax,[rbp-40]
+    shl eax,16
+    or esi,eax
+    mov eax,[rbp-16]
+    shl eax,24
+    or esi,eax
+    or esi,[rbp-4]              ; plane|w<<8|h<<16|mode<<24
+    mov edx,[rbp-56]            ; pAngle
+    mov ecx,[rbp-100]           ; filterType
+    mov r8d,[rbp-104]           ; strengthAbove
+    cmp dword [rbp-24],0
+    jne .d_tr_a
+    mov r8d,-1                  ; pas de bord above
+.d_tr_a:
+    mov r9d,[rbp-108]           ; strengthLeft
+    cmp dword [rbp-20],0
+    jne .d_tr_l
+    mov r9d,-1                  ; pas de bord left
+.d_tr_l:
+    mov r10d,[rbp-92]           ; upsampleAbove
+    mov r11d,[rbp-96]           ; upsampleLeft
+    call A3Trace8
+.d_dx:
+    mov eax,[rbp-56]
     cmp eax,90
     jae .d1
     lea rcx,[A3_DR_DERIV]
@@ -2353,29 +2972,60 @@ A3PredictIntra:
     cmp eax,180
     jb .d_mid
     je .d_eq180
-    ; >180 : idx=(j+1)*dy, base=(idx>>6)+i
+    ; >180 : idx=(j+1)*dy, base=(idx>>(6-upL))+(i<<upL),
+    ; shift=((idx<<upL)>>1)&0x1F
     mov eax,[rbp-72]
     inc eax
-    imul eax,[rbp-64]
+    imul eax,[rbp-64]           ; idx
     mov ecx,eax
-    shr ecx,1
+    cmp dword [rbp-96],0
+    je .d_gt_sh
+    shl ecx,1
+.d_gt_sh:
+    sar ecx,1
     and ecx,0x1F                ; shift
+    cmp dword [rbp-96],0
+    je .d_gt_b0
+    sar eax,5
+    mov edx,[rbp-68]
+    lea edx,[rdx*2]
+    add eax,edx                 ; base, upsampleLeft=1
+    jmp .d_gt_done
+.d_gt_b0:
     sar eax,6
-    add eax,[rbp-68]            ; base
+    add eax,[rbp-68]            ; base, upsampleLeft=0
+.d_gt_done:
     mov rdx,[r12+ST_EDGEL]
     jmp .d_interp
 .d_lt90:
     mov eax,[rbp-68]
     inc eax
-    imul eax,[rbp-60]
+    imul eax,[rbp-60]           ; idx=(i+1)*dx
     mov ecx,eax
-    shr ecx,1
-    and ecx,0x1F
+    cmp dword [rbp-92],0
+    je .d_lt_sh
+    shl ecx,1
+.d_lt_sh:
+    sar ecx,1
+    and ecx,0x1F                ; shift=((idx<<upA)>>1)&0x1F
+    cmp dword [rbp-92],0
+    je .d_lt_b0
+    sar eax,5
+    mov edx,[rbp-72]
+    lea edx,[rdx*2]
+    add eax,edx                 ; base=(idx>>5)+(j<<1)
+    jmp .d_lt_max
+.d_lt_b0:
     sar eax,6
-    add eax,[rbp-72]            ; base
+    add eax,[rbp-72]            ; base=(idx>>6)+j
+.d_lt_max:
     mov edx,[rbp-36]
     add edx,[rbp-40]
-    dec edx                     ; max_base
+    dec edx                     ; w+h-1
+    cmp dword [rbp-92],0
+    je .d_lt_cmp
+    lea edx,[rdx*2]             ; maxBase=(w+h-1)<<upA
+.d_lt_cmp:
     cmp eax,edx
     jae .d_maxbase
     mov rdx,[r12+ST_EDGEA]
@@ -2401,14 +3051,29 @@ A3PredictIntra:
     mov ecx,[rbp-68]
     inc ecx
     imul ecx,[rbp-60]
-    sub eax,ecx                 ; idx
+    sub eax,ecx                 ; idx=(j<<6)-(i+1)*dx
     mov ecx,eax
-    sar ecx,6                   ; base
-    cmp ecx,-1
+    cmp dword [rbp-92],0
+    je .d_mid_b0
+    sar ecx,5                   ; base=idx>>(6-upA), upA=1
+    jmp .d_mid_cmp
+.d_mid_b0:
+    sar ecx,6                   ; base, upA=0
+.d_mid_cmp:
+    mov edx,-1                  ; seuil -(1<<upA)
+    cmp dword [rbp-92],0
+    je .d_mid_thr
+    mov edx,-2
+.d_mid_thr:
+    cmp ecx,edx
     jl .d_mid_left
     mov edx,eax
+    cmp dword [rbp-92],0
+    je .d_mid_sh
+    shl edx,1
+.d_mid_sh:
     sar edx,1
-    and edx,0x1F
+    and edx,0x1F                ; shift=((idx<<upA)>>1)&0x1F
     mov eax,ecx
     mov ecx,edx
     mov rdx,[r12+ST_EDGEA]
@@ -2419,11 +3084,21 @@ A3PredictIntra:
     mov ecx,[rbp-72]
     inc ecx
     imul ecx,[rbp-64]
-    sub eax,ecx
+    sub eax,ecx                 ; idx=(i<<6)-(j+1)*dy
     mov ecx,eax
+    cmp dword [rbp-96],0
+    je .d_ml_sh
+    shl ecx,1
+.d_ml_sh:
     sar ecx,1
-    and ecx,0x1F
-    sar eax,6                   ; base
+    and ecx,0x1F                ; shift=((idx<<upL)>>1)&0x1F
+    cmp dword [rbp-96],0
+    je .d_ml_b0
+    sar eax,5                   ; base=idx>>(6-upL), upL=1
+    jmp .d_ml_done
+.d_ml_b0:
+    sar eax,6                   ; base, upL=0
+.d_ml_done:
     mov rdx,[r12+ST_EDGEL]
     jmp .d_interp
 .d_interp:                      ; eax=base, ecx=shift, rdx=bord
@@ -2722,8 +3397,160 @@ A3PredictIntra:
 .pnexti:
     inc dword [rbp-68]
     jmp .pi
+    ; ---------- filter-intra recursif 7.11.2.3 (patches 4x2) ----------
+    ; AboveRow[i]=EDGEA[i+1], LeftCol[i]=EDGEL[i+1], coin index 0.
+    ; r13d=i2, r14d=j4, r15d=out, p[7] a rbp-104.
+.filterintra:
+    cmp dword [rbp-36],32       ; garde defensive (bloc <=32 => tx <=32)
+    ja .fierr
+    cmp dword [rbp-40],32
+    ja .fierr
+    xor r13d,r13d
+.fi_y:
+    mov eax,[rbp-40]
+    shr eax,1
+    cmp r13d,eax
+    jae .done
+    xor r14d,r14d
+.fi_x:
+    mov eax,[rbp-36]
+    shr eax,2
+    cmp r14d,eax
+    jae .fi_nexty
+    xor esi,esi                 ; k
+.fi_p:
+    cmp esi,7
+    jae .fi_patch
+    cmp esi,5
+    jae .fi_p_left
+    test r13d,r13d
+    jnz .fi_p_notfirst
+    mov eax,r14d                ; AboveRow[(j4<<2)+k-1]
+    shl eax,2
+    add eax,esi
+    mov rdx,[r12+ST_EDGEA]
+    movzx eax,byte [rdx+rax]
+    jmp .fi_p_store
+.fi_p_notfirst:
+    test r14d,r14d
+    jnz .fi_p_top
+    test esi,esi
+    jnz .fi_p_top
+    mov eax,r13d                ; LeftCol[(i2<<1)-1]
+    shl eax,1
+    mov rdx,[r12+ST_EDGEL]
+    movzx eax,byte [rdx+rax]
+    jmp .fi_p_store
+.fi_p_top:                      ; pred[(i2<<1)-1][(j4<<2)+k-1]
+    mov rax,[rbp-80]
+    mov edx,r13d
+    shl edx,1
+    dec edx
+    add edx,[rbp-12]            ; + y du bloc tx
+    imul rdx,[rbp-88]
+    add rax,rdx
+    mov edx,r14d
+    shl edx,2
+    add edx,esi
+    dec edx
+    add edx,[rbp-8]             ; + x du bloc tx
+    movsxd rdx,edx
+    movzx eax,byte [rax+rdx]
+    jmp .fi_p_store
+.fi_p_left:
+    test r14d,r14d
+    jnz .fi_p_predleft
+    mov eax,r13d                ; LeftCol[(i2<<1)+k-5]
+    shl eax,1
+    add eax,esi
+    sub eax,4
+    mov rdx,[r12+ST_EDGEL]
+    movzx eax,byte [rdx+rax]
+    jmp .fi_p_store
+.fi_p_predleft:                 ; pred[(i2<<1)+k-5][(j4<<2)-1]
+    mov rax,[rbp-80]
+    mov edx,r13d
+    shl edx,1
+    add edx,esi
+    sub edx,5
+    add edx,[rbp-12]
+    imul rdx,[rbp-88]
+    add rax,rdx
+    mov edx,r14d
+    shl edx,2
+    dec edx
+    add edx,[rbp-8]
+    movzx eax,byte [rax+rdx]
+.fi_p_store:
+    mov [rbp+rsi-104],al
+    inc esi
+    jmp .fi_p
+.fi_patch:
+    xor r15d,r15d               ; out = i1*4+j1
+.fi_out:
+    cmp r15d,8
+    jae .fi_patch_done
+    lea rax,[A3_FI_TAPS]
+    mov ecx,[r12+ST_FIMODE]
+    imul ecx,56
+    add rax,rcx
+    mov ecx,r15d
+    shl ecx,3
+    sub ecx,r15d
+    add rax,rcx
+    xor ebx,ebx                 ; pr
+    xor esi,esi
+.fi_tap:
+    cmp esi,7
+    jae .fi_round
+    movsx edx,byte [rax+rsi]
+    movzx ecx,byte [rbp+rsi-104]
+    imul edx,ecx
+    add ebx,edx
+    inc esi
+    jmp .fi_tap
+.fi_round:                      ; Clip1(Round2Signed(pr,4))
+    mov eax,ebx
+    mov ecx,4
+    call A3Round2S
+    test eax,eax
+    jns .fi_clip_hi
+    xor eax,eax
+.fi_clip_hi:
+    cmp eax,255
+    jbe .fi_store
+    mov eax,255
+.fi_store:
+    mov ebx,eax
+    mov rax,[rbp-80]
+    mov edx,r13d
+    shl edx,1
+    mov ecx,r15d
+    shr ecx,2
+    add edx,ecx
+    add edx,[rbp-12]
+    imul rdx,[rbp-88]
+    add rax,rdx
+    mov edx,r14d
+    shl edx,2
+    mov ecx,r15d
+    and ecx,3
+    add edx,ecx
+    add edx,[rbp-8]
+    mov [rax+rdx],bl
+    inc r15d
+    jmp .fi_out
+.fi_patch_done:
+    inc r14d
+    jmp .fi_x
+.fi_nexty:
+    inc r13d
+    jmp .fi_y
+.fierr:
+    mov dword [r12+ST_ERR],1    ; jamais de faux pixel
+    jmp .done
 .done:
-    add rsp,104
+    add rsp,128
     pop r15
     pop r14
     pop r13
@@ -3021,7 +3848,14 @@ A3TransformTypeRead:
     lea rax,[A3_TX_SQR]
     movzx eax,byte [rax+r13]
     imul eax,13
-    add eax,[r12+ST_YMODE]
+    mov edx,[r12+ST_YMODE]      ; intraDir (spec 9.3 intra_tx_type)
+    cmp dword [r12+ST_USEFI],0
+    je .dir
+    lea rcx,[A3_FI_TO_DIR]
+    mov edx,[r12+ST_FIMODE]
+    movzx edx,byte [rcx+rdx]
+.dir:
+    add eax,edx
     cmp ebx,1
     je .set1
     A3SYM A3_CDFOFF_TXT2,eax,6
