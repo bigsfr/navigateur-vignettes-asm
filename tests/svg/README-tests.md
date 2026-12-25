@@ -130,3 +130,50 @@ Résultats 2026-12-24 : menu MAE vs librsvg 0,560 (1024), 0,923
 traits fins, texte seul 0,42 à 64) ; corpus 108 cas tout passe ;
 fuzz agressif 5 737 cas 0 échec. Un crash fuzz trouvé et corrigé
 pendant le développement (index .notdef non sign-étendu).
+
+## Images embarquées / rendu statique (2026-12-25, appart_t.svg)
+
+Motivé par `~/workspace/user/files/appart_t.svg` (SweetHome3D,
+535 081 octets, 747×885, 286 `<g>`, 84 `<image>` PNG base64 dont
+75 icônes 128×128 répétées, textures de sol clippées, 222
+transforms matrix, 9 clipPath) et le log v50 (Console raison 7
+detail 10, test.svg 1,27 Mo budget 33). Avant : rc=4 detail=7
+(image non supportée). Après : rc=1, detail=0, 216×256 à thumb 256.
+
+Implémenté dans `svg.inc` (inclus après `decoders.inc`/jpeg-perf,
+comme `main.asm`) : `<image>` data: URI base64/percent PNG/JPEG/GIF
+décodés par les décodeurs maison, x/y/width/height (unités, %,
+absent = intrinsèque/ratio), preserveAspectRatio meet/slice/none,
+transforms par inverse par pixel, couverture bords 4×4,
+clip/filter/opacity/visibility comme une forme, mip box 2×2
+prémultiplié en place (échelle device ≥ 0,5) + bilinéaire
+prémultiplié, `image-rendering: pixelated/optimizeSpeed/
+crisp-edges` = plus proche voisin, cache 1 entrée href exact +
+niveau + thumb JPEG. Externe/format inconnu (WebP)/corrompu/trop
+gros (data > 6 Mio, > 4 Mpx, work décodeur > 18 Mio) = rc=4
+detail=7 comme avant. Régions image +40 Mio dans workNeeded
+seulement si « image » apparaît dans le fichier (un grow/thread,
+inchangé sinon à +1 088 o de slots près). Rendu statique :
+script/animation/foreignObject ignorés, switch = premier enfant
+(detail 10 plus émis). Budget dur chargé aussi pour les passes
+plein-canvas du masque clip, memcmp cache, base64, pixels décodés
+et composite ; budget/deadline partagés transmis au décodeur
+embarqué. Balayage balises/valeurs quotées SWAR 8 octets borné.
+
+Preuves : `python3 test_fx_librsvg.py` (cas image_/switch_/script_/
+foreign_/animate_ du corpus, 125 cas, + appart_t si présent) et
+planches `preuves-appart/`. Résultats 2026-12-25 (CPU partagé
+throttlé, temps CPU/render en boucle harnais) : appart_t MAE vs
+librsvg 3,552/255 à 256 (frac>32 3,56 %, max 133), 3,897 à 160,
+7,025 à 64 — géométrie identique, écart de filtrage des textures/
+icônes fortement réduites ; ~25 ms CPU à thumb 64, ~33 ms à 256,
+~133 ms à 1024 (librsvg mesuré ~47/58/192 ms dans les mêmes
+conditions). Corpus 125 cas tout passe, fuzz intégré 600 cas
+0 crash ; fuzz agressif 3 889 cas : 1 timeout `etoile_30000`
+préexistant (même temps CPU avant/après, throttling), 0 crash ;
+cas ciblés image/switch/script 35 + mutations/troncations
+appart_t 68 sous gardes overflow/underflow et capacités exactes :
+0 échec. Divergence assumée : image width seul = ratio conservé
+(navigateurs) contre hauteur intrinsèque chez librsvg (cas exclu
+de la comparaison). Limite connue : certains petits JPEG échouent
+dans le décodeur JPEG maison préexistant → detail 7 propre.

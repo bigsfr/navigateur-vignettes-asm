@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Preuves gradient/clip/filter : harnais ASM vs librsvg (ctypes/cairo).
+"""Preuves gradient/clip/filter/image : harnais ASM vs librsvg.
 
-Compare les cas du corpus marques gradient_/clip_/filter_ (rc=1) et,
-si present, le fichier de Jerome $NAV_CORPUS/TrixieForRil.svg
+Compare les cas du corpus gradient_/clip_/filter_/image_/switch_/
+script_/foreign_/animate_ (rc=1) et, si presents, les fichiers de
+Jerome $NAV_CORPUS/TrixieForRil.svg et appart_t.svg (SweetHome3D :
+84 images PNG embarquees, textures clippees, icones repetees)
 (linearGradient href+gradientTransform herite, clipPath userSpaceOnUse,
 feGaussianBlur sigma 420.885, clip apres filtre).
 Sans librsvg : sortie 0 avec message (la reference Python ref_svg.py ne
@@ -139,11 +141,21 @@ def main():
     for case in manifest:
         if case["rc"] != 1:
             continue
-        if not case["name"].startswith(("gradient_", "clip_", "filter_")):
+        if case["name"] == "image_w_only":
+            # divergence assumee : ratio conserve (navigateurs/SVG2)
+            # contre hauteur intrinseque chez librsvg
+            continue
+        if not case["name"].startswith(("gradient_", "clip_", "filter_",
+                                        "image_", "switch_", "script_",
+                                        "foreign_", "animate_")):
             continue
         data = open(os.path.join(HERE, "corpus", case["file"]), "rb").read()
         blur = case["name"].startswith("filter_")
-        mean_max, frac_max = (5.0, 0.05) if blur else (1.5, 0.02)
+        # image : bilineaire+mip maison contre filtre cairo, ecart
+        # d'echantillonnage inherent sur les degradés/alpha
+        mean_max, frac_max = (5.0, 0.05) if blur else \
+            (5.0, 0.03) if case["name"] == "image_jpeg" else \
+            (3.0, 0.03) if case["name"].startswith("image_") else (1.5, 0.02)
         if case["name"] == "filter_group":
             # librsvg elargit le sigma d'un filtre de groupe (mesure :
             # rouge 95/255 au centre du cercle bleu, sigma 3) ; le rendu
@@ -157,6 +169,16 @@ def main():
         for thumb in (256, 160, 64):
             compare(rsvg, f"TrixieForRil thumb={thumb}", data, thumb,
                     2.0, 0.02, failures)
+    appart = os.path.join(os.environ.get("NAV_CORPUS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus-local")), "appart_t.svg")
+    if not os.path.exists(appart):
+        appart = os.path.expanduser("~/workspace/user/files/appart_t.svg")
+    if os.path.exists(appart):
+        data = open(appart, "rb").read()
+        for thumb in (256, 160, 64):
+            # textures/icones fortement reduites : filtrage different
+            # de cairo (MAE mesuree 3,55 a 256), geometrie identique
+            compare(rsvg, f"appart_t thumb={thumb}", data, thumb,
+                    8.0, 0.10, failures)
     if failures:
         print(f"\n{len(failures)} ECHEC(S): {failures}")
         return 1

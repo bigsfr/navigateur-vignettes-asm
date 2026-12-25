@@ -10,12 +10,15 @@ section .bss
 alignb 64
 inbuf resb 17825792
 outbuf resb 4194304
-workbuf resb 33554432
+workbuf resb 100663296
 info resb 128
 hdr resb 128
 args resq 8
 section .text
 global _start
+%include "../../decoders.inc"
+%include "../../jpeg-perf-v42.inc"
+%include "../../jpeg-perf-v43.inc"
 %include "../../svg.inc"
 _start:
     mov rax,[rsp]
@@ -29,7 +32,7 @@ _start:
     call atoi
     mov [hdr+32],rax           ; thumb
     mov qword [args+16],4194304
-    mov qword [args+24],33554432
+    mov qword [args+24],100663296
     mov qword [args+32],1
     cmp qword [rsp],5
     jb .capsdone

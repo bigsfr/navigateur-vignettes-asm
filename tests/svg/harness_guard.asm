@@ -15,6 +15,9 @@ info resb 128
 args resq 16
 section .text
 global _start
+%include "../../decoders.inc"
+%include "../../jpeg-perf-v42.inc"
+%include "../../jpeg-perf-v43.inc"
 %include "../../svg.inc"
 
 ; alloc_guard(rcx=size, rdx=mode) -> rax ptr (0 si echec)

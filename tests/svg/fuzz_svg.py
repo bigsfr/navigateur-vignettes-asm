@@ -3,7 +3,7 @@
 
 Chaque cas : harness_guard mode 0 (overflow) et 1 (underflow), buffers
 in/out/work/info colles a des pages PROT_NONE, capacites genereuses
-(out=thumb^2*4, work=40*thumb^2+9,2 Mio) puis, si rc=1, capacites
+(out=thumb^2*4, work=40*thumb^2+51,2 Mio (regions image incluses)) puis, si rc=1, capacites
 EXACTES (outW*outH*4 et workNeeded, comme GrowBuffer cote Windows)
 dans les deux modes. Pile limitee a 1 Mio (defaut thread Windows),
 timeout par execution. Tout signal/timeout/registres casses est
@@ -57,7 +57,7 @@ def check_case(case):
         data = data.encode()
     thumb_c = min(max(thumb, 1), 1024)
     outcap = thumb_c * thumb_c * 4
-    workcap = 40 * thumb_c * thumb_c + 9200000
+    workcap = 40 * thumb_c * thumb_c + 51200000  # +40 Mio regions image
     with tempfile.NamedTemporaryFile(suffix=".svg", delete=False) as f:
         f.write(data)
         path = f.name
@@ -352,7 +352,68 @@ def targeted():
             '<filter id="f"><feGaussianBlur stdDeviation="3"/></filter>'
             '</defs><rect width="100" height="100" fill="url(#g)" '
             'clip-path="url(#c)" filter="url(#f)"/></svg>', thumb)
+    # images embarquees : data URI mutantes, dims extremes, repetitions
+    grad = ("iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAMklEQVR4nO3OsQkA"
+            "IBDAwAgWP7ab6xg2F0h/q86d6te76WsAAAAAAAAAAAAAAAAAAAAPUvkD7WyPq0"
+            "MAAAAASUVORK5CYII=")
+    def img(href, attrs='width="100" height="100"'):
+        return (f'<svg viewBox="0 0 100 100"><image {attrs} '
+                f'href="{href}"/></svg>')
+    for i, href in enumerate([
+            "data:image/png;base64," + grad[:20],
+            "data:image/png;base64," + grad[:-8],
+            "data:image/png;base64," + "A" * 5000,
+            "data:image/png;base64," + grad.replace("A", "@", 5),
+            "data:image/png;base64,====",
+            "data:image/png;base64,",
+            "data:,",
+            "data:image/png," + "%89PNG%0D%0A%1A%0A" + "%00" * 100,
+            "data:image/png,%zz%1",
+            "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+            "data:image/gif;base64,R0lGODdh",
+            "https://example.invalid/x.png",
+            "file:///etc/passwd",
+            "../x.png",
+            "data:image/png;base64," + grad + "====",
+            "data:image/png;base64," + grad[:40] + " \n\t " + grad[40:],
+            ]):
+        add(f"image_href_{i}", img(href))
+    for i, attrs in enumerate([
+            'width="0" height="100"', 'width="-5" height="100"',
+            'width="1e12" height="1e12"', 'width="1e-9" height="1e-9"',
+            'x="-1e9" y="-1e9" width="2e9" height="2e9"',
+            'width="100%" height="100%"',
+            'width="100" height="100" transform="matrix(0,0,0,0,0,0)"',
+            'width="100" height="100" transform="rotate(1e9)"',
+            'width="100" height="100" preserveAspectRatio="xMidYMid slice"',
+            'width="100" height="100" opacity="0"',
+            'width="100" height="100" visibility="hidden"',
+            ]):
+        add(f"image_attrs_{i}", img("data:image/png;base64," + grad, attrs))
+    # repetitions : cache (meme href) et distinctes (budget)
+    add("image_repeat_200", '<svg viewBox="0 0 100 100">' +
+        f'<image width="10" height="10" href="data:image/png;base64,{grad}"/>' * 200 + '</svg>')
+    add("image_distinct_50", '<svg viewBox="0 0 100 100">' + "".join(
+        f'<image width="10" height="10" href="data:image/png;base64,{grad[:-4]}{i:04d}"/>' for i in range(50)) + '</svg>')
+    add("image_in_use", '<svg viewBox="0 0 100 100"><defs><g id="a">'
+        f'<image width="100" height="100" href="data:image/png;base64,{grad}"/></g></defs>'
+        '<use href="#a"/></svg>')
+    add("image_in_clip", '<svg viewBox="0 0 100 100"><defs><clipPath id="c">'
+        f'<image width="100" height="100" href="data:image/png;base64,{grad}"/></clipPath></defs>'
+        '<rect width="100" height="100" fill="red" clip-path="url(#c)"/></svg>')
+    add("image_filter_blur", '<svg viewBox="0 0 100 100"><defs>'
+        '<filter id="f"><feGaussianBlur stdDeviation="2"/></filter></defs>'
+        f'<image width="100" height="100" filter="url(#f)" href="data:image/png;base64,{grad}"/></svg>')
+    add("image_fallback", '<svg viewBox="0 0 100 100">'
+        f'<image width="100" height="100" href="data:image/png;base64,{grad}">'
+        '<rect width="100" height="100" fill="red"/></image></svg>')
+    add("switch_nested", '<svg viewBox="0 0 100 100"><switch><switch>'
+        '<rect width="100" height="100" fill="red"/></switch>'
+        '<rect width="100" height="100" fill="blue"/></switch></svg>')
+    add("script_huge", '<svg viewBox="0 0 100 100"><script>' + "x" * 200000 +
+        '</script><rect width="100" height="100" fill="red"/></svg>')
     return cases
+
 
 
 def corpus_mutations(rng, count):

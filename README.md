@@ -1,10 +1,56 @@
-# Navigateur de vignettes — v52 (décodeur GIMP XCF, sur v51 rétro)
+# Navigateur de vignettes — v53 (PSP réel + SVG images + SAI/SAI2/GRP, sur v52 XCF)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell**, **sans aucune librairie de
 décodage** : tous les décodeurs sont maison.
 
-Log : `navigateur-v52.log`. Cache rendu **`RENDER_VERSION` 48**.
+Log : `navigateur-v53.log`. Cache rendu **`RENDER_VERSION` 49**.
+
+## Nouveautés v53
+
+- **PSP réel version 4 corrigé** (`psp.inc`, detail 43,
+  `RAPPORT-PSP-V50.md`) : les fichiers réels de Jerome
+  (2000×1454 et 1680×1050, 24 bits RLE) échouaient en
+  raison 3, detail 2347. Trois causes : `planeCount = 1`
+  refusé pour du 24 bits, type de canal lu en DWORD alors
+  que c'est deux WORD (bitmap bas, canal haut 1=R/2=V/3=B),
+  et échec miniature JPEG masquant la vraie cause. Corrigés,
+  plus un bug latent d'adressage des descripteurs de canaux
+  et la forme RLE réelle à compte exact. Miniature JPEG
+  composite en dernier recours si toutes les routes
+  échouent. Preuves : BGRA octet à octet identique à la
+  référence Python indépendante sur les 2 fichiers réels,
+  `tests/test_psp_v41.py` 62 contrôles 0 échec (fuzz guard
+  707 cas), `tests/test_psp_reel.py` 0 échec (fuzz guard
+  128 cas par fichier réel), planches `preuves-psp/`.
+- **SVG `<image>` data: PNG/JPEG/GIF** (`svg.inc`,
+  `RAPPORT-SVG-IMAGE.md`) : `appart_t.svg` (SweetHome3D,
+  747×885, 84 images PNG embarquées) passait en placeholder
+  raison 7, il rend maintenant en réel (MAE 3,552/255 vs
+  librsvg à 256, géométrie/couleurs identiques, planches
+  `tests/svg/preuves-appart/`). x/y/width/height unités et
+  %, `preserveAspectRatio` meet/slice/none, transforms,
+  clip/filter/opacity, mip box prémultiplié,
+  `image-rendering: pixelated`. Externe, WebP embarqué,
+  corrompu ou > 4 Mpx : raison 7 propre comme avant.
+  `script`/`animation`/`foreignObject` ignorés et `switch`
+  = premier enfant (rendu statique comme librsvg, detail 10
+  n'est plus émis) ; budget dur chargé proportionnellement.
+  Corpus 125 cas, fuzz guard 3 889 cas 0 crash.
+- **Extension `.nc` retirée** de `formats.inc` : en pratique
+  `.nc` est du G-code CNC, pas une image ; NetCDF reste
+  reconnu via `.cdf`. **342 formats, 429 extensions** avant ajout `.grp` ci-dessous.
+- **SAI1/SAI2/GRP** (`sai1.inc` detail 77, `sai2grp.inc`
+  detail 78/79) : SAI1 déchiffré pages 4096, vignette embarquée
+  (case-5 129×66, aaa 375×281 prouvés) ; SAI2 vignette thum
+  jssf convertie JPEG maison (310×439, canvas 2480×3508,
+  dpcm refusé raison 7) ; GRP SZDD LZSS puis BMP interne
+  (CARD04 400×40, S_YAN 1728×400, YAN1 64×176 exacts).
+  TGA fresnelBasic 512×1 vérifié exact. **343 formats,
+  430 extensions.**
+- Cache rendu 48 → **49** (pixels PSP/SVG nouveaux),
+  fenêtre `CacheLoad` 49 seule. `build.bat` cible
+  `navigateur-vignettes-v53.exe` (il visait encore v51).
 
 ## Nouveautés v52
 
@@ -246,14 +292,15 @@ Log : `navigateur-v52.log`. Cache rendu **`RENDER_VERSION` 48**.
 5. Double-clic : ouvre le fichier dans l'application associée
    Windows — **sauf** extensions exécutables/scripts, refusées et
    journalisées (voir Sécurité).
-6. Journal : `navigateur-v48.log` à côté de l'exe (rotation à
+6. Journal : `navigateur-v53.log` à côté de l'exe (rotation à
    8 Mio vers `.log.old`) ; cache disque borné dans
    `cache-vignettes\`.
 
 ## Formats : reconnus ≠ décodés
 
-- **Reconnus** (listés dans la grille) : **342 formats, 430
-  extensions** (`formats.inc`).
+- **Reconnus** (listés dans la grille) : **342 formats, 429
+  extensions** (`formats.inc` ; `.nc` retiré en v53, G-code
+  CNC, NetCDF via `.cdf`).
 - **Décodés en natif maison** (pixels réels) : JPEG, PNG, GIF,
   BMP, TGA, PPM/PNM et famille Netpbm, QOI, IAF, GRA/Pi, TI,
   WebP lossless (VP8L) et lossy (VP8 intra), SVG, ANI/ICO/CUR,

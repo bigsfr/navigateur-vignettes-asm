@@ -32,7 +32,8 @@ build = (ROOT / "build.bat").read_text()
 exts = re.findall(r'db "([a-z0-9]+)",0', formats)
 blocked = re.findall(r'db "([a-z0-9-]+)",0', secu.split("blockedExtTable:")[1])
 check("scr" not in exts, ".scr retire de formats.inc")
-check(len(exts) == 430, f"430 extensions reconnues ({len(exts)})")
+check("nc" not in exts, ".nc retire de formats.inc (G-code CNC, v53)")
+check(len(exts) == 429, f"429 extensions reconnues ({len(exts)})")
 check(not (set(exts) & set(blocked)),
       f"aucune extension reconnue bloquee : {set(exts) & set(blocked)}")
 for must in "scr exe com bat cmd ps1 msi dll vbs js jse wsf wsh hta cpl jar lnk reg inf scf url".split():

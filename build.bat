@@ -1,14 +1,18 @@
 @echo off
-rem Navigateur de vignettes v51 - assembleur x64 Haswell uniquement
+rem Navigateur de vignettes v53 - assembleur x64 Haswell uniquement
 rem Decodage 100% natif maison : aucun gdiplus.dll.
 rem shell32 uniquement pour ShellExecute (double-clic, garde
 rem securite.inc anti-executable), pas pour decoder.
 rem ole32 uniquement pour le drag and drop source (OleInitialize,
 rem DoDragDrop), pas pour decoder : IDataObject/IDropSource maison,
 rem CF_HDROP, effet copie uniquement.
-rem v51 : decodeurs retro Amiga/Atari/C64/MSX/CPC/Apple/MAG/CHR/GB/XGA detail73-75, cache rendu 47, log navigateur-v51.log
+rem v53 : correctifs PSP reel v4 (plans=1, canaux WORD, RLE exact,
+rem miniature JPEG dernier recours) + SVG image data PNG/JPEG/GIF,
+rem extension .nc retiree (G-code CNC), cache rendu 49.
+rem Log navigateur-v53.log
 rem v52 : decodeur XCF GIMP maison (xcf.inc, voie G, detail 76,
 rem composite calques, cache rendu 48). Log navigateur-v52.log
+rem v51 : decodeurs retro Amiga/Atari/C64/MSX/CPC/Apple/MAG/CHR/GB/XGA detail73-75, cache rendu 47, log navigateur-v51.log
 rem v51 : decodeurs retro detail 73/74/75.
 rem v50 : AVIF deblocking 7.14 + CDEF 7.15 acceptes (fusion copies
 rem prouvees, ordre spec deblock puis CDEF, delta_lf/restoration
@@ -20,7 +24,7 @@ rem v48 : AVIF pixels maison sous-ensemble prouve, cache rendu 44.
 rem v47 : perf JPEG turbo bit-identique + socle AVIF phase2.
 rem v46 : decodeur JP2/J2K maison (jp2.inc, voie 2,
 rem detail 70) + GIF entrelace petite hauteur corrige + revue secu
-rem (.scr retire, garde double-clic). Log navigateur-v51.log
+rem (.scr retire, garde double-clic).
 rem
 rem Prerequis : NASM et GoLink dans le PATH (where nasm / where
 rem golink doivent repondre, voir README section Compilation), ou
@@ -34,7 +38,7 @@ setlocal
 cd /d "%~dp0"
 if not defined NASM set "NASM=nasm"
 if not defined GOLINK set "GOLINK=golink"
-set "TARGET=navigateur-vignettes-v51.exe"
+set "TARGET=navigateur-vignettes-v53.exe"
 if "%NASM%"=="nasm" where nasm >nul 2>nul
 if errorlevel 1 goto :err_nasm
 if "%GOLINK%"=="golink" where golink >nul 2>nul

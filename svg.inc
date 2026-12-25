@@ -22,10 +22,15 @@
 ;            5 paint-server url() (radialGradient/pattern/introuvable
 ;              sans repli couleur),
 ;            6 filtre non feGaussianBlur/mask/marker/clip-filter sur
-;              enfant de clipPath, 7 image,
+;              enfant de clipPath,
+;            7 image non embarquee (externe http/fichier), format
+;              embarque inconnu (WebP...), corrompue ou trop grande
+;              (data decodee > 6 Mio, > 4 Mpx, work decodeur > 18 Mio),
 ;            8 use externe/introuvable/cycle/trop profond,
 ;            9 element <style> non vide (CSS en feuille),
-;            10 animation/script/foreignObject/switch,
+;            10 historique : animation/script/foreignObject/switch
+;              sont desormais rendus statiquement (voir Couvert),
+;              ce detail n'est plus emis,
 ;            11 propriete non supportee (vector-effect, dasharray
 ;              de plus de 32 valeurs),
 ;            15 syntaxe geometrie/transform/path invalide (retour 0).
@@ -86,13 +91,31 @@
 ; quadrature, stdDeviation 1 ou 2 valeurs, filterUnits et
 ; primitiveUnits, region x/y/width/height, heritage href, isolation
 ; hors-ecran puis composition, clip applique APRES le filtre,
-; transparent hors canvas, reference invalide = filtre ignore).
-; Non supporte (retour 4) : textPath, image, radialGradient/patterns,
-; mask/markers references, primitives de filtre autres que
-; feGaussianBlur (detail 6), filtre imbrique dans un element deja
-; filtre (6), clip/filter sur enfant de clipPath (6), clip
+; transparent hors canvas, reference invalide = filtre ignore),
+; image embarquee data: URI (base64 ou percent, href/xlink:href,
+; PNG/JPEG/GIF decodes par les decodeurs maison de decoders.inc -
+; svg.inc doit donc etre inclus APRES decoders.inc et jpeg-perf,
+; comme dans main.asm - x/y/width/height unites et %, absent =
+; intrinseque ou ratio conserve, preserveAspectRatio meet/slice/
+; none + alignements, transforms quelconques par inverse par pixel,
+; couverture des bords 4x4, clip/filter/opacity/visibility comme
+; une forme, mip box 2x2 premultiplie en place jusqu'a echelle
+; device >= 0,5 puis bilineaire premultiplie, image-rendering
+; pixelated/optimizeSpeed/crisp-edges = plus proche voisin sans
+; mip, cache 1 entree sur href exact + niveau + thumb JPEG pour
+; les repetitions SweetHome3D, contenu de repli ignore, image
+; dans clipPath ignoree, hors canvas/opacity 0/hidden = rien sans
+; decodage), rendu statique : script/animation (animate,
+; animateTransform, animateMotion, animateColor, set, mpath) et
+; foreignObject ignores (valeurs de base, comme librsvg), switch
+; = premier enfant seulement.
+; Non supporte (retour 4) : textPath, image externe ou format
+; embarque autre que PNG/JPEG/GIF (detail 7), radialGradient/
+; patterns, mask/markers references, primitives de filtre autres
+; que feGaussianBlur (detail 6), filtre imbrique dans un element
+; deja filtre (6), clip/filter sur enfant de clipPath (6), clip
 ; objectBoundingBox sur conteneur sans bbox (6), use externe,
-; <style> non vide, animation, script, foreignObject, switch.
+; <style> non vide.
 ; Approximations assumees : texte sans hinting ni kerning, une seule
 ; famille (sans), anchor par premier run du chunk, letter-spacing et
 ; textLength ignores, jointure dash aux coutures de sous-chemin
@@ -118,7 +141,18 @@
 ; workNeeded = 39*outW*outH (accum 16 + iso filtre 16 + echantillons
 ; clip 2+2+2 + couverture 1 o/px) + ~9,1 Mio fixes (polygones,
 ; intersections+tampon tri, etats, ids, stops, sauvegarde geometrie),
-; arrondi par region a 64 o. Formule exacte dans le code.
+; arrondi par region a 64 o. Si la sous-chaine "image" (insensible
+; a la casse) apparait dans le fichier, +40 Mio de regions image
+; (data 6 + pixels 16 + work decodeur 18 Mio) : un seul grow par
+; thread, workNeeded inchange pour les SVG sans image. Formule
+; exacte dans le code.
+; Budget dur (info+72 unites, +80 deadline rdtsc, detail 33) :
+; charge proportionnelle aussi pour les passes plein-canvas de
+; recomposition du masque clip, le memcmp du cache image, le
+; decodage base64/percent, les pixels decodes et le composite
+; image ; budget/deadline partages transmis au decodeur embarque
+; et relus dans tous les cas. Balayage des balises et des valeurs
+; quotees en SWAR 8 octets borne au buffer (base64/path longs).
 ; ============================================================================
 %ifndef SVG_INC_INCLUDED
 %define SVG_INC_INCLUDED
@@ -130,7 +164,10 @@
 %define SVG_MAX_SUB2   16384
 %define SVG_MAX_DEPTH  63
 %define SVG_MAX_IDS    1024
-%define SVG_SLOT_SIZE  1024
+%define SVG_SLOT_SIZE  1040
+%define SVG_IMG_DATA_CAP 6291456
+%define SVG_IMG_PIX_CAP 16777216
+%define SVG_IMG_WORK_CAP 18874368
 %define SVG_STATE_SIZE 384
 
 ; contexte (sur la pile de DecodeSvgNative, pointe par rbx)
@@ -254,10 +291,10 @@
 %define CTX_BLURTMP   1760
 %define CTX_GEOMSAVE  1768
 %define CTX_ROOTSLOTS 2048
-%define CTX_TEXTX     3072
-%define CTX_TEXTY     3080
-%define CTX_TEXTROT   3088
-%define CTX_TEXTCHUNK 3096
+%define CTX_TEXTX     3720
+%define CTX_TEXTY     3728
+%define CTX_TEXTROT   3736
+%define CTX_TEXTCHUNK 3744
 %define CTX_DASHN     3104
 %define CTX_DASHPERIOD 3112
 %define CTX_DASHDUTY  3120
@@ -267,6 +304,22 @@
 %define CTX_DASHSAVETOT  3152
 %define CTX_DASHVALS  3200
 %define CTX_PARENTFS  3712
+%define CTX_IMGDATA   1776
+%define CTX_IMGPIX    1784
+%define CTX_IMGWORK   1792
+%define CTX_IMGCACHEPTR 1800
+%define CTX_IMGCACHELEN 1808
+%define CTX_IMGCACHEW 1816
+%define CTX_IMGCACHEH 1824
+%define CTX_IMGCACHELEVEL 1832
+%define CTX_IMGCACHEOK 1840
+%define CTX_IMGPRESENT 1848
+%define CTX_IMGCACHESRCW 1856
+%define CTX_IMGCACHESRCH 1864
+%define CTX_IMGCACHEOW 1872
+%define CTX_IMGCACHEOH 1880
+%define CTX_IMGCACHETHUMB 1888
+%define CTX_IMGCACHEFMT 1896
 
 ; etat graphique (pile d'etats dans work, 256 o par niveau)
 %define ST_MAT      0
@@ -370,6 +423,7 @@
 %define SL_DOMBASE  61
 %define SL_DX       62
 %define SL_DY       63
+%define SL_IMGRENDER 64
 
 section .data
 align 8
@@ -414,6 +468,8 @@ svg_absmask dq 0x7fffffffffffffff
 svg_f1    dd 1.0
 svg_f05   dd 0.5
 svg_f255  dd 255.0
+svg_f255inv dd 0.00392156862745098
+svg_f16   dd 16.0
 ; noms
 svg_s_svg db "svg",0
 svg_s_none db "none",0
@@ -552,6 +608,12 @@ svg_s_stop db "stop",0
 svg_s_feblur db "fegaussianblur",0
 svg_s_sourcegraphic db "sourcegraphic",0
 svg_s_duplicate db "duplicate",0
+svg_s_imgrender db "image-rendering",0
+svg_s_pixelated db "pixelated",0
+svg_s_crispspeed db "optimizespeed",0
+svg_s_crispedges db "crisp-edges",0
+svg_s_data db "data:",0
+svg_s_base64 db ";base64",0
 ; table attribut -> slot : paires (nom, slot), 0 termine
 align 8
 svg_attr_table:
@@ -623,6 +685,7 @@ svg_attr_table:
     dq svg_s_dx, SL_DX
     dq svg_s_dy, SL_DY
     dq svg_s_rotate, SL_ROTATE
+    dq svg_s_imgrender, SL_IMGRENDER
     dq 0,0
 ; table slots de presentation a appliquer : (slot, nom canonique)
 ; color d'abord (currentColor du meme element), transform avant style
@@ -658,7 +721,9 @@ svg_apply_table:
     dq -1,0
 ; categories d'elements : 1 conteneur, 2 svg, 3 symbol, 4 ignore,
 ; 10 rect,11 circle,12 ellipse,13 line,14 polyline,15 polygon,16 path,
-; 20 use, 21 texte, 22 image, 23 style, 24 non supporte(10)
+; 20 use, 21 texte, 22 image, 23 style, 25 switch (1er enfant)
+; script/foreignObject/animation = ignores (rendu statique, detail 10
+; historique : plus emis, comme librsvg)
 svg_s_g db "g",0
 svg_s_a db "a",0
 svg_s_symbol db "symbol",0
@@ -726,15 +791,15 @@ svg_elem_table:
     dq svg_s_textpath,21
     dq svg_s_image,22
     dq svg_s_style,23
-    dq svg_s_script,24
-    dq svg_s_foreign,24
-    dq svg_s_animate,24
-    dq svg_s_animtr,24
-    dq svg_s_animmo,24
-    dq svg_s_animco,24
-    dq svg_s_set,24
-    dq svg_s_switch,24
-    dq svg_s_mpath,24
+    dq svg_s_script,4
+    dq svg_s_foreign,4
+    dq svg_s_animate,4
+    dq svg_s_animtr,4
+    dq svg_s_animmo,4
+    dq svg_s_animco,4
+    dq svg_s_set,4
+    dq svg_s_switch,25
+    dq svg_s_mpath,4
     dq 0,0
 ; couleurs nommees : nom,0,R,G,B (lecture seule)
 svg_color_table:
@@ -8433,17 +8498,37 @@ SvgClipRecompute:
     add r8,8
     jmp .geomsave2
 .geomsaved:
-    ; masque = tout a 1
+    ; budget : 3 passes plein-canvas par niveau (fill/zero/and) non
+    ; chargees avant : 10000 formes clippees a 1024^2 = blocage sans
+    ; detail 33. Charge proportionnelle, deadline verifiee.
+    mov rdx,[rbx+CTX_OUTW]
+    imul rdx,[rbx+CTX_OUTH]
+    imul rdx,[rbx+CTX_CLIPDEPTH]
+    lea rdx,[rdx*2+rdx]
+    shr rdx,4
+    add rdx,1024
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
+    ; masque = tout a 1 (qword + queue word)
     mov rax,[rbx+CTX_OUTW]
     imul rax,[rbx+CTX_OUTH]
     mov rcx,[rbx+CTX_CLIPMASK]
     xor edx,edx
+    mov r8,-1
 .fillloop:
+    lea r9,[rdx+4]
+    cmp r9,rax
+    ja .filltail
+    mov [rcx+rdx*2],r8
+    mov rdx,r9
+    jmp .fillloop
+.filltail:
     cmp rdx,rax
     jae .filldone
     mov word [rcx+rdx*2],0xFFFF
     inc rdx
-    jmp .fillloop
+    jmp .filltail
 .filldone:
     mov qword [rbp-64],0
 .levelloop:
@@ -8461,11 +8546,18 @@ SvgClipRecompute:
     mov rcx,[rbx+CTX_CLIPTEMP]
     xor edx,edx
 .zeroloop:
+    lea r9,[rdx+4]
+    cmp r9,rax
+    ja .zerotail
+    mov qword [rcx+rdx*2],0
+    mov rdx,r9
+    jmp .zeroloop
+.zerotail:
     cmp rdx,rax
     jae .zerodone
     mov word [rcx+rdx*2],0
     inc rdx
-    jmp .zeroloop
+    jmp .zerotail
 .zerodone:
     mov rax,[rbp-72]
     mov rcx,[rax]
@@ -8565,12 +8657,20 @@ SvgClipRecompute:
     mov rdx,[rbx+CTX_CLIPTEMP]
     xor r8d,r8d
 .andloop:
+    lea r9,[r8+4]
+    cmp r9,rax
+    ja .andtail
+    mov r10,[rdx+r8*2]
+    and [rcx+r8*2],r10
+    mov r8,r9
+    jmp .andloop
+.andtail:
     cmp r8,rax
     jae .anddone
     movzx r9d,word [rdx+r8*2]
     and [rcx+r8*2],r9w
     inc r8
-    jmp .andloop
+    jmp .andtail
 .anddone:
     inc qword [rbp-64]
     jmp .levelloop
@@ -13602,6 +13702,31 @@ SvgParseTag:
     lea rcx,[rcx+rax]
     mov [rbp-80],rcx
 .qloop:
+    ; SWAR 8 o : les valeurs base64/path/style font l'essentiel des
+    ; octets d'un SVG a images embarquees (appart_t : 465 Kio base64
+    ; balayes 3 fois octet par octet avant). Jamais hors bornes.
+    mov rax,[rbx+CTX_LEN]
+    sub rax,[rbp-48]
+    cmp rax,8
+    jb .qtail
+    mov rcx,[rbx+CTX_BUF]
+    add rcx,[rbp-48]
+    mov rdx,[rcx]
+    mov rax,[rbp-96]           ; guillemet
+    mov r8,0x0101010101010101
+    imul rax,r8                ; diffuse sur 8 octets
+    xor rdx,rax
+    mov r9,rdx
+    sub r9,r8
+    not rdx
+    and r9,rdx
+    mov r8,0x8080808080808080
+    test r9,r8
+    jnz .qtail
+    add qword [rbp-48],8
+    add qword [rbp-88],8
+    jmp .qloop
+.qtail:
     mov rax,[rbp-48]
     cmp rax,[rbx+CTX_LEN]
     jae .parseerr
@@ -13854,15 +13979,37 @@ SvgLocalName:
     ret
 
 ; SvgFindNextTag : POS avance jusqu'a '<' -> eax 1, ou EOF eax 0
+; Balayage SWAR 8 o (jamais hors [buf,buf+len) : pages de garde).
 SvgFindNextTag:
     mov rax,[rbx+CTX_POS]
 .loop:
+    mov rcx,[rbx+CTX_LEN]
+    sub rcx,rax
+    cmp rcx,8
+    jb .tail
+    mov rcx,[rbx+CTX_BUF]
+    mov rdx,[rcx+rax]
+    mov r8,0x3c3c3c3c3c3c3c3c   ; '<' diffuse
+    xor rdx,r8
+    mov r8,0x0101010101010101
+    mov r9,rdx
+    sub r9,r8
+    not rdx
+    and r9,rdx
+    mov r8,0x8080808080808080
+    test r9,r8
+    jz .adv8
+    ; '<' dans ce mot : rebalayer octet par octet (<=8)
+.tail:
     cmp rax,[rbx+CTX_LEN]
     jae .eof
     mov rcx,[rbx+CTX_BUF]
     cmp byte [rcx+rax],'<'
     je .found
     inc rax
+    jmp .loop
+.adv8:
+    add rax,8
     jmp .loop
 .found:
     mov [rbx+CTX_POS],rax
@@ -13898,13 +14045,6 @@ SvgSkipSubtree:
     je .done
     cmp qword [rbx+CTX_ENDTAG],0
     jne .end
-    cmp qword [rbx+CTX_SKIPCHECK],0
-    je .depth
-    mov rcx,[rbx+CTX_NAMEPTR]
-    mov rdx,[rbx+CTX_NAMELEN]
-    call SvgElemCategory
-    cmp rax,24
-    je .anim
 .depth:
     cmp qword [rbx+CTX_SELFCLOSE],0
     jne .loop
@@ -13915,11 +14055,6 @@ SvgSkipSubtree:
 .end:
     dec r12d
     jnz .loop
-    jmp .done
-.anim:
-    mov eax,4
-    mov edx,10
-    call SvgSetErr
     jmp .done
 .toodeep:
     xor eax,eax
@@ -13987,6 +14122,1620 @@ SvgPopState:
     je .done
     dec qword [rbx+CTX_DEPTH]
 .done:
+    ret
+
+; ---- image embarquee (data: URI) ----
+; SvgRenderImage : etat pousse, CURSLOTS = attributs de <image>.
+; Couvert : href/xlink:href data: URI (base64 ou percent-encode),
+; contenu renifle par magic (PNG/JPEG/GIF) et decode par les
+; decodeurs maison de decoders.inc (inclus avant svg.inc dans
+; main.asm et les harnais) avec budget/deadline partages info+72/+80.
+; x/y/width/height (%, unites), width/height absents = intrinseque
+; (un seul absent = ratio conserve, comme librsvg), <=0 = rien.
+; preserveAspectRatio meet/slice/none + alignements, clip-path et
+; filter feGaussianBlur via Fx (bbox = rect), opacity/visibility,
+; transform quelconque (inverse par pixel), image-rendering
+; pixelated/optimizeSpeed/crisp-edges = plus proche voisin sans mip.
+; Sinon pre-filtrage mip boite 2x2 premultiplie en place jusqu'a
+; <=2 px source par px device (moyenne geometrique des echelles
+; axes) puis bilineaire : sans mip, une icone 128->6 px aliasait.
+; Cache 1 entree exact (memcmp href + niveau mip + thumb JPEG) :
+; SweetHome3D repete la meme icone 21 fois (appart_t), le decodage
+; PNG domine alors le rendu. Hors canvas / visibility hidden /
+; opacity 0 / clipPath : rien, sans decodage ni erreur (librsvg).
+; Externe (fichier/http), format inconnu, corrompu, trop gros
+; (data >6 Mio, pixels >16 Mio=4 Mpx, work decodeur >18 Mio) :
+; retour 4 detail 7 comme avant. Budget depasse : detail 33.
+; Locaux : -48 x -56 y -64 w -72 h -80 href -88 hreflen -96 data
+; -104 datalen -112 b64 -120 decW -128 decH -136 srcW -144 srcH
+; -152 niveau -160 thumbJPEG -168 opacite -176..-200 rect contenu
+; -208..-248 matrice -256..-296 inverse u/v -304..-328 bbox device
+; -336 nearest -344 wpresent -352 hpresent -360 origDecW -368 origDecH
+; Fx en rbp-640, info decodeur en rbp-768.
+SvgRenderImage:
+    push rbp
+    mov rbp,rsp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,1024
+    cmp qword [rbx+CTX_CLIPMODE],0
+    jne .done                  ; image dans clipPath : ignoree (librsvg)
+    inc qword [rbx+CTX_SHAPES]
+    cmp qword [rbx+CTX_SHAPES],10000
+    ja .limit
+    call SvgStatePtr
+    cmp qword [rax+ST_VIS],0
+    je .done
+    movsd xmm0,[rax+ST_OP]
+    call SvgClamp01
+    movsd [rbp-952],xmm0
+    xorpd xmm1,xmm1
+    comisd xmm1,xmm0
+    jae .done                  ; opacite 0 (ou NaN) : rien a peindre
+    ; matrice copiee (BeginFx/clip peuvent pousser des etats)
+    call SvgStatePtr
+    xor ecx,ecx
+.matcopy:
+    cmp rcx,6
+    jae .matdone
+    mov rdx,[rax+rcx*8]
+    lea r8,[rbp-208]
+    mov [r8+rcx*8],rdx
+    inc rcx
+    jmp .matcopy
+.matdone:
+    ; x/y/w/h
+    mov eax,SL_X
+    xorpd xmm0,xmm0
+    movsd xmm1,[rbx+CTX_PCTW]
+    call SvgAttrLength
+    movsd [rbp-48],xmm0
+    mov eax,SL_Y
+    xorpd xmm0,xmm0
+    movsd xmm1,[rbx+CTX_PCTH]
+    call SvgAttrLength
+    movsd [rbp-56],xmm0
+    mov eax,SL_W
+    call SvgSlotPresent
+    mov [rbp-344],rax
+    mov eax,SL_W
+    xorpd xmm0,xmm0
+    movsd xmm1,[rbx+CTX_PCTW]
+    call SvgAttrLength
+    movsd [rbp-64],xmm0
+    mov eax,SL_H
+    call SvgSlotPresent
+    mov [rbp-352],rax
+    mov eax,SL_H
+    xorpd xmm0,xmm0
+    movsd xmm1,[rbx+CTX_PCTH]
+    call SvgAttrLength
+    movsd [rbp-72],xmm0
+    ; present et <=0/NaN : desactive (spec), sans erreur
+    cmp qword [rbp-344],0
+    je .wok
+    movsd xmm0,[rbp-64]
+    xorpd xmm1,xmm1
+    comisd xmm1,xmm0
+    jae .done
+.wok:
+    cmp qword [rbp-352],0
+    je .hok
+    movsd xmm0,[rbp-72]
+    xorpd xmm1,xmm1
+    comisd xmm1,xmm0
+    jae .done
+.hok:
+    ; bbox device si w/h connus : hors canvas = rien, sans decodage
+    cmp qword [rbp-344],0
+    je .href
+    cmp qword [rbp-352],0
+    je .href
+    call .bboxcalc
+    test eax,eax
+    jz .done
+.href:
+    mov eax,SL_HREF
+    call SvgSlotVal
+    test rax,rax
+    jz .err7
+    mov rcx,rax
+    call SvgTrim               ; rdx = len
+    test rdx,rdx
+    jz .err7
+    mov [rbp-80],rcx
+    mov [rbp-88],rdx
+    cmp rdx,6
+    jb .err7
+    mov rdx,5
+    lea r8,[svg_s_data]
+    call SvgStrEqCI            ; rcx deja href, compare 5 car. a "data:"
+    test eax,eax
+    jz .err7                   ; externe : pas d'E/S dans le decodeur
+    ; virgule separatrice (en-tete court, borne 256)
+    mov rcx,[rbp-80]
+    xor edx,edx
+.commaloop:
+    cmp rdx,[rbp-88]
+    jae .err7
+    cmp rdx,256
+    jae .err7
+    cmp byte [rcx+rdx],','
+    je .commafound
+    inc rdx
+    jmp .commaloop
+.commafound:
+    mov [rbp-776],rdx          ; position virgule
+    mov qword [rbp-112],0
+    mov rcx,[rbp-80]
+    lea r8,[svg_s_base64]
+    call SvgContainsCI         ; rdx = longueur en-tete seulement
+    mov [rbp-112],rax
+    mov rax,[rbp-776]
+    mov rcx,[rbp-80]
+    lea rcx,[rcx+rax+1]
+    mov [rbp-96],rcx
+    mov rax,[rbp-88]
+    sub rax,[rbp-776]
+    dec rax
+    mov [rbp-104],rax
+    ; nearest ?
+    mov qword [rbp-336],0
+    mov eax,SL_IMGRENDER
+    call SvgSlotVal
+    test rax,rax
+    jz .neareststyle
+    mov rcx,rax
+    lea r8,[svg_s_pixelated]
+    call SvgContainsCI
+    test eax,eax
+    jnz .nearestyes
+    mov eax,SL_IMGRENDER
+    call SvgSlotVal
+    mov rcx,rax
+    lea r8,[svg_s_crispspeed]
+    call SvgContainsCI
+    test eax,eax
+    jnz .nearestyes
+    mov eax,SL_IMGRENDER
+    call SvgSlotVal
+    mov rcx,rax
+    lea r8,[svg_s_crispedges]
+    call SvgContainsCI
+    test eax,eax
+    jz .neareststyle
+.nearestyes:
+    mov qword [rbp-336],1
+    jmp .thumbcalc
+.neareststyle:
+    mov eax,SL_STYLE
+    call SvgSlotVal
+    test rax,rax
+    jz .thumbcalc
+    mov [rbp-776],rax
+    mov [rbp-784],rdx
+    mov rcx,rax
+    lea r8,[svg_s_imgrender]
+    call SvgContainsCI
+    test eax,eax
+    jz .thumbcalc
+    mov rcx,[rbp-776]
+    mov rdx,[rbp-784]
+    lea r8,[svg_s_pixelated]
+    call SvgContainsCI
+    test eax,eax
+    jnz .nearestyes
+    mov rcx,[rbp-776]
+    mov rdx,[rbp-784]
+    lea r8,[svg_s_crispspeed]
+    call SvgContainsCI
+    test eax,eax
+    jnz .nearestyes
+    mov rcx,[rbp-776]
+    mov rdx,[rbp-784]
+    lea r8,[svg_s_crispedges]
+    call SvgContainsCI
+    test eax,eax
+    jnz .nearestyes
+.thumbcalc:
+    ; thumb JPEG : 2x le grand cote device (denominateur maison),
+    ; borne 16..4096 ; sans bbox connue, 2x la boite vignette
+    mov rax,[rbx+CTX_THUMB]
+    add rax,rax
+    cmp qword [rbp-344],0
+    je .thumbset
+    cmp qword [rbp-352],0
+    je .thumbset
+    mov rax,[rbp-320]
+    sub rax,[rbp-304]
+    mov rcx,[rbp-328]
+    sub rcx,[rbp-312]
+    cmp rax,rcx
+    jae .thumbhave
+    mov rax,rcx
+.thumbhave:
+    add rax,rax
+.thumbset:
+    cmp rax,16
+    jae .thumbmin
+    mov eax,16
+.thumbmin:
+    cmp rax,4096
+    jbe .thumbmax
+    mov eax,4096
+.thumbmax:
+    mov [rbp-160],rax
+    ; ---- cache exact ? ----
+    cmp qword [rbx+CTX_IMGCACHEOK],0
+    je .decode
+    mov rax,[rbp-88]
+    cmp rax,[rbx+CTX_IMGCACHELEN]
+    jne .decode
+    mov rdx,rax
+    shr rdx,3
+    add rdx,256
+    call SvgBudgetCharge       ; memcmp proportionnel
+    test eax,eax
+    jz .done
+    mov rcx,[rbp-80]
+    mov rdx,[rbx+CTX_IMGCACHEPTR]
+    xor r8d,r8d
+.cachecmp:
+    cmp r8,[rbp-88]
+    jae .cacheeq
+    movzx eax,byte [rcx+r8]
+    cmp al,[rdx+r8]
+    jne .decode
+    inc r8
+    jmp .cachecmp
+.cacheeq:
+    ; niveau desire depuis les dims d'origine en cache
+    mov rax,[rbx+CTX_IMGCACHESRCW]
+    mov [rbp-136],rax
+    mov rax,[rbx+CTX_IMGCACHESRCH]
+    mov [rbp-144],rax
+    mov rax,[rbx+CTX_IMGCACHEOW]
+    mov [rbp-360],rax
+    mov rax,[rbx+CTX_IMGCACHEOH]
+    mov [rbp-368],rax
+    call .fillwh
+    call .contentrect
+    call .levelcalc
+    mov rax,[rbp-152]
+    cmp rax,[rbx+CTX_IMGCACHELEVEL]
+    jne .decode
+    cmp qword [rbx+CTX_IMGCACHEFMT],2
+    jne .cachehit              ; thumb ne concerne que JPEG
+    mov rax,[rbp-160]
+    cmp rax,[rbx+CTX_IMGCACHETHUMB]
+    jne .decode
+.cachehit:
+    mov rax,[rbx+CTX_IMGCACHEW]
+    mov [rbp-120],rax
+    mov rax,[rbx+CTX_IMGCACHEH]
+    mov [rbp-128],rax
+    jmp .fx
+    ; ---- decodage ----
+.decode:
+    mov qword [rbx+CTX_IMGCACHEOK],0
+    mov rdx,[rbp-88]
+    shr rdx,2
+    add rdx,1024
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
+    cmp qword [rbx+CTX_IMGPRESENT],0
+    je .err7                   ; regions absentes (scan faux negatif)
+    call .datadecode           ; -> rax longueur ou -1
+    cmp rax,-1
+    je .err7
+    mov [rbp-776],rax          ; longueur decodee
+    cmp rax,8
+    jb .err7
+    mov rcx,[rbx+CTX_IMGDATA]
+    cmp dword [rcx],0x474E5089 ; PNG
+    je .png
+    cmp word [rcx],0xD8FF      ; JPEG
+    je .jpeg
+    cmp dword [rcx],0x38464947 ; "GIF8"
+    je .gif
+    jmp .err7
+.png:
+    lea r12,[DecodePngNative]
+    mov qword [rbp-160],0      ; thumb sans objet (pleine resolution)
+    mov qword [rbp-840],1      ; format cache
+    jmp .calldec
+.jpeg:
+    lea r12,[DecodeJpegNative]
+    mov qword [rbp-840],2
+    jmp .calldec
+.gif:
+    lea r12,[DecodeGifNative]
+    mov qword [rbp-160],0
+    mov qword [rbp-840],3
+.calldec:
+    lea rdi,[rbp-768]
+    xor eax,eax
+.infozero:
+    cmp rax,128
+    jae .infozerodone
+    mov qword [rdi+rax],0
+    add rax,8
+    jmp .infozero
+.infozerodone:
+    mov rax,[rbx+CTX_IMGPIX]
+    mov [rbp-768+16],rax
+    mov rax,[rbx+CTX_IMGWORK]
+    mov [rbp-768+24],rax
+    mov qword [rbp-768+32],SVG_IMG_WORK_CAP
+    mov qword [rbp-768+48],SVG_IMG_PIX_CAP
+    mov rax,[rbx+CTX_BUDGET]
+    mov [rbp-768+72],rax
+    mov rax,[rbx+CTX_DEADLINE]
+    mov [rbp-768+80],rax
+    mov rcx,[rbx+CTX_IMGDATA]
+    mov rdx,[rbp-776]
+    mov r8,[rbp-160]
+    lea r9,[rbp-768]
+    call r12
+    mov r12,rax                ; rc decodeur
+    mov rax,[rbp-768+72]
+    mov [rbx+CTX_BUDGET],rax   ; budget partage relu dans tous les cas
+    cmp r12,1
+    je .decok
+    mov eax,[rbp-768+64]
+    and eax,255
+    cmp eax,33
+    je .err33
+    cmp qword [rbx+CTX_BUDGET],0
+    js .err33
+    jmp .err7                  ; corrompu / trop gros / variante
+.decok:
+    mov eax,[rbp-768+8]
+    mov [rbp-120],rax
+    mov [rbp-360],rax
+    mov eax,[rbp-768+12]
+    mov [rbp-128],rax
+    mov [rbp-368],rax
+    mov eax,[rbp-768]
+    mov [rbp-136],rax
+    mov eax,[rbp-768+4]
+    mov [rbp-144],rax
+    cmp qword [rbp-120],0
+    je .err7
+    cmp qword [rbp-128],0
+    je .err7
+    cmp qword [rbp-136],0
+    je .err7
+    cmp qword [rbp-144],0
+    je .err7
+    ; charge pixels decodes : borne les images repetees distinctes
+    ; (le decodeur ne charge le budget central que par bloc/chunk)
+    mov rdx,[rbp-120]
+    imul rdx,[rbp-128]
+    add rdx,1024
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
+    call .fillwh
+    call .bboxcalc
+    test eax,eax
+    jz .done                   ; hors canvas (w/h auto)
+    call .premultiply
+    call .contentrect
+    call .levelcalc
+    call .mipdown
+    ; cache pose
+    mov rax,[rbp-80]
+    mov [rbx+CTX_IMGCACHEPTR],rax
+    mov rax,[rbp-88]
+    mov [rbx+CTX_IMGCACHELEN],rax
+    mov rax,[rbp-120]
+    mov [rbx+CTX_IMGCACHEW],rax
+    mov rax,[rbp-128]
+    mov [rbx+CTX_IMGCACHEH],rax
+    mov rax,[rbp-152]
+    mov [rbx+CTX_IMGCACHELEVEL],rax
+    mov rax,[rbp-136]
+    mov [rbx+CTX_IMGCACHESRCW],rax
+    mov rax,[rbp-144]
+    mov [rbx+CTX_IMGCACHESRCH],rax
+    mov rax,[rbp-360]
+    mov [rbx+CTX_IMGCACHEOW],rax
+    mov rax,[rbp-368]
+    mov [rbx+CTX_IMGCACHEOH],rax
+    mov rax,[rbp-160]
+    mov [rbx+CTX_IMGCACHETHUMB],rax
+    mov rax,[rbp-840]
+    mov [rbx+CTX_IMGCACHEFMT],rax
+    mov qword [rbx+CTX_IMGCACHEOK],1
+.fx:
+    call .bboxcalc
+    test eax,eax
+    jz .done
+    lea rcx,[rbp-640]
+    call SvgFxInit
+    lea rcx,[rbp-640]
+    mov rax,[rbp-48]
+    mov [rcx+FX_BBOX],rax
+    mov rax,[rbp-56]
+    mov [rcx+FX_BBOX+8],rax
+    mov rax,[rbp-64]
+    mov [rcx+FX_BBOX+16],rax
+    mov rax,[rbp-72]
+    mov [rcx+FX_BBOX+24],rax
+    mov qword [rcx+FX_HASBBOX],1
+    lea rcx,[rbp-640]
+    call SvgBeginFx
+    test eax,eax
+    jnz .fxend
+    call .composite
+.fxend:
+    lea rcx,[rbp-640]
+    call SvgEndFx
+    jmp .done
+.limit:
+    xor eax,eax
+    mov edx,3
+    call SvgSetErr
+    jmp .done
+.err33:
+    xor eax,eax
+    mov edx,33
+    call SvgSetErr
+    jmp .done
+.err7:
+    mov eax,4
+    mov edx,7
+    call SvgSetErr
+.done:
+    add rsp,1024
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    ret
+
+; .fillwh : w/h absents depuis srcW/srcH (ratio si un seul absent)
+.fillwh:
+    cmp qword [rbp-344],0
+    jne .fillh
+    cmp qword [rbp-352],0
+    jne .fillwonly
+    mov rax,[rbp-136]
+    cvtsi2sd xmm0,eax
+    movsd [rbp-64],xmm0
+    mov rax,[rbp-144]
+    cvtsi2sd xmm0,eax
+    movsd [rbp-72],xmm0
+    ret
+.fillwonly:
+    movsd xmm0,[rbp-72]
+    mov rax,[rbp-136]
+    cvtsi2sd xmm1,eax
+    mulsd xmm0,xmm1
+    mov rax,[rbp-144]
+    cvtsi2sd xmm1,eax
+    divsd xmm0,xmm1
+    movsd [rbp-64],xmm0
+    ret
+.fillh:
+    cmp qword [rbp-352],0
+    jne .filldone
+    movsd xmm0,[rbp-64]
+    mov rax,[rbp-144]
+    cvtsi2sd xmm1,eax
+    mulsd xmm0,xmm1
+    mov rax,[rbp-136]
+    cvtsi2sd xmm1,eax
+    divsd xmm0,xmm1
+    movsd [rbp-72],xmm0
+.filldone:
+    ret
+
+; .contentrect : rect contenu selon preserveAspectRatio
+.contentrect:
+    push r12
+    call SvgParsePAR           ; TMPD+32/40 align, TMPI mode
+    cmp qword [rbx+CTX_TMPI],2
+    je .crnone
+    movsd xmm0,[rbp-64]
+    mov rax,[rbp-136]
+    cvtsi2sd xmm1,eax
+    divsd xmm0,xmm1            ; w/srcW
+    movsd xmm2,[rbp-72]
+    mov rax,[rbp-144]
+    cvtsi2sd xmm1,eax
+    divsd xmm2,xmm1            ; h/srcH
+    cmp qword [rbx+CTX_TMPI],1
+    je .crslice
+    minsd xmm0,xmm2
+    jmp .crscale
+.crslice:
+    maxsd xmm0,xmm2
+.crscale:
+    mov rax,[rbp-136]
+    cvtsi2sd xmm1,eax
+    mulsd xmm1,xmm0
+    movsd [rbp-936],xmm1       ; cw
+    mov rax,[rbp-144]
+    cvtsi2sd xmm1,eax
+    mulsd xmm1,xmm0
+    movsd [rbp-944],xmm1       ; ch
+    movsd xmm1,[rbp-64]
+    subsd xmm1,[rbp-936]
+    mulsd xmm1,[rbx+CTX_TMPD+32]
+    addsd xmm1,[rbp-48]
+    movsd [rbp-920],xmm1       ; cx
+    movsd xmm1,[rbp-72]
+    subsd xmm1,[rbp-944]
+    mulsd xmm1,[rbx+CTX_TMPD+40]
+    addsd xmm1,[rbp-56]
+    movsd [rbp-928],xmm1       ; cy
+    pop r12
+    ret
+.crnone:
+    mov rax,[rbp-48]
+    mov [rbp-920],rax
+    mov rax,[rbp-56]
+    mov [rbp-928],rax
+    mov rax,[rbp-64]
+    mov [rbp-936],rax
+    mov rax,[rbp-72]
+    mov [rbp-944],rax
+    pop r12
+    ret
+
+; .levelcalc : niveau mip depuis echelles device/px source
+.levelcalc:
+    mov qword [rbp-152],0
+    cmp qword [rbp-336],0
+    jne .lcdone
+    movsd xmm0,[rbp-208]       ; a
+    mulsd xmm0,xmm0
+    movsd xmm1,[rbp-200]       ; b
+    mulsd xmm1,xmm1
+    addsd xmm0,xmm1
+    sqrtsd xmm0,xmm0
+    mulsd xmm0,[rbp-936]       ; longueur device axe contenu x
+    mov rax,[rbp-360]
+    cvtsi2sd xmm1,eax
+    divsd xmm0,xmm1            ; su
+    movsd xmm2,[rbp-192]       ; c
+    mulsd xmm2,xmm2
+    movsd xmm1,[rbp-184]       ; d
+    mulsd xmm1,xmm1
+    addsd xmm2,xmm1
+    sqrtsd xmm2,xmm2
+    mulsd xmm2,[rbp-944]
+    mov rax,[rbp-368]
+    cvtsi2sd xmm1,eax
+    divsd xmm2,xmm1            ; sv
+    mulsd xmm0,xmm2
+    sqrtsd xmm0,xmm0           ; s geometrique
+.lcloop:
+    cmp qword [rbp-152],12
+    jae .lcdone
+    movsd xmm1,[svg_d05]
+    comisd xmm0,xmm1
+    jae .lcdone                ; s>=0.5 (NaN : jb, borne par niveau)
+    mov rax,[rbp-360]
+    mov rcx,[rbp-152]
+    shr rax,cl
+    cmp rax,1
+    ja .lcgo
+    mov rax,[rbp-368]
+    mov rcx,[rbp-152]
+    shr rax,cl
+    cmp rax,1
+    jbe .lcdone
+.lcgo:
+    addsd xmm0,xmm0
+    inc qword [rbp-152]
+    jmp .lcloop
+.lcdone:
+    ret
+
+; .bboxcalc : bbox device du rect (x,y,w,h) -> eax 1 non vide
+.bboxcalc:
+    mov rax,[svg_dinf]
+    mov [rbp-776],rax          ; minx
+    mov [rbp-784],rax          ; miny
+    mov rax,[svg_dninf]
+    mov [rbp-792],rax          ; maxx
+    mov [rbp-800],rax          ; maxy
+    xor r12d,r12d
+.bbloop:
+    cmp r12,4
+    jae .bbdone
+    movsd xmm0,[rbp-48]
+    test r12,1
+    jz .bbx
+    addsd xmm0,[rbp-64]
+.bbx:
+    movsd xmm1,[rbp-56]
+    test r12,2
+    jz .bby
+    addsd xmm1,[rbp-72]
+.bby:
+    ; px = a*x + c*y + e ; py = b*x + d*y + f
+    movsd xmm2,xmm0
+    mulsd xmm2,[rbp-208]
+    movsd xmm3,xmm1
+    mulsd xmm3,[rbp-192]
+    addsd xmm2,xmm3
+    addsd xmm2,[rbp-176]
+    movsd xmm3,xmm0
+    mulsd xmm3,[rbp-200]
+    movsd xmm4,xmm1
+    mulsd xmm4,[rbp-184]
+    addsd xmm3,xmm4
+    addsd xmm3,[rbp-168]
+    comisd xmm2,xmm2
+    jp .bbnext
+    movsd xmm4,[rbp-776]
+    minsd xmm4,xmm2
+    movsd [rbp-776],xmm4
+    movsd xmm4,[rbp-792]
+    maxsd xmm4,xmm2
+    movsd [rbp-792],xmm4
+    comisd xmm3,xmm3
+    jp .bbnext
+    movsd xmm4,[rbp-784]
+    minsd xmm4,xmm3
+    movsd [rbp-784],xmm4
+    movsd xmm4,[rbp-800]
+    maxsd xmm4,xmm3
+    movsd [rbp-800],xmm4
+.bbnext:
+    inc r12
+    jmp .bbloop
+.bbdone:
+    movsd xmm0,[rbp-776]
+    call SvgFloorInt
+    test rax,rax
+    jns .bbx0a
+    xor eax,eax
+.bbx0a:
+    cmp rax,[rbx+CTX_OUTW]
+    jbe .bbx0b
+    mov rax,[rbx+CTX_OUTW]
+.bbx0b:
+    mov [rbp-304],rax
+    movsd xmm0,[rbp-792]
+    call SvgCeilInt
+    test rax,rax
+    jns .bbx1a
+    xor eax,eax
+.bbx1a:
+    cmp rax,[rbx+CTX_OUTW]
+    jbe .bbx1b
+    mov rax,[rbx+CTX_OUTW]
+.bbx1b:
+    mov [rbp-320],rax
+    movsd xmm0,[rbp-784]
+    call SvgFloorInt
+    test rax,rax
+    jns .bby0a
+    xor eax,eax
+.bby0a:
+    cmp rax,[rbx+CTX_OUTH]
+    jbe .bby0b
+    mov rax,[rbx+CTX_OUTH]
+.bby0b:
+    mov [rbp-312],rax
+    movsd xmm0,[rbp-800]
+    call SvgCeilInt
+    test rax,rax
+    jns .bby1a
+    xor eax,eax
+.bby1a:
+    cmp rax,[rbx+CTX_OUTH]
+    jbe .bby1b
+    mov rax,[rbx+CTX_OUTH]
+.bby1b:
+    mov [rbp-328],rax
+    mov rax,[rbp-320]
+    cmp rax,[rbp-304]
+    jbe .bbempty
+    mov rax,[rbp-328]
+    cmp rax,[rbp-312]
+    jbe .bbempty
+    mov eax,1
+    ret
+.bbempty:
+    xor eax,eax
+    ret
+
+; .datadecode : base64 ou percent -> IMGDATA, rax longueur ou -1
+.datadecode:
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,[rbp-96]           ; src
+    mov r13,[rbp-104]          ; len
+    mov r14,[rbx+CTX_IMGDATA]  ; dst
+    xor r15d,r15d              ; out
+    cmp qword [rbp-112],0
+    je .percent
+    xor ecx,ecx                ; i
+    xor r8d,r8d                ; accumulateur bits
+    xor r9d,r9d                ; bits valides
+.b64loop:
+    cmp rcx,r13
+    jae .b64done
+    movzx eax,byte [r12+rcx]
+    inc rcx
+    cmp eax,' '
+    je .b64loop
+    cmp eax,9
+    je .b64loop
+    cmp eax,10
+    je .b64loop
+    cmp eax,13
+    je .b64loop
+    cmp eax,'='
+    je .b64pad
+    cmp eax,'A'
+    jb .b64digit
+    cmp eax,'Z'
+    ja .b64lower
+    sub eax,'A'
+    jmp .b64have
+.b64lower:
+    cmp eax,'a'
+    jb .b64bad
+    cmp eax,'z'
+    ja .b64bad
+    sub eax,71                 ; 'a'-26
+    jmp .b64have
+.b64digit:
+    cmp eax,'0'
+    jb .b64plus
+    cmp eax,'9'
+    ja .b64bad
+    add eax,4                  ; '0'->52
+    jmp .b64have
+.b64plus:
+    cmp eax,'+'
+    je .b64p62
+    cmp eax,'/'
+    je .b64p63
+    cmp eax,'-'                ; base64url tolere
+    je .b64p62
+    cmp eax,'_'
+    je .b64p63
+    jmp .b64bad
+.b64p62:
+    mov eax,62
+    jmp .b64have
+.b64p63:
+    mov eax,63
+.b64have:
+    shl r8d,6
+    or r8d,eax
+    add r9d,6
+    cmp r9d,8
+    jb .b64loop
+    sub r9d,8
+    mov eax,r8d
+    mov ecx,ecx                ; i preserve (ecx ecrase par shift)
+    push rcx
+    mov ecx,r9d
+    shr eax,cl
+    pop rcx
+    cmp r15,SVG_IMG_DATA_CAP
+    jae .b64bad
+    mov [r14+r15],al
+    inc r15
+    jmp .b64loop
+.b64pad:
+    ; padding : seuls blancs/'=' ensuite toleres
+.b64padloop:
+    cmp rcx,r13
+    jae .b64done
+    movzx eax,byte [r12+rcx]
+    inc rcx
+    cmp eax,'='
+    je .b64padloop
+    cmp eax,' '
+    je .b64padloop
+    cmp eax,9
+    je .b64padloop
+    cmp eax,10
+    je .b64padloop
+    cmp eax,13
+    je .b64padloop
+    jmp .b64bad
+.b64done:
+    mov rax,r15
+    jmp .ddout
+.b64bad:
+    mov rax,-1
+    jmp .ddout
+.percent:
+    xor ecx,ecx
+.pctloop:
+    cmp rcx,r13
+    jae .pctdone
+    movzx eax,byte [r12+rcx]
+    inc rcx
+    cmp eax,'%'
+    jne .pctstore
+    lea rdx,[rcx+2]
+    cmp rdx,r13
+    ja .b64bad
+    movzx eax,byte [r12+rcx]
+    call .hexval
+    cmp eax,-1
+    je .b64bad
+    shl eax,4
+    mov r8d,eax
+    movzx eax,byte [r12+rcx+1]
+    call .hexval
+    cmp eax,-1
+    je .b64bad
+    or eax,r8d
+    add rcx,2
+.pctstore:
+    cmp r15,SVG_IMG_DATA_CAP
+    jae .b64bad
+    mov [r14+r15],al
+    inc r15
+    jmp .pctloop
+.pctdone:
+    mov rax,r15
+.ddout:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+.hexval:                       ; eax caractere -> eax 0..15 ou -1
+    cmp eax,'0'
+    jb .hexbad
+    cmp eax,'9'
+    ja .hexalpha
+    sub eax,'0'
+    ret
+.hexalpha:
+    or eax,32
+    cmp eax,'a'
+    jb .hexbad
+    cmp eax,'f'
+    ja .hexbad
+    sub eax,87                 ; 'a'-10
+    ret
+.hexbad:
+    mov eax,-1
+    ret
+
+; .premultiply : BGRA droit -> BGRA premultiplie en place
+.premultiply:
+    mov rcx,[rbx+CTX_IMGPIX]
+    mov rdx,[rbp-120]
+    imul rdx,[rbp-128]
+    xor r8d,r8d
+.pmloop:
+    cmp r8,rdx
+    jae .pmdone
+    mov eax,[rcx+r8*4]
+    mov r9d,eax
+    shr r9d,24                 ; alpha
+    cmp r9d,255
+    je .pmnext
+    test r9d,r9d
+    jnz .pmchan
+    mov dword [rcx+r8*4],0
+    jmp .pmnext
+.pmchan:
+    mov qword [rbp-776],0
+    xor r10d,r10d              ; resultat
+    xor r11d,r11d              ; canal 0..2 (decalage 0/8/16)
+.pmcloop:
+    cmp r11d,3
+    jae .pmstore
+    mov eax,[rcx+r8*4]
+    mov ecx,r11d
+    shl ecx,3
+    shr eax,cl
+    and eax,255
+    imul eax,r9d
+    add eax,128
+    mov r10d,eax
+    shr r10d,8
+    add eax,r10d
+    shr eax,8                  ; (x*a)/255 arrondi
+    mov ecx,r11d
+    shl ecx,3
+    shl eax,cl
+    or [rbp-776],eax           ; accumulateur temporaire (init ci-dessous)
+    inc r11d
+    mov rcx,[rbx+CTX_IMGPIX]
+    jmp .pmcloop
+.pmstore:
+    mov eax,[rbp-776]
+    mov r10d,r9d
+    shl r10d,24
+    or eax,r10d
+    mov rcx,[rbx+CTX_IMGPIX]
+    mov [rcx+r8*4],eax
+.pmnext:
+    mov qword [rbp-776],0
+    inc r8
+    jmp .pmloop
+.pmdone:
+    ret
+
+; .mipdown : niveau boites 2x2 premultipliees en place
+.mipdown:
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15,[rbp-152]          ; niveaux restants
+.mdloop:
+    test r15,r15
+    jz .mddone
+    mov r12,[rbp-120]          ; w
+    mov r13,[rbp-128]          ; h
+    lea rax,[r12+1]
+    shr rax,1
+    mov [rbp-776],rax          ; wd
+    lea rax,[r13+1]
+    shr rax,1
+    mov [rbp-784],rax          ; hd
+    xor r14d,r14d              ; y dest
+.mdy:
+    cmp r14,[rbp-784]
+    jae .mdnext
+    xor ecx,ecx                ; x dest
+.mdx:
+    cmp rcx,[rbp-776]
+    jae .mdynext
+    ; sources (2x,2y) (2x+1,2y) (2x,2y+1) (2x+1,2y+1) bornees
+    lea r8,[rcx*2]
+    lea r9,[r8+1]
+    cmp r9,r12
+    jb .mdx1ok
+    mov r9,r8
+.mdx1ok:
+    lea r10,[r14*2]
+    lea r11,[r10+1]
+    cmp r11,r13
+    jb .mdy1ok
+    mov r11,r10
+.mdy1ok:
+    mov [rbp-792],rcx
+    mov [rbp-800],r8
+    mov [rbp-808],r9
+    mov [rbp-816],r10
+    mov [rbp-824],r11
+    xor esi,esi                ; canal
+    mov qword [rbp-832],0      ; resultat
+.mdchan:
+    cmp esi,4
+    jae .mdstore
+    xor eax,eax                ; somme
+    mov rdx,[rbp-816]
+    imul rdx,r12
+    add rdx,[rbp-800]
+    mov rdi,[rbx+CTX_IMGPIX]
+    mov edx,[rdi+rdx*4]
+    mov ecx,esi
+    shl ecx,3
+    shr edx,cl
+    and edx,255
+    add eax,edx
+    mov rdx,[rbp-816]
+    imul rdx,r12
+    add rdx,[rbp-808]
+    mov edx,[rdi+rdx*4]
+    mov ecx,esi
+    shl ecx,3
+    shr edx,cl
+    and edx,255
+    add eax,edx
+    mov rdx,[rbp-824]
+    imul rdx,r12
+    add rdx,[rbp-800]
+    mov edx,[rdi+rdx*4]
+    mov ecx,esi
+    shl ecx,3
+    shr edx,cl
+    and edx,255
+    add eax,edx
+    mov rdx,[rbp-824]
+    imul rdx,r12
+    add rdx,[rbp-808]
+    mov edx,[rdi+rdx*4]
+    mov ecx,esi
+    shl ecx,3
+    shr edx,cl
+    and edx,255
+    add eax,edx
+    add eax,2
+    shr eax,2
+    mov ecx,esi
+    shl ecx,3
+    shl eax,cl
+    or [rbp-832],eax
+    inc esi
+    jmp .mdchan
+.mdstore:
+    mov rcx,[rbp-792]
+    mov rax,r14
+    imul rax,[rbp-776]
+    add rax,rcx
+    mov rdx,[rbp-832]
+    mov rdi,[rbx+CTX_IMGPIX]
+    mov [rdi+rax*4],edx
+    inc rcx
+    jmp .mdx
+.mdynext:
+    inc r14
+    jmp .mdy
+.mdnext:
+    mov rax,[rbp-776]
+    mov [rbp-120],rax
+    mov rax,[rbp-784]
+    mov [rbp-128],rax
+    dec r15
+    jmp .mdloop
+.mddone:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; .composite : echantillonnage inverse + source-over dans ACCUM
+.composite:
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,8
+    ; inverse : det = a*d-b*c
+    movsd xmm0,[rbp-208]
+    mulsd xmm0,[rbp-184]
+    movsd xmm1,[rbp-200]
+    mulsd xmm1,[rbp-192]
+    subsd xmm0,xmm1            ; det
+    xorpd xmm1,xmm1
+    comisd xmm1,xmm0
+    je .compdone               ; det 0 ou NaN (comisd egalite)
+    movsd [rbp-776],xmm0
+    ; iu_x = d/(det*cw) ; iu_y = -c/(det*cw)
+    movsd xmm1,xmm0
+    mulsd xmm1,[rbp-936]
+    movsd xmm2,[rbp-184]
+    divsd xmm2,xmm1
+    movsd [rbp-256],xmm2
+    xorpd xmm2,xmm2
+    subsd xmm2,[rbp-192]
+    divsd xmm2,xmm1
+    movsd [rbp-264],xmm2
+    ; iu_0 = ((-d*e+c*f)/det - cx)/cw
+    movsd xmm2,[rbp-184]
+    mulsd xmm2,[rbp-176]
+    xorpd xmm3,xmm3
+    subsd xmm3,xmm2
+    movsd xmm2,[rbp-192]
+    mulsd xmm2,[rbp-168]
+    addsd xmm3,xmm2
+    divsd xmm3,[rbp-776]
+    subsd xmm3,[rbp-920]
+    divsd xmm3,[rbp-936]
+    movsd [rbp-272],xmm3
+    ; iv_x = -b/(det*ch) ; iv_y = a/(det*ch)
+    movsd xmm1,[rbp-776]
+    mulsd xmm1,[rbp-944]
+    xorpd xmm2,xmm2
+    subsd xmm2,[rbp-200]
+    divsd xmm2,xmm1
+    movsd [rbp-280],xmm2
+    movsd xmm2,[rbp-208]
+    divsd xmm2,xmm1
+    movsd [rbp-288],xmm2
+    ; iv_0 = ((b*e-a*f)/det - cy)/ch
+    movsd xmm3,[rbp-200]
+    mulsd xmm3,[rbp-176]
+    movsd xmm2,[rbp-208]
+    mulsd xmm2,[rbp-168]
+    subsd xmm3,xmm2
+    divsd xmm3,[rbp-776]
+    subsd xmm3,[rbp-928]
+    divsd xmm3,[rbp-944]
+    movsd [rbp-296],xmm3
+    ; marges couverture
+    movsd xmm0,[rbp-256]
+    movsd xmm1,[svg_absmask]
+    andpd xmm0,xmm1
+    movsd xmm2,[rbp-264]
+    andpd xmm2,xmm1
+    addsd xmm0,xmm2
+    mulsd xmm0,[svg_d05]
+    movsd [rbp-784],xmm0       ; mu
+    movsd xmm0,[rbp-280]
+    andpd xmm0,xmm1
+    movsd xmm2,[rbp-288]
+    andpd xmm2,xmm1
+    addsd xmm0,xmm2
+    mulsd xmm0,[svg_d05]
+    movsd [rbp-792],xmm0       ; mv
+    ; budget composite
+    mov rdx,[rbp-320]
+    sub rdx,[rbp-304]
+    mov rax,[rbp-328]
+    sub rax,[rbp-312]
+    imul rdx,rax
+    lea rdx,[rdx*2+rdx]
+    add rdx,1024
+    call SvgBudgetCharge
+    test eax,eax
+    jz .compdone
+    mov r12,[rbp-312]          ; py
+.compy:
+    cmp r12,[rbp-328]
+    jae .compdone
+    ; u/v au centre du premier pixel de la ligne
+    mov rax,[rbp-304]
+    cvtsi2sd xmm0,eax
+    addsd xmm0,[svg_d05]
+    mov rax,r12
+    cvtsi2sd xmm1,eax
+    addsd xmm1,[svg_d05]
+    movsd xmm2,xmm0
+    mulsd xmm2,[rbp-256]
+    movsd xmm3,xmm1
+    mulsd xmm3,[rbp-264]
+    addsd xmm2,xmm3
+    addsd xmm2,[rbp-272]
+    movsd [rbp-800],xmm2       ; u courant
+    movsd xmm2,xmm0
+    mulsd xmm2,[rbp-280]
+    movsd xmm3,xmm1
+    mulsd xmm3,[rbp-288]
+    addsd xmm2,xmm3
+    addsd xmm2,[rbp-296]
+    movsd [rbp-808],xmm2       ; v courant
+    mov r13,[rbp-304]          ; px
+.compx:
+    cmp r13,[rbp-320]
+    jae .compynext
+    ; couverture rect contenu
+    movsd xmm0,[rbp-800]
+    movsd xmm1,[rbp-808]
+    movsd xmm2,[rbp-784]
+    comisd xmm0,xmm2
+    jb .compedge
+    movsd xmm2,[svg_d1]
+    subsd xmm2,[rbp-784]
+    comisd xmm2,xmm0
+    jb .compedge
+    movsd xmm2,[rbp-792]
+    comisd xmm1,xmm2
+    jb .compedge
+    movsd xmm2,[svg_d1]
+    subsd xmm2,[rbp-792]
+    comisd xmm2,xmm1
+    jb .compedge
+    movsd xmm4,[svg_d1]        ; couverture 1
+    jmp .compclip
+.compedge:
+    ; rejet rapide hors [-mu,1+mu]x[-mv,1+mv]
+    xorpd xmm2,xmm2
+    subsd xmm2,[rbp-784]
+    comisd xmm0,xmm2
+    jb .compxnext
+    movsd xmm2,[svg_d1]
+    addsd xmm2,[rbp-784]
+    comisd xmm2,xmm0
+    jb .compxnext
+    xorpd xmm2,xmm2
+    subsd xmm2,[rbp-792]
+    comisd xmm1,xmm2
+    jb .compxnext
+    movsd xmm2,[svg_d1]
+    addsd xmm2,[rbp-792]
+    comisd xmm2,xmm1
+    jb .compxnext
+    ; 4x4 sous-echantillons dans le rect contenu
+    xor r14d,r14d              ; compte
+    xor r15d,r15d              ; sy 0..3
+.compsy:
+    cmp r15,4
+    jae .compsdone
+    xor ecx,ecx                ; sx 0..3
+.compsx:
+    cmp rcx,4
+    jae .compsynext
+    mov [rbp-816],rcx
+    cvtsi2sd xmm2,ecx
+    addsd xmm2,[svg_d05]
+    mulsd xmm2,[svg_d025]
+    subsd xmm2,[svg_d05]       ; dx -0.375..0.375
+    cvtsi2sd xmm3,r15d
+    addsd xmm3,[svg_d05]
+    mulsd xmm3,[svg_d025]
+    subsd xmm3,[svg_d05]       ; dy
+    movsd xmm4,xmm2
+    mulsd xmm4,[rbp-256]
+    movsd xmm5,xmm3
+    mulsd xmm5,[rbp-264]
+    addsd xmm4,xmm5
+    addsd xmm4,[rbp-800]       ; u sous-echantillon
+    xorpd xmm5,xmm5
+    comisd xmm4,xmm5
+    jb .compsnext
+    movsd xmm5,[svg_d1]
+    comisd xmm5,xmm4
+    jb .compsnext
+    movsd xmm4,xmm2
+    mulsd xmm4,[rbp-280]
+    movsd xmm5,xmm3
+    mulsd xmm5,[rbp-288]
+    addsd xmm4,xmm5
+    addsd xmm4,[rbp-808]       ; v sous-echantillon
+    xorpd xmm5,xmm5
+    comisd xmm4,xmm5
+    jb .compsnext
+    movsd xmm5,[svg_d1]
+    comisd xmm5,xmm4
+    jb .compsnext
+    inc r14
+.compsnext:
+    mov rcx,[rbp-816]
+    inc rcx
+    jmp .compsx
+.compsynext:
+    inc r15
+    jmp .compsy
+.compsdone:
+    test r14,r14
+    jz .compxnext
+    cvtsi2sd xmm4,r14d
+    mov eax,16
+    cvtsi2sd xmm5,eax
+    divsd xmm4,xmm5            ; couverture
+.compclip:
+    cmp qword [rbx+CTX_CLIPDEPTH],0
+    je .compfactor
+    mov rax,r12
+    imul rax,[rbx+CTX_OUTW]
+    add rax,r13
+    mov rcx,[rbx+CTX_CLIPMASK]
+    movzx eax,word [rcx+rax*2]
+    popcnt eax,eax
+    test eax,eax
+    jz .compxnext
+    cvtsi2sd xmm5,eax
+    mov eax,16
+    cvtsi2sd xmm6,eax
+    divsd xmm5,xmm6
+    mulsd xmm4,xmm5
+.compfactor:
+    mulsd xmm4,[rbp-952]       ; facteur = couverture*opacite
+    movsd [rbp-816],xmm4
+    ; echantillon
+    cmp qword [rbp-336],0
+    jne .compnearest
+    ; bilineaire premultiplie : sx = u*decW-0.5
+    movsd xmm0,[rbp-800]
+    mov rax,[rbp-120]
+    cvtsi2sd xmm1,eax
+    mulsd xmm0,xmm1
+    subsd xmm0,[svg_d05]
+    movsd xmm2,[rbp-808]
+    mov rax,[rbp-128]
+    cvtsi2sd xmm1,eax
+    mulsd xmm2,xmm1
+    subsd xmm2,[svg_d05]
+    movsd [rbp-824],xmm0
+    movsd [rbp-832],xmm2
+    call SvgFloorInt           ; xmm0 = sx -> rax x0
+    mov [rbp-840],rax
+    movsd xmm0,[rbp-832]
+    call SvgFloorInt
+    mov [rbp-848],rax          ; y0
+    movsd xmm0,[rbp-824]
+    mov rax,[rbp-840]
+    cvtsi2sd xmm1,eax
+    subsd xmm0,xmm1
+    cvtsd2ss xmm0,xmm0
+    movss [rbp-856],xmm0       ; fx float
+    movsd xmm0,[rbp-832]
+    mov rax,[rbp-848]
+    cvtsi2sd xmm1,eax
+    subsd xmm0,xmm1
+    cvtsd2ss xmm0,xmm0
+    movss [rbp-860],xmm0       ; fy float
+    ; indices bornes x0,x1,y0,y1
+    mov rax,[rbp-840]
+    call .clampx
+    mov [rbp-864],rax
+    mov rax,[rbp-840]
+    inc rax
+    call .clampx
+    mov [rbp-872],rax
+    mov rax,[rbp-848]
+    call .clampy
+    mov [rbp-880],rax
+    mov rax,[rbp-848]
+    inc rax
+    call .clampy
+    mov [rbp-888],rax
+    ; 4 taps -> canaux float premultiplies 0..255 en -912..-900 (B,G,R,A)
+    xor r14d,r14d              ; canal
+.compchan:
+    cmp r14,4
+    jae .compblend
+    mov rax,[rbp-880]
+    imul rax,[rbp-120]
+    add rax,[rbp-864]
+    mov rcx,[rbx+CTX_IMGPIX]
+    mov eax,[rcx+rax*4]
+    mov ecx,r14d
+    shl ecx,3
+    shr eax,cl
+    and eax,255
+    cvtsi2ss xmm0,eax          ; p00
+    mov rax,[rbp-880]
+    imul rax,[rbp-120]
+    add rax,[rbp-872]
+    mov rcx,[rbx+CTX_IMGPIX]
+    mov eax,[rcx+rax*4]
+    mov ecx,r14d
+    shl ecx,3
+    shr eax,cl
+    and eax,255
+    cvtsi2ss xmm1,eax          ; p10
+    subss xmm1,xmm0
+    mulss xmm1,[rbp-856]
+    addss xmm0,xmm1            ; haut
+    mov rax,[rbp-888]
+    imul rax,[rbp-120]
+    add rax,[rbp-864]
+    mov rcx,[rbx+CTX_IMGPIX]
+    mov eax,[rcx+rax*4]
+    mov ecx,r14d
+    shl ecx,3
+    shr eax,cl
+    and eax,255
+    cvtsi2ss xmm2,eax          ; p01
+    mov rax,[rbp-888]
+    imul rax,[rbp-120]
+    add rax,[rbp-872]
+    mov rcx,[rbx+CTX_IMGPIX]
+    mov eax,[rcx+rax*4]
+    mov ecx,r14d
+    shl ecx,3
+    shr eax,cl
+    and eax,255
+    cvtsi2ss xmm3,eax          ; p11
+    subss xmm3,xmm2
+    mulss xmm3,[rbp-856]
+    addss xmm2,xmm3            ; bas
+    subss xmm2,xmm0
+    mulss xmm2,[rbp-860]
+    addss xmm0,xmm2
+    lea rax,[rbp-912]
+    movss [rax+r14*4],xmm0
+    inc r14
+    jmp .compchan
+.compnearest:
+    movsd xmm0,[rbp-800]
+    mov rax,[rbp-120]
+    cvtsi2sd xmm1,eax
+    mulsd xmm0,xmm1
+    call SvgFloorInt
+    call .clampx
+    mov [rbp-864],rax
+    movsd xmm0,[rbp-808]
+    mov rax,[rbp-128]
+    cvtsi2sd xmm1,eax
+    mulsd xmm0,xmm1
+    call SvgFloorInt
+    call .clampy
+    imul rax,[rbp-120]
+    add rax,[rbp-864]
+    mov rcx,[rbx+CTX_IMGPIX]
+    mov eax,[rcx+rax*4]
+    xor r14d,r14d
+.compnchan:
+    cmp r14,4
+    jae .compblend
+    mov edx,eax
+    mov ecx,r14d
+    shl ecx,3
+    shr edx,cl
+    and edx,255
+    cvtsi2ss xmm0,edx
+    lea rdx,[rbp-912]
+    movss [rdx+r14*4],xmm0
+    inc r14
+    jmp .compnchan
+.compblend:
+    ; facteur float, alpha source
+    movsd xmm4,[rbp-816]
+    cvtsd2ss xmm4,xmm4
+    movss xmm5,[rbp-900]       ; A echantillon (canal 3 : -912+12)
+    mulss xmm5,[svg_f255inv]
+    mulss xmm5,xmm4            ; srcA
+    xorps xmm6,xmm6
+    comiss xmm6,xmm5
+    jae .compxnext             ; srcA 0
+    movss xmm6,[svg_f1]
+    subss xmm6,xmm5            ; 1-srcA
+    mov rax,r12
+    imul rax,[rbx+CTX_OUTW]
+    add rax,r13
+    shl rax,4
+    add rax,[rbx+CTX_ACCUM]    ; pixel float R,G,B,A
+    ; R = canal echantillon 2, G=1, B=0
+    movss xmm0,[rbp-904]
+    mulss xmm0,[svg_f255inv]
+    mulss xmm0,xmm4
+    movss xmm1,[rax]
+    mulss xmm1,xmm6
+    addss xmm0,xmm1
+    movss [rax],xmm0
+    movss xmm0,[rbp-908]
+    mulss xmm0,[svg_f255inv]
+    mulss xmm0,xmm4
+    movss xmm1,[rax+4]
+    mulss xmm1,xmm6
+    addss xmm0,xmm1
+    movss [rax+4],xmm0
+    movss xmm0,[rbp-912]
+    mulss xmm0,[svg_f255inv]
+    mulss xmm0,xmm4
+    movss xmm1,[rax+8]
+    mulss xmm1,xmm6
+    addss xmm0,xmm1
+    movss [rax+8],xmm0
+    movss xmm1,[rax+12]
+    mulss xmm1,xmm6
+    addss xmm1,xmm5
+    movss [rax+12],xmm1
+.compxnext:
+    movsd xmm0,[rbp-800]
+    addsd xmm0,[rbp-256]
+    movsd [rbp-800],xmm0
+    movsd xmm0,[rbp-808]
+    addsd xmm0,[rbp-280]
+    movsd [rbp-808],xmm0
+    inc r13
+    jmp .compx
+.compynext:
+    inc r12
+    jmp .compy
+.compdone:
+    add rsp,8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+.clampx:                       ; rax -> borne 0..decW-1
+    test rax,rax
+    jns .clampx1
+    xor eax,eax
+    ret
+.clampx1:
+    cmp rax,[rbp-120]
+    jb .clampx2
+    mov rax,[rbp-120]
+    dec rax
+.clampx2:
+    ret
+.clampy:
+    test rax,rax
+    jns .clampy1
+    xor eax,eax
+    ret
+.clampy1:
+    cmp rax,[rbp-128]
+    jb .clampy2
+    mov rax,[rbp-128]
+    dec rax
+.clampy2:
+    ret
+
+; SvgRenderSwitchChildren : premier enfant rendu seulement (les
+; autres sont le repli), comme librsvg sans requiredFeatures.
+SvgRenderSwitchChildren:
+    push rbp
+    mov rbp,rsp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,16
+.loop:
+    cmp qword [rbx+CTX_ERRFLAG],0
+    jne .done
+    call SvgFindNextTag
+    test eax,eax
+    jz .done
+    mov rax,[rbx+CTX_POS]
+    inc rax
+    cmp rax,[rbx+CTX_LEN]
+    jae .done
+    mov rcx,[rbx+CTX_BUF]
+    movzx eax,byte [rcx+rax]
+    cmp eax,'/'
+    je .endtag
+    cmp eax,'!'
+    je .special
+    cmp eax,'?'
+    je .special
+    ; categorie sans consommer : ignorer defs/title/... et continuer
+    mov r12,[rbx+CTX_POS]
+    mov qword [rbx+CTX_CURSLOTS],0
+    call SvgParseTag
+    cmp eax,0
+    jne .loop                  ; special/erreur (erreur posee si 2)
+    mov rcx,[rbx+CTX_NAMEPTR]
+    mov rdx,[rbx+CTX_NAMELEN]
+    call SvgElemCategory
+    cmp rax,4
+    je .skipcontinue
+    test rax,rax
+    jz .skipcontinue
+    mov [rbx+CTX_POS],r12
+    call SvgRenderElement
+    jmp .skiprest
+.skipcontinue:
+    mov [rbx+CTX_POS],r12
+    call SvgRenderElement      ; categorie ignoree : saute le sous-arbre
+    jmp .loop
+.special:
+    mov qword [rbx+CTX_CURSLOTS],0
+    call SvgParseTag
+    jmp .loop
+.endtag:
+    mov qword [rbx+CTX_CURSLOTS],0
+    call SvgParseTag
+    jmp .done
+.skiprest:
+    ; sauter jusqu'a la fermante du switch (profondeur 1)
+    mov r12d,1
+.skiploop:
+    cmp qword [rbx+CTX_ERRFLAG],0
+    jne .done
+    call SvgFindNextTag
+    test eax,eax
+    jz .done
+    mov qword [rbx+CTX_CURSLOTS],0
+    call SvgParseTag
+    cmp eax,1
+    je .skiploop
+    cmp eax,2
+    je .done
+    cmp qword [rbx+CTX_ENDTAG],0
+    jne .skipend
+    cmp qword [rbx+CTX_SELFCLOSE],0
+    jne .skiploop
+    inc r12d
+    cmp r12d,512
+    ja .done
+    jmp .skiploop
+.skipend:
+    dec r12d
+    jnz .skiploop
+.done:
+    add rsp,16
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
     ret
 
 ; SvgRenderChildren : enfants jusqu'a la balise fermante (toute) ou EOF
@@ -14134,8 +15883,8 @@ SvgRenderElement:
     je .image
     cmp rax,23
     je .style
-    cmp rax,24
-    je .unsupported
+    cmp rax,25
+    je .switch
     ; formes 10..16
     cmp qword [rbx+CTX_CLIPMODE],0
     jne .shapeclip
@@ -14529,14 +16278,34 @@ SvgRenderElement:
     call SvgSetErr
     jmp .popdone
 .image:
-    mov eax,4
-    mov edx,7
-    call SvgSetErr
+    call SvgRenderImage
+    cmp qword [rbx+CTX_ERRFLAG],0
+    jne .popdone
+    test r14,r14
+    jnz .popdone
+    mov qword [rbx+CTX_SKIPCHECK],0
+    call SvgSkipSubtree        ; contenu de repli ignore
     jmp .popdone
-.unsupported:
-    mov eax,4
-    mov edx,10
-    call SvgSetErr
+.switch:
+    cmp qword [rbx+CTX_CLIPMODE],0
+    jne .switchclip
+    lea rcx,[rbp-464]
+    call SvgFxInit
+    lea rcx,[rbp-464]
+    call SvgBeginFx
+    test eax,eax
+    jnz .switchend
+    test r14,r14
+    jnz .switchend
+    call SvgRenderSwitchChildren
+.switchend:
+    lea rcx,[rbp-464]
+    call SvgEndFx
+    jmp .popdone
+.switchclip:
+    test r14,r14
+    jnz .popdone
+    call SvgRenderSwitchChildren
     jmp .popdone
 .style:
     test r14,r14
@@ -15237,6 +17006,55 @@ DecodeSvgNative:
     mov eax,SVG_MAX_PTS*16+SVG_MAX_SUB*16
     mov ecx,CTX_GEOMSAVE
     call SvgRegionAssign
+    ; regions image seulement si "image" apparait (CI) dans le fichier :
+    ; workNeeded inchange pour les SVG sans image (menu/Trixie), +40 Mio
+    ; sinon (data 6 + pixels 16 + decodeur 18), grow unique par thread.
+    ; Faux positif (texte/base64) = buffer plus grand, sans effet rendu.
+    mov qword [rbx+CTX_IMGPRESENT],0
+    mov rcx,[rbx+CTX_BUF]
+    xor edx,edx
+.imgscan:
+    lea rax,[rdx+5]
+    cmp rax,[rbx+CTX_LEN]
+    ja .imgscandone
+    movzx eax,byte [rcx+rdx]
+    or eax,32
+    cmp eax,'i'
+    jne .imgscannext
+    movzx eax,byte [rcx+rdx+1]
+    or eax,32
+    cmp eax,'m'
+    jne .imgscannext
+    movzx eax,byte [rcx+rdx+2]
+    or eax,32
+    cmp eax,'a'
+    jne .imgscannext
+    movzx eax,byte [rcx+rdx+3]
+    or eax,32
+    cmp eax,'g'
+    jne .imgscannext
+    movzx eax,byte [rcx+rdx+4]
+    or eax,32
+    cmp eax,'e'
+    jne .imgscannext
+    mov qword [rbx+CTX_IMGPRESENT],1
+    jmp .imgscandone
+.imgscannext:
+    inc rdx
+    jmp .imgscan
+.imgscandone:
+    cmp qword [rbx+CTX_IMGPRESENT],0
+    je .noimgregions
+    mov eax,SVG_IMG_DATA_CAP
+    mov ecx,CTX_IMGDATA
+    call SvgRegionAssign
+    mov eax,SVG_IMG_PIX_CAP
+    mov ecx,CTX_IMGPIX
+    call SvgRegionAssign
+    mov eax,SVG_IMG_WORK_CAP
+    mov ecx,CTX_IMGWORK
+    call SvgRegionAssign
+.noimgregions:
     add r12,63
     and r12,-64
     mov rax,[rbx+CTX_INFO]

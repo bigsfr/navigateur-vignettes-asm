@@ -20,8 +20,10 @@
 ;          (bit0 couche, bit1 miniature composite, bit2 JPEG composite).
 ; Registres preserves : rbx, rbp, rdi, rsi, r12-r15 (convention Win64).
 ;
-; Format (specification publique PSP, de memoire, recoupee octet par octet
-; sur chat.psp de Jerome, 14517 o, version 5.0, 77x106) :
+; Format (specification publique PSP, recoupee octet par octet sur
+; chat.psp de Jerome, 14517 o, version 5.0, 77x106, puis sur deux
+; fichiers reels version 4.0 de Jerome, 2000x1454 et 1680x1050,
+; 24 bits RLE, le 2026-12-25 : voir RAPPORT-PSP-V50.md) :
 ; - En-tete 36 o : signature 27 o "Paint Shop Pro Image File\n\x1a",
 ;   5 o de bourrage, major WORD, minor WORD. Blocs ensuite jusqu'a EOF.
 ; - Bloc : marqueur DWORD 0x004B427E ("~BK\0"), type WORD, longueur DWORD
@@ -37,7 +39,12 @@
 ;   compression WORD (0 aucune, 1 RLE, 2 LZ77, 3 JPEG), profondeur WORD,
 ;   plans WORD, couleurs DWORD, gris BYTE, taille totale DWORD,
 ;   couche active DWORD, couches WORD... Chat : 77x106, compression 2,
-;   profondeur 8, plans 1, couleurs 256, gris 1, 1 couche.
+;   profondeur 8, plans 1, couleurs 256, gris 1, 1 couche. Reels v4 :
+;   compression 1 (RLE), profondeur 24, plans 1 (PAS 3 : le champ
+;   planeCount vaut 1 pour du 24 bits en plans R,V,B separes, c'etait
+;   le bug v50 detail 43|10<<8 masque par 43|9<<8), couleurs 16777216,
+;   gris 0, 1 couche. 32/48/64 bits : plans 1 acceptes aussi (en plus
+;   des anciens 3/4), la classification se fait sur les canaux.
 ; - Palette (type 2) : chunkSize=8, compte DWORD, entrees R,G,B,0.
 ;   Corpus : palette de tete = rampe de gris identite ; palette miniature
 ;   = palette optimisee (index 1 blanc, 2 bleu, 4 rouge : ordre R,G,B prouve).
@@ -45,40 +52,54 @@
 ;   nomLen WORD, nom, type BYTE (1 raster sur le corpus), rect couche
 ;   (4 LONG), rect sauvegarde (4 LONG), opacite BYTE, melange BYTE,
 ;   drapeaux BYTE (bit0 visible), puis masques/plages de melange dans le
-;   chunk. Apres le chunk : en-tete canaux 8 o (chunkSize=8, compte WORD,
-;   inconnu WORD) puis blocs canal type 5. Corpus : "Layer1", rect
-;   0,0,77,106, opacite 255, visible, 2 canaux.
+;   chunk. Apres le chunk : en-tete canaux 8 o (chunkSize=8, compte
+;   bitmaps WORD, compte canaux WORD) puis blocs canal type 5. Chat :
+;   "Layer1", rect 0,0,77,106, opacite 255, visible, en-tete 2/2.
+;   Reels v4 : "Arriere-plan" (latin-1), plein cadre, en-tete 1/3
+;   (1 bitmap, 3 canaux R,V,B).
 ; - Canal (type 5) : chunkSize=16, longueur compressee DWORD, taille DIB
-;   non compressee DWORD (9544 sur le corpus = 40 + palette 1024 +
-;   lignes paddees 80x106, PAS la taille du plan : ignoree), type DWORD.
-;   Corpus : couche canal 0 = gris 77x106, canal 1 = masque de
-;   transparence 0/255 (silhouette du chat) ; miniature canal 5 = index.
-;   Types retenus : 0/5 donnees image, 1 transparence, 2 masque
-;   utilisateur, 3 selection (ignoree), 4 masque alpha. Pour le RVB en
-;   plans types 0,1,2(,3) dans l'ordre, ce sont les plans R,V,B(,A) ;
-;   pour des plans repetes type 0, ordre DIB B,V,R(,A) ; un seul canal
-;   24/32 bits = entrelace BGR/BGRA (ordre DIB). Ces trois lectures RVB
-;   sont des hypotheses de specification, NON prouvees par le corpus
-;   (8 bits gris seulement) : voir limites dans le rapport de test.
+;   non compressee DWORD (9544 sur chat = 40 + palette 1024 + 77x106 ;
+;   8724040 sur le reel 2000x1454 = 40 + 2000x1454x3 : ignoree), puis
+;   DEUX WORD : type bitmap (bas) et type canal (haut). Bitmap : 0/5
+;   donnees image, 1 transparence, 2 masque utilisateur, 3 selection
+;   (ignoree), 4 masque alpha. Canal : 0 composite, 1 R, 2 V, 3 B,
+;   4 A (alpha en plan). Chat : (0,0) gris, (1,0) transparence 0/255,
+;   miniature (5,0) index. Reels v4 : (0,1) R, (0,2) V, (0,3) B, plans
+;   2000x1454 sans bourrage, haut vers bas, ordre prouve contre la
+;   miniature JPEG embarquee 200x145 (MAE ~1,9 apres reduction boite,
+;   permutations/flips nettement pires). Le code v41 lisait le DWORD
+;   entier (65536/131072/196608) : aucun canal reconnu. Replis gardes
+;   pour les synthetiques v41 seulement, sans interferer avec le reel
+;   (plans=1) : types DWORD 0,1,2(,3) avec plans>=3 = R,V,B(,A) ;
+;   plans repetes type 0 = ordre DIB B,V,R(,A) ; un seul canal 24/32
+;   bits = entrelace BGR/BGRA (ordre DIB, toujours non prouve).
 ; - Compression des canaux (celle des attributs image/composite) :
 ;   0 aucune (plan brut), 2 LZ77 = flux zlib/DEFLATE (78 9C sur les
-;   3 canaux du corpus, Adler-32 verifie, inflate maison ci-dessous ;
-;   repli DEFLATE brut si l'en-tete zlib est invalide), 1 RLE (variante
-;   non prouvee par le corpus : essai successif, a consommation exacte,
-;   de la forme bit haut = repetition / bit bas = litteral, compte+1
-;   puis compte exact, puis PackBits), 3 JPEG (composite seulement,
-;   delegue a DecodeJpegNative, memes info/budget).
+;   3 canaux de chat, Adler-32 verifie, inflate maison ci-dessous ;
+;   repli DEFLATE brut si l'en-tete zlib est invalide), 1 RLE : forme
+;   reelle prouvee sur les v4 = compte EXACT (controle >=128 :
+;   repetition controle&127 fois l'octet suivant ; controle <128 :
+;   litteral controle octets), sortie pleine et source consommee au
+;   octet pres sur les 6 canaux reels. Essayee en premier, replis
+;   compte+1 puis PackBits a consommation exacte gardes pour les
+;   synthetiques v41. 3 JPEG (composite seulement, delegue a
+;   DecodeJpegNative, memes info/budget).
 ; - Profondeurs : 1/4/8 palette ou gris (lignes packees), 16 gris,
 ;   24 RVB, 32 RVBA, 16x3/48 et 64 en plans seulement. Dimensions
 ;   1..32768, surface <= 64 Mpx. Work : 8192 o de tables + 4*maxSurface.
 ;
 ; Choix de route (vignette) : couche unique raster visible opaque plein
-; cadre = exacte (gris + alpha du masque sur le corpus, meilleure que la
-; miniature quantifiee) ; sinon miniature composite (image aplatie),
-; sinon JPEG composite, sinon premiere couche raster visible (rect
-; pose sur canevas transparent, opacite appliquee, melange ignore).
-; Chaque echec de route retombe sur la suivante, sauf budget (33),
-; outCap (2) et workCap (3) qui sont immediats.
+; cadre = exacte (gris + alpha du masque sur chat, R,V,B sur les reels,
+; meilleure que la miniature) ; sinon miniature composite (image
+; aplatie), sinon JPEG composite, sinon premiere couche raster visible
+; (rect pose sur canevas transparent, opacite appliquee, melange
+; ignore). Chaque echec de route retombe sur la suivante, sauf budget
+; (33), outCap (2) et workCap (3) qui sont immediats. Dernier recours
+; seulement, si toutes les routes ont echoue : la miniature JPEG
+; composite a dimensions differentes (200x145 sur le reel 2000x1454)
+; est decodee telle quelle (srcW/H = image, outW/H = miniature,
+; detail route 3) plutot qu'un placeholder ; si elle echoue aussi, le
+; detail de la route precedente est restaure (plus de masquage 9).
 ; ============================================================================
 
 ; Cadre DecodePspNative, r12 = rbp pendant tout l'appel (helpers compris).
@@ -161,8 +182,12 @@
 %define L_TMP5      qword [r12-800]
 %define L_TMP6      qword [r12-808]
 %define L_TMP7      qword [r12-816]
-; Descripteurs canaux : 16 * 48 o, descripteur i a rbp-(936+i*48), champs
-; +0 payload, +8 payloadLen, +16 type, +24 role, +32 plan, +40 brutAttendu.
+; Descripteurs canaux : 16 * 48 o, descripteur i a rbp-(936+i*48)
+; (sous les locaux, cadre 1728), champs +0 payload, +8 payloadLen,
+; +16 type, +24 role, +32 plan, +40 brutAttendu. Bug v41-v50 corrige
+; le 2026-12-25 : PspDescPtr additionnait index*48, les descripteurs
+; >=2 ecrasaient L_TMP*/L_CUR* (3 canaux reels passaient par chance,
+; 7 canaux ou RVBA RLE cassaient).
 %define PSP_DESC    936
 %define PSP_FRAME   1728
 %define PSP_WORKHDR 8192
@@ -218,7 +243,10 @@ PspBudgetHit:
     ret
 
 ; ------------------------------------------------------------------ principal
-; Locaux supplementaires : -488 mode de route, -496 routes presentes.
+; Locaux supplementaires : -488 mode de route, -496 routes presentes,
+; -528 miniature JPEG dimensions differentes autorisee (dernier recours),
+; -536 detail du premier echec couche/miniature (restaure si tout echoue,
+; pour que le contexte 9 JPEG ne masque pas la vraie cause).
 ; Sauvegardes registres a rbp-8..-56, locaux a partir de rbp-72.
 DecodePspNative:
     push rbp
@@ -516,6 +544,44 @@ DecodePspNative:
     je .retcode
     cmp eax,3
     je .retcode
+    ; Dernier recours : miniature JPEG composite a dimensions
+    ; differentes, seulement apres echec de toutes les routes et
+    ; hors budget depasse. Meme dimensions = deja essayee, pas de retry.
+    cmp qword [r12-528],0
+    jne .failzero
+    cmp L_JPEGPTR,0
+    je .failzero
+    call PspBudgetHit
+    test eax,eax
+    jnz .failzero
+    call PspJpegDims
+    test eax,eax
+    jz .failzero
+    mov rax,L_TMP6
+    cmp rax,L_W
+    jne .jpegfallback
+    mov rax,L_TMP7
+    cmp rax,L_H
+    je .failzero
+.jpegfallback:
+    mov qword [r12-528],1
+    call .tryjpeg
+    cmp eax,1
+    je .success
+    cmp eax,2
+    je .retcode
+    cmp eax,3
+    je .retcode
+.failzero:
+    call PspBudgetHit
+    test eax,eax
+    jnz .failzero2                ; budget 33 conserve
+    cmp qword [r12-536],0
+    je .failzero2
+    mov rax,L_INFO
+    mov rcx,[r12-536]
+    mov [rax+INF_DETAIL],ecx      ; restaurer la vraie cause (couche/min.)
+.failzero2:
     xor eax,eax
     jmp .retcode
 .success:
@@ -527,6 +593,11 @@ DecodePspNative:
     ; outW/H deja poses par la route (JPEG peut differer si seul recours)
     mov dword [rax+INF_FMT],'p'
     mov dword [rax+INF_SCALE],1
+    ; diag PSP restaures (DecodeJpegNative ecrase INF_DIAG0/1)
+    mov rcx,L_LAYCOUNT
+    mov [rax+INF_DIAG0],rcx
+    mov rcx,qword [r12-496]
+    mov [rax+INF_DIAG1],rcx
     mov rax,L_ROUTE
     call PspSetCtx
     mov eax,1
@@ -558,12 +629,24 @@ DecodePspNative:
     je .tryabsent
     mov L_ROUTE,1
     call PspRouteLayer
-    ret
+    jmp .savetry
 .trythumb:
     cmp L_THUMBPTR,0
     je .tryabsent
     mov L_ROUTE,2
     call PspRouteThumb
+    jmp .savetry
+; .savetry : premier echec couche/miniature memorise dans -536.
+; Preserve eax (rc route), ecrase rcx seulement.
+.savetry:
+    test eax,eax
+    jnz .savetrydone
+    cmp qword [r12-536],0
+    jne .savetrydone
+    mov rcx,L_INFO
+    mov ecx,[rcx+INF_DETAIL]
+    mov [r12-536],rcx
+.savetrydone:
     ret
 .tryjpeg:
     cmp L_JPEGPTR,0
@@ -1143,7 +1226,8 @@ PspDescPtr:
     shl rcx,4                     ; index*16
     add rax,rcx                   ; index*48
     lea rcx,[r12-PSP_DESC]
-    add rax,rcx
+    sub rcx,rax                   ; rbp-(936+index*48), sous les locaux
+    mov rax,rcx
     pop rcx
     ret
 
@@ -1177,7 +1261,7 @@ PspParseChannels:
     jne .loop
 .header:
     mov rax,[rbp-8]
-    movzx eax,word [rax+4]
+    movzx eax,word [rax+6]        ; compte canaux (word+4 = bitmaps)
     mov L_LAYCHANCNT,rax
     add qword [rbp-8],8
 .loop:
@@ -1299,22 +1383,33 @@ PspClassify:
     je .combo_ok
     jmp .fail
 .bit24:
+    cmp L_CURPLANE,1              ; reel v4 : 24 bits, plans=1
+    je .combo_ok
     cmp L_CURPLANE,3
-    jne .fail
-    jmp .combo_ok
+    je .combo_ok
+    jmp .fail
 .bit32:
+    cmp L_CURPLANE,1
+    je .combo_ok
     cmp L_CURPLANE,3
     je .combo_ok
     cmp L_CURPLANE,4
     je .combo_ok
     jmp .fail
 .bit48:
+    cmp L_CURPLANE,1
+    je .combo_ok
     cmp L_CURPLANE,3
-    jne .fail
-    jmp .combo_ok
+    je .combo_ok
+    jmp .fail
 .bit64:
+    cmp L_CURPLANE,1
+    je .combo_ok
+    cmp L_CURPLANE,3
+    je .combo_ok
     cmp L_CURPLANE,4
-    jne .fail
+    je .combo_ok
+    jmp .fail
 .combo_ok:
     mov rax,L_CURW
     imul rax,L_CURH
@@ -1327,10 +1422,48 @@ PspClassify:
     mov L_CURROW,rax
     cmp L_CHANCNT,0
     je .fail6
-    ; plans types 0,1,2(,3) ?
-    mov qword [rbp-8],0           ; mode 0 single, 1 typed, 2 all-data
+    ; Modes : 0 single, 1 typed DWORD v41, 2 all-data, 3 typed reel
+    ; (bitmap WORD bas 0/5, canal WORD haut 1=R 2=V 3=B 4=A).
+    mov qword [rbp-8],0
     cmp L_CURBIT,16
     jb .countdata
+    ; typed reel : masque de presence R/V/B dans [rbp-64]
+    mov qword [rbp-64],0
+    mov qword [rbp-24],0
+.ntloop:
+    mov rax,[rbp-24]
+    cmp rax,L_CHANCNT
+    jae .ntdone
+    call PspDescPtr
+    mov rax,[rax+16]              ; bitmap | canal<<16
+    mov rcx,rax
+    and ecx,0xFFFF
+    cmp ecx,0
+    je .ntchan
+    cmp ecx,5
+    jne .ntnext
+.ntchan:
+    shr rax,16
+    cmp rax,1
+    jb .ntnext
+    cmp rax,3
+    ja .ntnext
+    mov rcx,rax
+    dec rcx
+    mov edx,1
+    shl rdx,cl                    ; bit canal-1
+    or [rbp-64],rdx
+.ntnext:
+    inc qword [rbp-24]
+    jmp .ntloop
+.ntdone:
+    cmp qword [rbp-64],7          ; R, V et B presents ?
+    jne .oldtyped
+    mov qword [rbp-8],3
+    jmp .assign
+.oldtyped:
+    ; plans types DWORD 0,1,2(,3) v41, seulement si plans>=3 pour ne
+    ; pas confondre entrelace+transparence+utilisateur (0,1,2, plans=1)
     cmp L_CURPLANE,3
     jb .countdata
     cmp L_CHANCNT,3
@@ -1367,20 +1500,16 @@ PspClassify:
     inc qword [rbp-24]
     jmp .cdloop
 .cddone:
-    cmp L_CURBIT,24
-    jb .assign
-    mov rax,L_CURPLANE
-    cmp rax,4
-    jbe .needok
-    mov rax,4
-.needok:
-    cmp [rbp-16],rax
+    cmp L_CURBIT,16
+    jb .assign                    ; 1/4/8 : single palette/gris
+    cmp qword [rbp-16],3          ; >=3 canaux donnees = plans repetes
     jb .assign
     mov qword [rbp-8],2
 .assign:
     mov qword [rbp-24],0          ; i
     mov qword [rbp-32],0          ; plans assignes
     mov qword [rbp-40],0          ; image assignee (single)
+    mov qword [rbp-72],0          ; masque plans typed reel assignes
 .aloop:
     mov rax,[rbp-24]
     cmp rax,L_CHANCNT
@@ -1393,6 +1522,8 @@ PspClassify:
     je .typed
     cmp qword [rbp-8],2
     je .alldata
+    cmp qword [rbp-8],3
+    je .newtyped
     ; single : premier 0/5 = image, 1/4 masque, 2 masque utilisateur
     cmp qword [rbp-56],0
     je .singleimg
@@ -1450,6 +1581,47 @@ PspClassify:
     cmp qword [rbp-56],4
     je .mask3
     jmp .anext
+.newtyped:
+    mov rax,[rbp-56]
+    mov rcx,rax
+    and ecx,0xFFFF                ; bitmap
+    cmp ecx,0
+    je .ntplane
+    cmp ecx,5
+    je .ntplane
+    cmp ecx,1
+    je .mask3                     ; transparence
+    cmp ecx,4
+    je .mask3                     ; masque alpha
+    cmp ecx,2
+    je .mask4                     ; masque utilisateur
+    jmp .anext                    ; selection et autres : ignores
+.ntplane:
+    shr rax,16                    ; canal 1=R 2=V 3=B 4=A
+    cmp rax,1
+    jb .anext
+    cmp rax,4
+    ja .anext
+    mov rcx,rax
+    dec rcx
+    mov edx,1
+    shl rdx,cl
+    test [rbp-72],rdx
+    jnz .anext                    ; doublon : premier gagne
+    or [rbp-72],rdx
+    cmp rax,4
+    je .ntalpha
+    mov rcx,3
+    sub rcx,rax                   ; R->2, V->1, B->0 (octet BGRA)
+    jmp .ntstore
+.ntalpha:
+    mov ecx,3                     ; A -> octet 3
+.ntstore:
+    mov rax,[rbp-48]
+    mov qword [rax+24],2
+    mov [rax+32],rcx
+    inc qword [rbp-32]
+    jmp .anext
 .alldata:
     cmp qword [rbp-56],0
     je .allplane
@@ -1463,10 +1635,13 @@ PspClassify:
     je .mask4
     jmp .anext
 .allplane:
-    mov rax,L_CURPLANE
-    cmp rax,4
-    jbe .allneed
-    mov rax,4
+    mov eax,3                     ; 16/24/48 : 3 plans
+    cmp L_CURBIT,32
+    je .allcap4
+    cmp L_CURBIT,64
+    jne .allneed
+.allcap4:
+    mov eax,4                     ; 32/64 : 4e plan alpha possible
 .allneed:
     cmp [rbp-32],rax
     jae .anext
@@ -1885,10 +2060,13 @@ PspRouteJpeg:
     cmp rax,L_H
     je .decode
 .mismatch:
-    ; dimensions differentes : seulement si aucune autre route presente
+    ; dimensions differentes : seulement si aucune autre route presente,
+    ; ou en dernier recours apres echec de toutes les routes (-528)
+    cmp qword [r12-528],0
+    jne .decode
     mov rax,qword [r12-496]
     and rax,3                     ; couche ou miniature presentes ?
-    jnz .fail9
+    jnz .defer                    ; report, pas un echec : pas de ctx 9
 .decode:
     mov rcx,L_JPEGDATA
     mov rdx,L_JPEGLEN
@@ -1917,6 +2095,10 @@ PspRouteJpeg:
 .fail9:
     mov eax,9
     call PspSetCtx
+    xor eax,eax
+    leave
+    ret
+.defer:
     xor eax,eax
     leave
     ret
@@ -1987,11 +2169,15 @@ PspDecodeChannel:
     leave
     ret
 .rle:
-    mov qword [rbp-16],0          ; mode RLE essaye
+    mov qword [rbp-16],0          ; essai RLE : 0->mode1 reel, 1->mode0, 2->PackBits
 .rleloop:
     cmp qword [rbp-16],3
     jae .fail7
     mov rax,[rbp-16]
+    cmp rax,2
+    je .rlemode                   ; essai 2 = mode 2 PackBits
+    xor rax,1                     ; essai 0 = mode 1 (reel), essai 1 = mode 0
+.rlemode:
     mov L_TMP0,rax
     mov rax,[rbp-8]
     mov rcx,[rax]
@@ -2422,11 +2608,11 @@ PspCompose:
 
 ; --------------------------------------------------------------- compression
 ; PspRleExpand(rcx=src, rdx=len, r8=dst, r9=attendu, L_TMP0=mode) -> eax 1/0
-; Modes (voir en-tete, variante PSP non prouvee par le corpus) :
-;  0 bit haut=repetition compte+1, bit bas=litteral compte+1
-;  1 bit haut=repetition compte exact, bit bas=litteral compte exact
-;  2 PackBits. Succes seulement a sortie pleine et source consommee
-;  (bourrage zero final tolere), ce qui rend l'essai des modes sur.
+; Modes : 1 = reel PSP prouve (compte exact, essaye en premier),
+;  0 bit haut=repetition compte+1, bit bas=litteral compte+1,
+;  2 PackBits (replis synthetiques v41). Succes seulement a sortie
+;  pleine et source consommee (bourrage zero final tolere), ce qui
+;  rend l'essai des modes sur.
 PspRleExpand:
     push rbp
     mov rbp,rsp

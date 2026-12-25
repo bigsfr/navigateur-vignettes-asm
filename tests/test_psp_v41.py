@@ -17,11 +17,14 @@ aux bornes exactes, budget detail 33. Fuzz guard (pages PROT_NONE,
 entree/sortie/work colles a la garde) : troncatures, mutations
 aleatoires graine fixe, longueurs de blocs falsifiees, ordures signees.
 
-Limites assumees (voir psp.inc) : le corpus ne prouve que 8 bits gris,
-1 couche, LZ77. Les lectures RVB (entrelace BGR, plans types R,V,B,
-plans repetes B,V,R) et la variante RLE sont des hypotheses de
-specification ; les synthetiques prouvent le code, pas le format reel
-sur ces points. Melange de couche ignore hors composite.
+Reel prouve le 2026-12-25 (tests/test_psp_reel.py, fichiers v4
+2000x1454 et 1680x1050 de Jerome) : 24 bits, planeCount=1, canaux
+(bitmap 0, canal 1=R/2=V/3=B), RLE compte exact, haut vers bas,
+miniature JPEG 200x145/125 en contre-epreuve. Limites restantes :
+entrelace BGR/BGRA, plans repetes B,V,R, alpha canal 4 et 48/64 bits
+sont des lectures de specification non prouvees par un fichier reel ;
+les synthetiques prouvent le code, pas le format sur ces points.
+Melange de couche ignore hors composite.
 
 Usage : python3 tests/test_psp_v41.py
 """
@@ -361,7 +364,9 @@ def layer_block(name, rect, channels, opacity=255, flags=1, typ=1, blend=0):
     info += bytes([1, 0, 0]) + struct.pack("<H", 0)
     info += bytes([0, 255, 255, 0]) * 10
     struct.pack_into("<I", info, 0, len(info))
-    header = struct.pack("<IHH", 8, len(channels), len(channels))
+    # en-tete reel : chunkSize, compte bitmaps, compte canaux (1/3 sur
+    # les PSP v4 RVB, 2/2 sur chat gris+masque) ; bitmaps ignore ici.
+    header = struct.pack("<IHH", 8, 1, len(channels))
     return blk(4, bytes(info) + header + b"".join(channels))
 
 
@@ -654,6 +659,143 @@ def synthetic_tests():
                      layers=[layer_block("L", (0, 0, w, h),
                                          [channel_block(0, raw0, 0)])])
     expect_ok("synth RVBA32 alpha zero=opaque", data, exp, route=1)
+    # --- encodage reel v4 (2026-12-25) : planeCount=1, canal WORD haut
+    # (0,1)=R (0,2)=V (0,3)=B, RLE compte exact (mode 1)
+    chans = [channel_block((t + 1) << 16, planes[t], 1, rle_mode=1)
+             for t in range(3)]
+    exp = bgra([(b, g, r, 255) for r, g, b in rgb])
+    data = build_psp(w, h, comp=1, bit=24, plane=1, colors=1 << 24,
+                     grey=0, major=4,
+                     layers=[layer_block("Arriere-plan", (0, 0, w, h),
+                                         chans)])
+    expect_ok("synth RVB reel v4 plans=1 canaux hauts RLE exact",
+              data, exp, route=1, dims=(w, h))
+    # + transparence bitmap1, utilisateur bitmap2, selection bitmap3,
+    # doublon R (premier gagne)
+    chans = [channel_block(1 << 16, planes[0], 0),
+             channel_block(1 << 16, bytes(w * h), 0),
+             channel_block(2 << 16, planes[1], 0),
+             channel_block(3 << 16, planes[2], 0),
+             channel_block(1, mask, 0),
+             channel_block(2, bytes([9] * (w * h)), 0),
+             channel_block(3, bytes([9] * (w * h)), 0)]
+    # masque utilisateur (role 4) applique aussi a l'alpha, apres la
+    # transparence, dans l'ordre des canaux (comportement v41 conserve)
+    exp = bgra([(b, g, r, mul255(m, 9))
+                for (r, g, b), m in zip(rgb, mask)])
+    data = build_psp(w, h, comp=0, bit=24, plane=1, colors=1 << 24,
+                     grey=0, major=4,
+                     layers=[layer_block("L", (0, 0, w, h), chans)])
+    expect_ok("synth RVB reel + masques bitmap 1/2/3 + doublon R",
+              data, exp, route=1)
+    # 32 bits plans=1, canaux hauts R,V,B,A
+    planes32 = [bytes(px[i] for px in rgba) for i in range(4)]
+    chans = [channel_block((t + 1) << 16, planes32[t], 2)
+             for t in range(4)]
+    exp = bgra([(b, g, r, a) for r, g, b, a in rgba])
+    data = build_psp(w, h, comp=2, bit=32, plane=1, colors=1 << 24,
+                     grey=0,
+                     layers=[layer_block("L", (0, 0, w, h), chans)])
+    expect_ok("synth RVBA32 plans=1 canaux hauts R,V,B,A", data, exp,
+              route=1)
+    # meme chose en RLE exact : 4 descripteurs + L_TMP0 mode RLE ne
+    # doivent pas se marcher dessus (bug descripteurs v41-v50)
+    chans = [channel_block((t + 1) << 16, planes32[t], 1, rle_mode=1)
+             for t in range(4)]
+    data = build_psp(w, h, comp=1, bit=32, plane=1, colors=1 << 24,
+                     grey=0,
+                     layers=[layer_block("L", (0, 0, w, h), chans)])
+    expect_ok("synth RVBA32 plans=1 canaux hauts RLE exact", data, exp,
+              route=1)
+    # 48 et 64 bits plans=1, plans 16 bits canaux hauts
+    for bit, nplan in ((48, 3), (64, 4)):
+        samples = [[rnd.randrange(65536) for _ in range(w * h)]
+                   for _ in range(nplan)]
+        chans = [channel_block((t + 1) << 16,
+                               b"".join(struct.pack("<H", v)
+                                        for v in samples[t]), 0)
+                 for t in range(nplan)]
+        if nplan == 3:
+            exp = bgra([(samples[2][i] >> 8, samples[1][i] >> 8,
+                         samples[0][i] >> 8, 255)
+                        for i in range(w * h)])
+        else:
+            exp = bgra([(samples[2][i] >> 8, samples[1][i] >> 8,
+                         samples[0][i] >> 8, samples[3][i] >> 8)
+                        for i in range(w * h)])
+        data = build_psp(w, h, comp=0, bit=bit, plane=1,
+                         colors=1 << 24, grey=0,
+                         layers=[layer_block("L", (0, 0, w, h), chans)])
+        expect_ok("synth %d bits plans=1 canaux hauts" % bit, data, exp,
+                  route=1)
+    # 24 plans=1 entrelace + transparence + utilisateur (0,1,2) :
+    # ne doit PAS etre lu comme plans types DWORD v41
+    raw = b"".join(bytes([b, g, r]) for r, g, b in rgb)
+    chans = [channel_block(0, raw, 0), channel_block(1, mask, 0),
+             channel_block(2, bytes([9] * (w * h)), 0)]
+    exp = bgra([(b, g, r, mul255(m, 9))
+                for (r, g, b), m in zip(rgb, mask)])
+    data = build_psp(w, h, comp=0, bit=24, plane=1, colors=1 << 24,
+                     grey=0,
+                     layers=[layer_block("L", (0, 0, w, h), chans)])
+    expect_ok("synth RVB24 plans=1 entrelace+masques (pas typed DWORD)",
+              data, exp, route=1)
+    # 24 plans=1 plans repetes type 0 = B,V,R, RLE exact
+    chans = [channel_block(0, planes[2], 1, rle_mode=1),
+             channel_block(0, planes[1], 1, rle_mode=1),
+             channel_block(0, planes[0], 1, rle_mode=1)]
+    exp = bgra([(b, g, r, 255) for r, g, b in rgb])
+    data = build_psp(w, h, comp=1, bit=24, plane=1, colors=1 << 24,
+                     grey=0,
+                     layers=[layer_block("L", (0, 0, w, h), chans)])
+    expect_ok("synth RVB plans=1 repetes B,V,R RLE exact", data, exp,
+              route=1)
+    # miniature JPEG dimensions differentes : dernier recours seulement
+    try:
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (6, 4), (200, 30, 40)).save(buf, "JPEG",
+                                                      quality=92)
+        jpeg = buf.getvalue()
+        comp_blk = composite_block(w, h, [(24, 3, 1, 1 << 24, 1)],
+                                   jpeg=jpeg)
+        bad_layer = layer_block("L", (0, 0, w, h),
+                                [channel_block(0, bytes(10), 0)])
+        data = build_psp(w, h, comp=0, bit=24, plane=1,
+                         colors=1 << 24, grey=0, composite=comp_blk,
+                         layers=[bad_layer])
+        r = run_asm(data)
+        ok = (r is not None and r[0]["rc"] == 1 and
+              r[0]["detail"] == 43 + (3 << 8) and
+              (r[0]["srcW"], r[0]["srcH"]) == (w, h) and
+              (r[0]["outW"], r[0]["outH"]) == (6, 4) and
+              r[0]["diag0"] == 1 and r[0]["diag1"] == 5 and
+              len(r[1]) == 6 * 4 * 4)
+        check("synth couche cassee -> miniature JPEG 6x4 dernier recours",
+              ok, str(r[0]) if r else "harnais")
+        # JPEG tronque apres SOF (dimensions lisibles, decode impossible) :
+        # le detail couche (contexte 7) doit etre restaure, pas masque en 9
+        pos = 2
+        cut = None
+        while pos + 4 <= len(jpeg):
+            ln = struct.unpack(">H", jpeg[pos + 2:pos + 4])[0]
+            if jpeg[pos + 1] in (0xC0, 0xC1, 0xC2):
+                cut = pos + 2 + ln
+                break
+            pos += 2 + ln
+        assert cut
+        comp_blk = composite_block(w, h, [(24, 3, 1, 1 << 24, 1)],
+                                   jpeg=jpeg[:cut])
+        data = build_psp(w, h, comp=0, bit=24, plane=1,
+                         colors=1 << 24, grey=0, composite=comp_blk,
+                         layers=[bad_layer])
+        r = run_asm(data)
+        check("synth miniature JPEG illisible -> detail couche restaure",
+              r is not None and r[0]["rc"] == 0 and
+              r[0]["detail"] == 43 + (7 << 8),
+              "detail=%d" % (r[0]["detail"] if r else -1))
+    except ImportError:
+        check("synth miniature JPEG dernier recours", False, "PIL absent")
     # multi-couches : composite miniature prefere
     thumb_idx = bytes([1] * (w * h))
     comp_blk = composite_block(
@@ -776,6 +918,26 @@ def fuzz_tests(data):
             garbage[:27] = b"Paint Shop Pro Image File\n\x1a"
             struct.pack_into("<HH", garbage, 32, 5, 0)
         cases.append(("ordure%d" % i, bytes(garbage)))
+    # fuzz synthetique encodage reel v4 (plans=1, canaux hauts, RLE exact)
+    rnd2 = random.Random(20261225)
+    w, h = 13, 7
+    planes = [bytes(rnd2.randrange(256) for _ in range(w * h))
+              for _ in range(3)]
+    small = build_psp(
+        w, h, comp=1, bit=24, plane=1, colors=1 << 24, grey=0, major=4,
+        layers=[layer_block("L", (0, 0, w, h),
+                            [channel_block((t + 1) << 16, planes[t], 1,
+                                           rle_mode=1)
+                             for t in range(3)] +
+                            [channel_block(1, bytes([255] * (w * h)), 1,
+                                           rle_mode=1)])])
+    for n in range(0, len(small), 13):
+        cases.append(("reeltronc%d" % n, small[:n]))
+    for i in range(160):
+        bad = bytearray(small)
+        for _ in range(rnd2.randrange(1, 9)):
+            bad[rnd2.randrange(len(bad))] = rnd2.randrange(256)
+        cases.append(("reelmut%d" % i, bytes(bad)))
     bad_cases = []
     for name, blob in cases:
         try:

@@ -1,7 +1,8 @@
 ; Table des formats IMAGE uniquement : extension, route (lettre historique,
 ; le dispatch reel se fait par signature dans main.asm/decoders*.inc).
-; 342 formats image distincts, 430 extensions reconnues (revue secu :
-; .scr retire, voir ci-dessous). Reconnu != decode : les formats sans
+; 343 formats image distincts, 430 extensions reconnues (revue secu :
+; .scr retire, voir ci-dessous ; v53 : .nc retire, G-code CNC pas une
+; image, NetCDF reste reconnu via .cdf). Reconnu != decode : les formats sans
 ; decodeur maison donnent un placeholder raison=7 (voir README).
 ; Aucun format non-image, aucun repli icone. Variantes comptees une fois.
 ; SECURITE : ne jamais ajouter d'extension executable/script ici
@@ -556,6 +557,9 @@ fmtTable:
     ; Graphique pro / peinture - SAI2
     db "sai2",0
     db "S"
+    ; GRP SZDD (BMP compresse)
+    db "grp",0
+    db "S"
     ; Graphique pro / peinture - CLIP Studio
     db "clip",0
     db "S"
@@ -1074,9 +1078,7 @@ fmtTable:
     db "S"
     db "grib2",0
     db "S"
-    ; SIG / cartographie - NetCDF
-    db "nc",0
-    db "S"
+    ; SIG / cartographie - NetCDF (.nc retire v53 : G-code CNC)
     db "cdf",0
     db "S"
     ; SIG / cartographie - BIL raster
