@@ -15,11 +15,23 @@
 #define MS __attribute__((ms_abi))
 char cacheDir[300],szDCCacheLease[]="%sjxdc.lock",szDCCachePattern[]="%s*.jd?",szFmtCachePath[]="%s%s",szExtJxl[]="jxl";
 uint32_t dcCacheReady,dcCacheHits,cacheHits,dcCacheInvalid,dcCacheStores,generation=7,thumbSize;
-uint64_t dcCacheBytes,dcCacheLease;
+uint64_t dcCacheBytes,dcCacheLease,cacheDiskBytes;
+uint32_t cacheReady=1,cacheIndexReady,cacheIndexComplete,cacheStoreDisabled,cacheStoreFullLogged,cacheStores,cacheStoreFails,cacheStoreLogDone;
+char szFmtCacheStoreFail[]="",szCacheStoreDisabled[]="",szFmtCacheFull[]="";
+MS void LogLine(void*p){(void)p;}
+MS void LogFmt4(void*p,...){(void)p;}
+MS int CacheIndexInsert(uint64_t key){(void)key;return 1;}
+MS int CacheIndexContains(uint64_t key){(void)key;return 1;}
+MS int GetLastError(void){return errno;}
+extern MS void CacheStore(void*,void*);
+extern MS void* CacheLoad(void*);
 static _Alignas(32) uint8_t scratch[270336],bitmap[262144];
 static uint64_t bitmap_size;
-extern MS void DCCacheStartup(void),DCCacheStore(void*);
+extern MS void DCCacheStartup(void),DCCacheStore(void*,void*);
 extern MS void* DCCacheLoad(void*);
+extern MS int CacheAsyncPush(void*,void*);
+extern MS void* CacheAsyncTake(void);
+extern MS void CacheAsyncRelease(void*);
 extern MS uint32_t DCCachePack(void*,void*,uint64_t),DCCacheValidate(void*,void*,uint64_t),DCCacheReserve(uint64_t),DCCacheCRC(void*,uint64_t);
 extern MS int DecodeJxlNative(void*,uint64_t,uint32_t,void*);
 extern MS uint64_t CacheKey(void*);
@@ -30,7 +42,7 @@ static uint64_t ft(struct stat*s){return (uint64_t)(s->st_mtim.tv_sec+1164447360
 static uint32_t attr(struct stat*s){return S_ISDIR(s->st_mode)?0x10:S_ISLNK(s->st_mode)?0x400:0x80;}
 MS int GetFileAttributesExA(char*p,int cls,void*out){struct stat s;if(lstat(p,&s))return 0;memset(out,0,36);u32(out,0,attr(&s));u64(out,20,ft(&s));u32(out,28,(uint64_t)s.st_size>>32);u32(out,32,s.st_size);return 1;}
 MS uint32_t GetFileAttributesA(char*p){struct stat s;return lstat(p,&s)?~0u:attr(&s);}
-MS int64_t CreateFileA(char*p,uint32_t flags,uint32_t share,void*sec,uint32_t disp,uint32_t opts,void*templ){int f=flags==0x80000000?O_RDONLY:O_WRONLY;if(disp==1)f|=O_CREAT|O_EXCL;else if(disp==4)f|=O_CREAT;f|=O_NOFOLLOW;int fd=open(p,f,0600);if(fd<0)return -1;if(disp==4&&flock(fd,LOCK_EX|LOCK_NB)){close(fd);return -1;}return fd;}
+MS int64_t CreateFileA(char*p,uint32_t flags,uint32_t share,void*sec,uint32_t disp,uint32_t opts,void*templ){int f=flags==0x80000000?O_RDONLY:O_WRONLY;if(disp==1)f|=O_CREAT|O_EXCL;else if(disp==2)f|=O_CREAT|O_TRUNC;else if(disp==4)f|=O_CREAT;f|=O_NOFOLLOW;int fd=open(p,f,0600);if(fd<0)return -1;if(disp==4&&flock(fd,LOCK_EX|LOCK_NB)){close(fd);return -1;}return fd;}
 MS int GetFileSizeEx(int64_t fd,uint64_t*n){struct stat s;if(fstat(fd,&s))return 0;*n=s.st_size;return 1;}
 MS int ReadFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){ssize_t a=read(fd,p,n);if(a<0)return 0;*got=a;return 1;}
 MS int WriteFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){ssize_t a=write(fd,p,n);if(a<0)return 0;*got=a;return 1;}
@@ -59,8 +71,22 @@ int main(int argc,char**argv){
  char tmp[640],foreign[640],record[640];snprintf(tmp,sizeof tmp,"%s0000000000000001.jdt",cacheDir);snprintf(foreign,sizeof foreign,"%snot-ours.jdt",cacheDir);writefile(tmp,"x",1);writefile(foreign,"x",1);
  DCCacheStartup();assert(dcCacheReady&&access(tmp,F_OK)&&!access(foreign,F_OK));assert(DCCacheCRC("123456789",9)==0xe3069283);
  memcpy(scratch+32,out,bytes);assert(DCCachePack(e,scratch,bytes+351)==0);memcpy(scratch+32,out,bytes);
- DCCacheStore(e);assert(dcCacheStores==1);snprintf(record,sizeof record,"%s%016llx.jdc",cacheDir,(unsigned long long)CacheKey(e));assert(!access(record,F_OK));
+ assert(CacheAsyncPush(e,scratch));memset(scratch,0xcc,sizeof scratch);
+ char *slot=CacheAsyncTake();assert(slot);
+ DCCacheStore(slot+64,slot+448);CacheAsyncRelease(slot);assert(dcCacheStores==1);snprintf(record,sizeof record,"%s%016llx.jdc",cacheDir,(unsigned long long)CacheKey(e));assert(!access(record,F_OK));
  assert(DCCacheLoad(e)==bitmap&&bitmap_size==bytes&&!memcmp(bitmap,out,bytes));
+ // Same owned-slot write path in normal namespace (synthetic normal tag).
+ uint8_t en[384];memcpy(en,e,sizeof en);u32(en,376,0);
+ memcpy(scratch+32,out,bytes);assert(CacheAsyncPush(en,scratch));memset(scratch,0xcc,sizeof scratch);
+ slot=CacheAsyncTake();assert(slot);CacheStore(slot+64,slot+448);CacheAsyncRelease(slot);
+ assert(cacheStores==1);char nr[640];snprintf(nr,sizeof nr,"%s%016llx.v18",cacheDir,(unsigned long long)CacheKey(en));
+ assert(CacheLoad(en)==bitmap&&bitmap_size==bytes&&!memcmp(bitmap,out,bytes));
+ FILE *nf=fopen(nr,"rb");assert(nf);uint8_t *nb=malloc(bytes+32);assert(nb&&fread(nb,1,bytes+32,nf)==bytes+32);fclose(nf);
+ nb[bytes+31]^=1;writefile(nr,nb,bytes+32);assert(!CacheLoad(en));nb[bytes+31]^=1;
+ memset(nb+24,0,8);writefile(nr,nb,bytes+32);assert(CacheLoad(en)==bitmap&&!memcmp(bitmap,out,bytes)); // old cache accepted
+ writefile(nr,nb,bytes+31);assert(!CacheLoad(en));free(nb);assert(!unlink(nr));
+ generation++;memcpy(scratch+32,out,bytes);CacheStore(en,scratch);assert(access(nr,F_OK));generation--;
+ printf("normal .v18 snapshot write/reopen, CRC corruption, legacy, truncated and stale rejection passed\n");
  // fresh lease re-open, exact disk accounting.
  close(dcCacheLease);DCCacheStartup();assert(dcCacheReady&&dcCacheBytes==bytes+352);
  for(int i=0;i<31;i++){double t=now();assert(DCCacheLoad(e)==bitmap);warm[i]=now()-t;assert(!memcmp(bitmap,out,bytes));}
@@ -74,8 +100,8 @@ int main(int argc,char**argv){
  u64(e,24,ft(&st)+1);assert(!DCCacheValidate(e,b,len));u64(e,24,ft(&st));u64(e,16,n+1);assert(!DCCacheValidate(e,b,len));u64(e,16,n);
  b[len-1]^=1;writefile(record,b,len);assert(!DCCacheLoad(e)&&access(record,F_OK)&&dcCacheInvalid==1);b[len-1]^=1;
  // Stale write must not create final/temp; full reservation cannot exceed cap.
- generation++;memcpy(scratch+32,out,bytes);DCCacheStore(e);assert(access(record,F_OK));generation--;
- dcCacheBytes=(128u<<20)-1;assert(!DCCacheReserve(2));dcCacheBytes=0;memcpy(scratch+32,out,bytes);DCCacheStore(e);assert(!access(record,F_OK));
+ generation++;memcpy(scratch+32,out,bytes);DCCacheStore(e,scratch);assert(access(record,F_OK));generation--;
+ dcCacheBytes=(128u<<20)-1;assert(!DCCacheReserve(2));dcCacheBytes=0;memcpy(scratch+32,out,bytes);DCCacheStore(e,scratch);assert(!access(record,F_OK));
  // Change source mtime: current-metadata check invalidates hit, even if old scan cached.
  struct timespec ts[2]={st.st_atim,st.st_mtim};ts[1].tv_sec++;assert(!utimensat(AT_FDCWD,argv[1],ts,0));assert(!DCCacheLoad(e));
  printf("identity/path/size/mtime/target, CRC mutations (200), truncated headers (352), fresh reopen, stale write, quota, temp cleanup passed\n");

@@ -9,11 +9,12 @@ defs='\n'.join(re.findall(r'^%define (?:DECODE_ALL_MAX|WINDOW_MAX)\s+.*$',src,re
 asm='bits 64\ndefault rel\n'+defs+'\nsection .text\nglobal ClaimQueueIndex,PublishQueueBounds\n'+src[a:b]+'''
 section .bss
 alignb 8
-global queueTicket, visStart, visEnd, count, windowGen
+global queueTicket, visStart, visEnd, count, windowGen, queueCount
 queueTicket: resq 1
 visStart: resd 1
 visEnd: resd 1
 count: resd 1
+queueCount: resd 1
 windowGen: resd 1
 section .note.GNU-stack noalloc noexec nowrite progbits
 '''
