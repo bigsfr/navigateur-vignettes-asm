@@ -1856,10 +1856,18 @@ PngMultiBuildOne:
     ret
 
 ; DecodePngNative
+; Explicit entry point used only by the top-level thumbnail caller.
+; Full-raster callers (SVG/MNG/ICO etc.) use DecodePngNative as before.
+%define PNG_THUMB_TAG 0x504e4754
+DecodePngThumbNative:
+    mov r10d,1
+    jmp DecodePngNative.entry
 DecodePngNative:
+    xor r10d,r10d
+.entry:
     push rbp
     mov rbp,rsp
-    sub rsp,512
+    sub rsp,720
     ; registres preserves Win64 sauves en slots libres (locaux <= -376,
     ; shadow -512..-481) : avant, push r12 etait ecrase par [rbp-8]=buf
     ; et rsi/rdi n'etaient pas sauves (appelant C corrompu au retry)
@@ -1875,6 +1883,18 @@ DecodePngNative:
     mov [rbp-16],rdx
     mov [rbp-24],r8
     mov [rbp-32],r9
+    mov [rbp-488],r10           ; explicit thumbnail opt-in
+    mov [rbp-496],r8            ; immutable target
+    vmovdqu [rbp-528],xmm6
+    vmovdqu [rbp-544],xmm7
+    vmovdqu [rbp-560],xmm8
+    vmovdqu [rbp-576],xmm9
+    vmovdqu [rbp-592],xmm10
+    vmovdqu [rbp-608],xmm11
+    vmovdqu [rbp-624],xmm12
+    vmovdqu [rbp-640],xmm13
+    vmovdqu [rbp-656],xmm14
+    vmovdqu [rbp-672],xmm15
     mov rcx,r9
     call BudgetInit
     mov rcx,[rbp-8]               ; buf (rcx ecrase par l'appel)
@@ -2193,10 +2213,72 @@ DecodePngNative:
     mov [rax+INF_OUTH],edx
     mov dword [rax+INF_SCALE],1
     mov dword [rax+INF_FMT],'P'
-    mov rax,[rbp-80]
-    imul rax,[rbp-88]
-    shl rax,2
+    ; Only strict downscale, large non-interlaced sources. Retain source
+    ; dimension/legacy 512 MiB raster ceiling, output aspect and alpha policy.
+    cmp qword [rbp-488],0
+    je .fullout
+    mov rcx,[rbp-496]
+    cmp rcx,1
+    jb .fullout
+    cmp rcx,256
+    ja .fullout
+    cmp qword [rbp-112],0
+    jne .fullout
+    mov rdx,[rbp-80]
+    imul rdx,[rbp-88]
+    cmp rdx,67108864
+    ja .fullout
+    cmp qword [rbp-104],3
+    jne .thumbtypeok
+    cmp qword [rbp-96],16       ; invalid indexed depth tolerated by legacy
+    je .fullout
+.thumbtypeok:
+    mov rdx,[rbp-80]
+    cmp rdx,[rbp-88]
+    cmovb rdx,[rbp-88]
+    cmp rdx,128
+    jbe .fullout
+    lea r8,[rcx*2]
+    cmp rdx,r8
+    jb .fullout
+    ; Same floor ratio as MakeThumb, minimum short side one pixel.
+    mov r8,[rbp-80]
+    mov r9,[rbp-88]
+    cmp r8,r9
+    jae .thumbwide
+    mov rax,rcx
+    imul rax,r8
+    xor edx,edx
+    div r9
+    test eax,eax
+    jnz .thumbtallok
+    mov eax,1
+.thumbtallok:
+    mov rdx,[rbp-32]
+    mov [rdx+INF_OUTW],eax
+    mov [rdx+INF_OUTH],ecx
+    jmp .outdims
+.thumbwide:
+    mov rax,rcx
+    imul rax,r9
+    xor edx,edx
+    div r8
+    test eax,eax
+    jnz .thumbwideok
+    mov eax,1
+.thumbwideok:
+    mov rdx,[rbp-32]
+    mov [rdx+INF_OUTW],ecx
+    mov [rdx+INF_OUTH],eax
+    jmp .outdims
+.fullout:
+    mov qword [rbp-488],0
+.outdims:
     mov rcx,[rbp-32]
+    mov eax,[rcx+INF_OUTW]
+    mov edx,[rcx+INF_OUTH]
+    imul rax,rdx
+    shl rax,2
     cmp rax,[rcx+INF_OUTCAP]
     ja .outsmall
     ; taille brute exacte (passes)
@@ -3403,6 +3485,16 @@ DecodePngNative:
 .failret:
     xor eax,eax
 .ret:
+    vmovdqu xmm6,[rbp-528]
+    vmovdqu xmm7,[rbp-544]
+    vmovdqu xmm8,[rbp-560]
+    vmovdqu xmm9,[rbp-576]
+    vmovdqu xmm10,[rbp-592]
+    vmovdqu xmm11,[rbp-608]
+    vmovdqu xmm12,[rbp-624]
+    vmovdqu xmm13,[rbp-640]
+    vmovdqu xmm14,[rbp-656]
+    vmovdqu xmm15,[rbp-672]
     vzeroupper                     ; v43 : une fois, pas par match
     mov r12,[rbp-384]
     mov rbx,[rbp-392]
@@ -3915,6 +4007,8 @@ PngUnfilter:
     inc rcx
     jmp .unfloop
 .unfdone:
+    cmp qword [rbp-488],0
+    jne .rowdone              ; raw defiltered, skip complete BGRA raster
     ; v34 proto : conversion rapide non entrelacee, profondeur 8, RGB/RGBA
     cmp qword [rbp-112],0
     jne .pxsetup
@@ -4127,6 +4221,11 @@ PngUnfilter:
     inc qword [rbp-192]
     jmp .passloop
 .alldone:
+    cmp qword [rbp-488],0
+    je .fullsuccess
+    call PngThumbRender
+    jmp DecodePngNative.ret
+.fullsuccess:
     mov eax,1
     jmp DecodePngNative.ret
 .fail2:
@@ -4231,6 +4330,391 @@ PngSample:
     ret
 .done:
     mov rax,[rbp-16]
+    leave
+    ret
+
+; Exact historical MakeThumb bilinear on raw reconstructed PNG scanlines.
+; The fast entry point never changes the legacy full raster decode.
+; Parent PNG frame is r12. All source scanlines were inflated and
+; defiltered successfully before this routine, with all original budgets.
+; It intentionally preserves the prior bilinear alpha-opaque policy.
+;
+; PngThumbAxis(ecx=destination index, edx=source dimension, r8d=dest dimension)
+; eax source0, edx source1, r8d fractional weight (0..255)
+PngThumbAxis:
+    mov eax,ecx
+    lea rax,[rax*2+1]
+    mov r9d,edx
+    imul rax,r9
+    shl rax,7
+    xor edx,edx
+    div r8
+    sub rax,128
+    jns .pos
+    xor eax,eax
+.pos:
+    lea rdx,[r9-1]
+    shl rdx,8
+    cmp rax,rdx
+    cmova rax,rdx
+    mov r8d,eax
+    and r8d,255
+    shr rax,8
+    lea edx,[eax+1]
+    cmp edx,r9d
+    jb .done
+    mov edx,eax
+.done:
+    ret
+
+; PngThumbSample(rcx=raw row, edx=x, r12=PNG frame) -> BGRA dword.
+; Alpha is always opaque because historical bilinear forces it opaque.
+; Match all existing conversion paths, including 16-bit high byte,
+; grayscale levels and out-of-range palette fallback black.
+PngThumbSample:
+    mov r8d,[r12-104]            ; colour type
+    mov r9d,[r12-96]             ; depth
+    cmp r8d,2
+    je .rgb
+    cmp r8d,6
+    je .rgba
+    cmp r8d,4
+    je .graya
+    ; packed/indexed or grayscale
+    cmp r9d,8
+    je .byte
+    cmp r9d,16
+    je .widegray
+    mov eax,edx
+    imul eax,r9d
+    mov r10d,eax
+    shr eax,3
+    movzx eax,byte [rcx+rax]
+    and r10d,7
+    mov ecx,8
+    sub ecx,r9d
+    sub ecx,r10d
+    shr eax,cl
+    mov r10d,1
+    mov ecx,r9d
+    shl r10d,cl
+    dec r10d
+    and eax,r10d
+    jmp .grayorpal
+.byte:
+    movzx eax,byte [rcx+rdx]
+    jmp .grayorpal
+.widegray:
+    movzx eax,byte [rcx+rdx*2]
+.grayorpal:
+    cmp r8d,3
+    jne .gray
+    cmp rax,[r12-128]
+    jae .black
+    lea rax,[rax*2+rax]
+    add rax,[r12-120]
+    mov rcx,rax
+    jmp .rgb8
+.gray:
+    cmp r9d,1
+    jne .g2
+    imul eax,255
+    jmp .graypack
+.g2:
+    cmp r9d,2
+    jne .g4
+    imul eax,85
+    jmp .graypack
+.g4:
+    cmp r9d,4
+    jne .graypack
+    imul eax,17
+.graypack:
+    imul eax,0x010101
+    or eax,0xff000000
+    ret
+.graya:
+    cmp r9d,16
+    je .ga16
+    movzx eax,byte [rcx+rdx*2]
+    jmp .graypack
+.ga16:
+    movzx eax,byte [rcx+rdx*4]
+    jmp .graypack
+.rgb:
+    lea rdx,[rdx*2+rdx]
+    cmp r9d,16
+    je .rgb16index
+    add rcx,rdx
+.rgb8:
+    movzx eax,byte [rcx]
+    shl eax,16
+    movzx edx,byte [rcx+1]
+    shl edx,8
+    or eax,edx
+    movzx edx,byte [rcx+2]
+    or eax,edx
+    or eax,0xff000000
+    ret
+.rgb16index:
+    lea rcx,[rcx+rdx*2]
+.rgb16:
+    movzx eax,byte [rcx]
+    shl eax,16
+    movzx edx,byte [rcx+2]
+    shl edx,8
+    or eax,edx
+    movzx edx,byte [rcx+4]
+    or eax,edx
+    or eax,0xff000000
+    ret
+.rgba:
+    cmp r9d,16
+    je .rgba16
+    lea rcx,[rcx+rdx*4]
+    jmp .rgb8
+.rgba16:
+    lea rcx,[rcx+rdx*8]
+    jmp .rgb16
+.black:
+    mov eax,0xff000000
+    ret
+
+PngThumbRender:
+    push rbp
+    mov rbp,rsp
+    sub rsp,3264
+    ; x table entries 12 bytes, destination width <=256.
+    mov rax,[r12-32]
+    mov ecx,[rax+INF_OUTW]
+    mov [rbp-8],rcx
+    mov ecx,[rax+INF_OUTH]
+    mov [rbp-16],rcx
+    mov rax,[rax+INF_OUTPTR]
+    mov [rbp-24],rax
+    mov rax,[r12-216]
+    inc rax
+    mov [rbp-32],rax               ; raw row stride includes filter byte
+    mov qword [rbp-112],0
+    cmp qword [r12-96],8
+    jne .modeok
+    cmp qword [r12-104],6
+    jne .tryrgb
+    mov qword [rbp-112],4
+    jmp .modeok
+.tryrgb:
+    cmp qword [r12-104],2
+    jne .modeok
+    mov qword [rbp-112],3
+.modeok:
+    xor ecx,ecx
+.xtable:
+    mov [rbp-40],rcx
+    mov edx,[r12-80]
+    mov r8d,[rbp-8]
+    call PngThumbAxis
+    mov rcx,[rbp-40]
+    lea r9,[rcx*2+rcx]
+    lea r10,[rbp-3200]
+    cmp qword [rbp-112],0
+    je .indexready
+    imul eax,[rbp-112]
+    imul edx,[rbp-112]
+.indexready:
+    mov [r10+r9*4],eax
+    mov [r10+r9*4+4],edx
+    mov [r10+r9*4+8],r8d
+    inc rcx
+    cmp rcx,[rbp-8]
+    jb .xtable
+    mov qword [rbp-48],0            ; y
+.yloop:
+    mov rcx,[r12-32]
+    mov rdx,[rbp-8]
+    shl rdx,3
+    add rdx,256
+    call BudgetCharge
+    test eax,eax
+    jz .fail
+    mov ecx,[rbp-48]
+    mov edx,[r12-88]
+    mov r8d,[rbp-16]
+    call PngThumbAxis
+    mov [rbp-72],r8                ; fy
+    imul rax,[rbp-32]
+    mov r9,[r12-152]
+    lea rax,[r9+rax+1]
+    mov [rbp-56],rax               ; row0
+    imul rdx,[rbp-32]
+    lea rdx,[r9+rdx+1]
+    mov [rbp-64],rdx               ; row1
+    cmp qword [rbp-112],0
+    jne .fastrow
+    mov qword [rbp-80],0           ; x
+.xloop:
+    mov rax,[rbp-80]
+    lea rax,[rax*2+rax]
+    lea rdx,[rbp-3200]
+    lea rax,[rdx+rax*4]
+    mov [rbp-88],rax
+    mov edx,[rax]
+    mov rcx,[rbp-56]
+    call PngThumbSample
+    mov [rbp-96],eax
+    mov rax,[rbp-88]
+    mov edx,[rax]
+    mov rcx,[rbp-64]
+    call PngThumbSample
+    mov [rbp-92],eax
+    mov rax,[rbp-88]
+    mov edx,[rax+4]
+    mov rcx,[rbp-56]
+    call PngThumbSample
+    mov [rbp-104],eax
+    mov rax,[rbp-88]
+    mov edx,[rax+4]
+    mov rcx,[rbp-64]
+    call PngThumbSample
+    mov [rbp-100],eax
+    ; Same 2-step rounded interpolation and opaque alpha as MakeThumb.
+    vmovq xmm0,[rbp-96]
+    vmovq xmm1,[rbp-104]
+    vpmovzxbw xmm0,xmm0
+    vpmovzxbw xmm1,xmm1
+    mov rax,[rbp-88]
+    vpbroadcastw xmm2,[rax+8]
+    mov eax,128
+    vmovd xmm4,eax
+    vpbroadcastw xmm4,xmm4
+    vpsllw xmm3,xmm4,1
+    vpsubw xmm3,xmm3,xmm2
+    vpmullw xmm0,xmm0,xmm3
+    vpmullw xmm1,xmm1,xmm2
+    vpaddw xmm0,xmm0,xmm1
+    vpaddw xmm0,xmm0,xmm4
+    vpsrlw xmm0,xmm0,8
+    mov eax,[rbp-72]
+    mov edx,256
+    sub edx,eax
+    vmovd xmm5,edx
+    vpbroadcastw xmm5,xmm5
+    vmovd xmm1,eax
+    vpbroadcastw xmm1,xmm1
+    vpunpcklqdq xmm5,xmm5,xmm1
+    vpmullw xmm0,xmm0,xmm5
+    vpsrldq xmm1,xmm0,8
+    vpaddw xmm0,xmm0,xmm1
+    vpaddw xmm0,xmm0,xmm4
+    vpsrlw xmm0,xmm0,8
+    vpackuswb xmm0,xmm0,xmm0
+    vmovd eax,xmm0
+    or eax,0xff000000
+    mov rcx,[rbp-24]
+    mov [rcx],eax
+    add qword [rbp-24],4
+    inc qword [rbp-80]
+    mov rax,[rbp-80]
+    cmp rax,[rbp-8]
+    jb .xloop
+    jmp .nextrow
+.fastrow:
+    ; Common 8-bit RGB/RGBA: same interpolation as generic but no
+    ; per-sample call. The original source channels can be swapped
+    ; after interpolation; RGB loads read exactly three bytes.
+    mov r8,[rbp-56]
+    mov r9,[rbp-64]
+    lea r10,[rbp-3200]
+    mov r11,[rbp-24]
+    mov r15,[rbp-8]
+    lea r15,[r15*2+r15]
+    lea r15,[r10+r15*4]
+    mov eax,128
+    vmovd xmm4,eax
+    vpbroadcastw xmm4,xmm4
+    mov eax,[rbp-72]
+    mov edx,256
+    sub edx,eax
+    vmovd xmm5,edx
+    vpbroadcastw xmm5,xmm5
+    vmovd xmm1,eax
+    vpbroadcastw xmm1,xmm1
+    vpunpcklqdq xmm5,xmm5,xmm1
+    cmp qword [rbp-112],4
+    je .fast_rgba
+.fast_rgb:
+    mov r13d,[r10]
+    mov r14d,[r10+4]
+    movzx eax,word [r8+r13]
+    movzx edx,byte [r8+r13+2]
+    shl edx,16
+    or eax,edx
+    vmovd xmm0,eax
+    movzx eax,word [r9+r13]
+    movzx edx,byte [r9+r13+2]
+    shl edx,16
+    or eax,edx
+    vpinsrd xmm0,xmm0,eax,1
+    movzx eax,word [r8+r14]
+    movzx edx,byte [r8+r14+2]
+    shl edx,16
+    or eax,edx
+    vmovd xmm1,eax
+    movzx eax,word [r9+r14]
+    movzx edx,byte [r9+r14+2]
+    shl edx,16
+    or eax,edx
+    vpinsrd xmm1,xmm1,eax,1
+    jmp .fast_blend
+.fast_rgba:
+    mov eax,[r10]
+    mov edx,[r10+4]
+    vmovd xmm0,[r8+rax]
+    vpinsrd xmm0,xmm0,[r9+rax],1
+    vmovd xmm1,[r8+rdx]
+    vpinsrd xmm1,xmm1,[r9+rdx],1
+.fast_blend:
+    vpbroadcastw xmm2,[r10+8]
+    vpsllw xmm3,xmm4,1
+    vpsubw xmm3,xmm3,xmm2
+    vpmovzxbw xmm0,xmm0
+    vpmovzxbw xmm1,xmm1
+    vpmullw xmm0,xmm0,xmm3
+    vpmullw xmm1,xmm1,xmm2
+    vpaddw xmm0,xmm0,xmm1
+    vpaddw xmm0,xmm0,xmm4
+    vpsrlw xmm0,xmm0,8
+    vpmullw xmm0,xmm0,xmm5
+    vpsrldq xmm1,xmm0,8
+    vpaddw xmm0,xmm0,xmm1
+    vpaddw xmm0,xmm0,xmm4
+    vpsrlw xmm0,xmm0,8
+    vpackuswb xmm0,xmm0,xmm0
+    vmovd eax,xmm0
+    bswap eax
+    ror eax,8
+    or eax,0xff000000
+    mov [r11],eax
+    add r11,4
+    add r10,12
+    cmp r10,r15
+    jae .fastrowdone
+    cmp qword [rbp-112],4
+    je .fast_rgba
+    jmp .fast_rgb
+.fastrowdone:
+    mov [rbp-24],r11
+.nextrow:
+    inc qword [rbp-48]
+    mov rax,[rbp-48]
+    cmp rax,[rbp-16]
+    jb .yloop
+    mov rcx,[r12-32]
+    mov dword [rcx+INF_DIAG1],PNG_THUMB_TAG
+    mov eax,1
+    leave
+    ret
+.fail:
+    xor eax,eax
     leave
     ret
 
