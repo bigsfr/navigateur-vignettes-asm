@@ -422,7 +422,7 @@ extern UpdateWindow, GetMessageA, TranslateMessage, DispatchMessageA
 extern PostQuitMessage, SendMessageA, PostMessageA, SetWindowTextA
 extern InvalidateRect, RedrawWindow, LoadCursorA, LoadIconA, BeginPaint, EndPaint
 extern GetClientRect, GetWindowRect, MessageBoxA, wsprintfA, MoveWindow, SetTimer
-extern SetFocus, GetFocus, SetScrollInfo, SetScrollPos, GetScrollInfo
+extern SetFocus, GetFocus, GetCapture, SetScrollInfo, SetScrollPos, GetScrollInfo
 extern GetDC, ReleaseDC, CreateCompatibleDC, CreateCompatibleBitmap
 extern DeleteDC, SelectObject, BitBlt, StretchBlt, DeleteObject
 extern CreateSolidBrush, FillRect, SetBkMode, SetTextColor, TextOutA
@@ -11216,6 +11216,53 @@ PaintGrid:
     leave
     ret
 
+; WheelTarget(rcx=lParam packed SCREEN POINT) -> tree/grid HWND or 0.
+; Signed coordinates cover monitors left/above the primary. GetCapture
+; is only queried, never changed. No focus or mouse capture manipulation.
+WheelTarget:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+    movsx eax,cx
+    mov [rbp-8],eax
+    shr rcx,16
+    movsx eax,cx
+    mov [rbp-12],eax
+    mov qword [rbp-24],0
+.try:
+    mov rcx,[hwndTree]
+    cmp qword [rbp-24],0
+    je .handle
+    mov rcx,[hwndGrid]
+.handle:
+    test rcx,rcx
+    jz .next
+    mov [rbp-32],rcx
+    lea rdx,[rbp-48]
+    call GetWindowRect
+    test eax,eax
+    jz .next
+    mov eax,[rbp-8]
+    cmp eax,[rbp-48]
+    jl .next
+    cmp eax,[rbp-40]
+    jge .next
+    mov eax,[rbp-12]
+    cmp eax,[rbp-44]
+    jl .next
+    cmp eax,[rbp-36]
+    jge .next
+    mov rax,[rbp-32]
+    leave
+    ret
+.next:
+    inc qword [rbp-24]
+    cmp qword [rbp-24],2
+    jb .try
+    xor eax,eax
+    leave
+    ret
+
 GridProc:
     push rbp
     mov rbp,rsp
@@ -11305,13 +11352,7 @@ GridProc:
     leave
     ret
 .mmfocus:
-    ; WM_MOUSEWHEEL va a la fenetre qui a le focus : sans ca, l'arbre
-    ; gardait le focus et la molette sur la grille ne scrollait jamais.
-    call GetFocus
-    cmp rax,[rbp-8]
-    je .mmdone
-    mov rcx,[rbp-8]
-    call SetFocus
+    ; Mouse wheel routing is by pointer in the queue, not focus stealing.
 .mmdone:
     xor eax,eax
     leave
@@ -11492,6 +11533,23 @@ GridProc:
     leave
     ret
 .wheel:
+    ; Also cover direct/synchronously delivered wheel messages.
+    call GetCapture
+    test rax,rax
+    jnz .wheelhere
+    mov rcx,[rbp-32]
+    call WheelTarget
+    test rax,rax
+    jz .wheeldone
+    cmp rax,[hwndGrid]
+    je .wheelhere
+    mov rcx,rax
+    mov edx,WM_MOUSEWHEEL
+    mov r8,[rbp-24]
+    mov r9,[rbp-32]
+    call SendMessageA
+    jmp .wheeldone
+.wheelhere:
     mov rax,[rbp-24]
     shr rax,16
     movsx rax,ax
@@ -11507,7 +11565,7 @@ GridProc:
     imul rcx,3
     mov rax,[rbp-40]
     imul rax,rcx
-    mov ecx,[wheelRem]
+    movsxd rcx,dword [wheelRem]
     add rax,rcx
     mov [rbp-48],rax
     mov ecx,120
@@ -11562,8 +11620,8 @@ GridProc:
     ret
 .zoom:
     ; v38 Ctrl+molette : zoom proportionnel accumule, 16 px par cran
-    mov eax,[zoomRem]
-    add eax,[rbp-40]
+    movsxd rax,dword [zoomRem]
+    add rax,[rbp-40]
     mov [rbp-48],rax
     mov ecx,120
     cqo
@@ -12152,11 +12210,23 @@ WndProc:
     mov eax,1
     jmp .return
 .wheelmain:
-    mov rcx,[hwndGrid]
+    ; Native tree can bubble WM_MOUSEWHEEL at a boundary. Never route
+    ; it into the grid when the pointer is on the tree or toolbar.
+    call GetCapture
+    test rax,rax
+    jnz .wheelmain_done
+    mov rcx,[rbp-32]
+    call WheelTarget
+    cmp rax,[hwndGrid]
+    jne .wheelmain_done
+    test rax,rax
+    jz .wheelmain_done
+    mov rcx,rax
     mov edx,WM_MOUSEWHEEL
     mov r8,[rbp-24]
     mov r9,[rbp-32]
     call SendMessageA
+.wheelmain_done:
     xor eax,eax
     jmp .return
 .destroy:
@@ -12246,8 +12316,7 @@ WndProc:
     call UpdateStatus
     mov dword [logCols],-1
     call RecalcGrid
-    mov rcx,[hwndGrid]
-    call SetFocus
+    ; Async scan completion must not steal keyboard focus from tree.
     mov rcx,[hwndGrid]
     xor edx,edx
     xor r8d,r8d
@@ -13030,7 +13099,20 @@ WinMain:
     xor r9d,r9d
     call GetMessageA
     test eax,eax
-    jz .quit
+    jle .quit
+    cmp dword [rbp-512+8],WM_MOUSEWHEEL
+    jne .dispatch
+    ; Queued wheel messages are routed to the pane under the cursor;
+    ; if the system owns a capture, leave the original message alone.
+    call GetCapture
+    test rax,rax
+    jnz .dispatch
+    mov rcx,[rbp-512+24] ; MSG.lParam (screen point)
+    call WheelTarget
+    test rax,rax
+    jz .msgloop ; pointer outside both panes: do not scroll focused pane
+    mov [rbp-512],rax
+.dispatch:
     lea rcx,[rbp-512]
     call TranslateMessage
     lea rcx,[rbp-512]
