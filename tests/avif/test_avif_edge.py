@@ -163,7 +163,7 @@ def run_asm(exe, path, tmp):
 
 def ffmpeg_yuv(path, pix='yuv420p'):
     return subprocess.run(
-        ['ffmpeg', '-v', 'error', '-i', path, '-frames:v', '1',
+        ['ffmpeg', '-v', 'error', '-filmgrain', '1', '-i', path, '-frames:v', '1',
          '-f', 'rawvideo', '-pix_fmt', pix, '-'],
         capture_output=True, check=True).stdout
 
@@ -178,7 +178,10 @@ NATIVE_PIX = {(0, 8): 'gray', (0, 10): 'gray10le', (0, 12): 'gray12le',
 def ffmpeg_native_reduced(path):
     """Reference dav1d pix natif reduite en octets (harnais historique)."""
     pr = parse_avif(open(path, 'rb').read())[0]
-    ref = ffmpeg_yuv(path, NATIVE_PIX[(pr['chroma'], pr['depth'])])
+    pix = NATIVE_PIX[(pr['chroma'], pr['depth'])]
+    if pr['mc'] == 0 and not pr['mono']:  # v55 GBR natif
+        pix = 'gbrp' if pr['depth'] == 8 else 'gbrp%dle' % pr['depth']
+    ref = ffmpeg_yuv(path, pix)
     if pr['depth'] > 8:
         sh = pr['depth'] - 8
         ref = bytes((v + (1 << (sh - 1))) >> sh
@@ -540,15 +543,11 @@ def main():
                                         'enable-restoration=1'))
         check_mae0(exe, avif, tmp)
         print('  restoration sequence=1: MAE=0 (accepte v51)')
-        refusals = [
-            ('SCT (checker)', EDGE_OPTS, 'checker'),
-        ]
-        for label, opts, kind in refusals:
-            png = make_png(os.path.join(tmp, 'ref.png'), 128, 96, kind)
-            avif = encode(png, os.path.join(tmp, 'ref.avif'), 28, 4, opts)
-            code, w, h, yuv, _ = run_asm(exe, avif, tmp)
-            assert code == 1, (label, code)
-            print(f'  {label}: refus code=1')
+        # v55 : SCT (checker palette) decode exact (ex-refus)
+        png = make_png(os.path.join(tmp, 'ref.png'), 128, 96, 'checker')
+        avif = encode(png, os.path.join(tmp, 'ref.avif'), 28, 4, EDGE_OPTS)
+        check_mae0(exe, avif, tmp)
+        print('  SCT (checker): MAE=0 (accepte v55)')
         # v50 fusion : deblocking decode exact (niveaux LF non nuls
         # ou non, MAE=0 exige dans les deux cas).
         png = make_png(os.path.join(tmp, 'lf.png'), 128, 96, 'quad')

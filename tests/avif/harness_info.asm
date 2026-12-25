@@ -1,7 +1,7 @@
-; Harnais Linux v50 : dump info AvifParse (4096 o) pour verifier les
+; Harnais Linux v50 : dump info AvifParse (8192 o) pour verifier les
 ; champs loop filter stockes par avif.inc contre ref_avif.py.
 ; Usage : harness_info fichier.avif sortie.bin
-; Sortie : u32 code parse, puis info[4096].
+; Sortie : u32 code parse, puis info[8192].
 bits 64
 global _start
 default rel
@@ -9,7 +9,7 @@ default rel
 
 section .bss
 filebuf: resb 16777216
-info:    resb 4096
+info:    resb 8192
 hdr:     resb 4
 
 section .text
@@ -63,7 +63,7 @@ _start:
     call .writeall
     mov rdi,r12
     lea rsi,[info]
-    mov edx,4096
+    mov edx,8192
     call .writeall
     mov rdi,r12
     mov eax,3

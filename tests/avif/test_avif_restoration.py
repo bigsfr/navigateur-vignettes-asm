@@ -447,7 +447,7 @@ def main():
                 assert code == 1, (p, code)
                 refused += 1
         print(f'REEL: {ok}/27 decodes exacts, {refused}/27 refuses proprement')
-        assert ok == 24 and refused == 3, (ok, refused)  # v51 fusion
+        assert ok == 27 and refused == 0, (ok, refused)  # v55 fusion
 
         print('== fuzz mutations/troncatures ==')
         rng = random.Random(51)

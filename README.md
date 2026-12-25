@@ -1,10 +1,63 @@
-# Navigateur de vignettes — v54 (AVIF fusion, sur v53 PSP/SVG, v52 XCF, v51 rétro)
+# Navigateur de vignettes — v55 (AVIF SCT + grain + GBR, sur v54 AVIF fusion, v53 PSP/SVG, v52 XCF, v51 rétro)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell**, **sans aucune librairie de
 décodage** : tous les décodeurs sont maison.
 
-Log : `navigateur-v54.log`. Cache rendu **`RENDER_VERSION` 50**.
+Log : `navigateur-v55.log`. Cache rendu **`RENDER_VERSION` 51**.
+
+## Nouveautés v55
+
+- **AVIF : fusion des trois chantiers v55 prouvés** (rapports
+  `RAPPORT-AVIF-V55-SCT.md`, `RAPPORT-AVIF-V55-GRAIN.md`,
+  `RAPPORT-AVIF-V55-GBR.md`, bilan `RAPPORT-AVIF-V55.md`) :
+  - **SCT** : palette intra (cache voisins, couleurs Y/U/V,
+    tokens diagonales, contexte couleur exact) et intra block
+    copy (pile DV 7.10.2, assign_mv/read_mv, prédiction
+    bilinéaire 7.11.3, var-tx/transform_tree, tx types inter) ;
+    CDF palette/intrabc/MV/var-tx ajoutées (`A3_CDF_TOTAL_BYTES`
+    11394 → 13048), état tuile 1152 → 1408, workspace SCT
+    43 o/MI + cartes palette 8192 o + intermédiaire IBC
+    66048 o comptés dans le `workneed` du wrapper.
+  - **Film grain synthesis 7.18** : paramètres séquence/frame
+    stockés (info AVIF 4096 → **8192 o**), LUT gaussienne
+    normative 2048, templates + filtre autorégressif lag 0..3,
+    ScalingLut piecewise-linear, stripes de 32 lignes avec
+    overlap 27/17 (23/22 sous-échantillonné), chroma avant
+    luma, clip restreint/plein, après deblock/CDEF/restoration
+    et crop. Grain non conforme ou `update_grain=0` : refus
+    propre raison=7, jamais de faux pixel.
+  - **Matrice identité GBR** dans sa forme conforme spec 5.5.2
+    seulement (cp=1 BT.709, tc=13 sRGB, mc=0, plein range,
+    4:4:4, non mono ; profil 1 en 8/10 bits, profil 2 en
+    12 bits) : plans G/B/R convertis sans matrice. Tout autre
+    mc=0 refusé proprement.
+  - Traces harnais : 18 palette, 19 intrabc, **20 grain**
+    (renumérotée à la fusion, 18 pris par la palette).
+- **Corpus réel : 27/27 décodés exacts MAE = 0** (v54 : 24/27) :
+  les trois derniers refus tombent — SCT
+  (`real_128x96_avis`), grain (`real_333x257_denoise`) et GBR
+  (`real_64x48_gbr`) — tuile et wrapper, vérifiés par
+  `tests/avif/test_avif_v55_fusion.py` avec croisements
+  GBR×palette/intrabc (8/10 bits), GBR×grain, palette×grain et
+  alpha×primaire SCT, tous MAE = 0 contre ffmpeg/libdav1d
+  `-filmgrain 1` au pix_fmt natif. GBR×SCT×grain simultanés non
+  constructible avec libaom (le denoise désactive SCT sur GBR) ;
+  chemins prouvés deux à deux. Suites des chantiers rejouées sur
+  sources fusionnées : SCT généré 32/32, grain 47 cas, GBR
+  généré 27 + alpha 8/10/12, fuzz SCT 4410 + grain 600+200 +
+  GBR 800 + fusion 900, aucun crash ; régressions AVIF
+  (v49/v50/v51, CDEF, deblock, filter-intra, edge, restoration,
+  chroma/profondeur, tuiles/alpha) rejouées, voir rapport.
+- Cache rendu 50 → **51**, fenêtre de lecture 51 seule : les
+  vignettes AVIF sont redécodées une fois.
+- Limites restantes (refus propre raison=7) : segmentation,
+  qmatrix, superres, 4:4:0, mc=0 non conforme, grain non
+  conforme/`update_grain=0`, tuiles > 32, matrices 2020/… au
+  wrapper. Mono+grain et grain d'item alpha non constructibles
+  avec les encodeurs disponibles (chemins partagés prouvés).
+  Validation sur le PC Windows de Jerome encore à faire
+  (titre/log v55, cache 51, dossier AVIF mixte).
 
 ## Nouveautés v54
 

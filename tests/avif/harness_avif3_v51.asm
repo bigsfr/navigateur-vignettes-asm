@@ -14,7 +14,7 @@ default rel
 
 section .bss
 filebuf: resb 16777216
-info:    resb 4096
+info:    resb 8192
 work:    resb 67108864
 outy:    resb 33554432
 outu:    resb 33554432

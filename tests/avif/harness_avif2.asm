@@ -16,7 +16,10 @@
 ;  5 yuv : u32 w,h,matrix,full,mono, Y[w*h], U[ceil(w/2)*ceil(h/2)],
 ;          V[idem] ; Sortie : u32 code, BGRA[w*h*4]
 ;  6 coverage : fichier AVIF brut ; Sortie : u32 parse_status,
-;          u32 masque, info[4096]
+;          u32 masque, info[8192] (v55 grain)
+;  8 yuv16 : u32 w,h,matrix,full,mono,depth,subx,suby, puis 3 plans
+;          uint16 w*h chacun (strides=w) ; Sortie : u32 code, BGRA
+;          (v55 : conversion Av1YuvToBgra16 directe, GBR inclus)
 ;  7 fuzz EC : u32 tile_len, tile ; decode 2000 symboles CDF fixe
 ;          Sortie : u32 checksum, i64 maxbits, u32 exitcheck
 BITS 64
@@ -25,7 +28,7 @@ section .bss
 alignb 64
 inbuf resb 67108864
 outbuf resb 67108864
-info resb 4096
+info resb 8192
 ecstate resb 64
 cdfstore resb 32*40             ; par id : u32 N, u16 cdf[17], pad
 cdfseen resb 32
@@ -103,6 +106,8 @@ _start:
     je op_cov
     cmp eax,7
     je op_fuzz
+    cmp eax,8
+    je op_yuv16
     jmp .fail
 .fail:
     mov edi,1
@@ -431,6 +436,63 @@ op_yuv:
     add r13,rcx
     jmp write_out
 
+; ---- op8 yuv16 (v55) : Av1YuvToBgra16 direct ----
+op_yuv16:
+    lea rax,[params]
+    mov ecx,[r12]
+    mov [rax+12],ecx            ; w
+    mov [rax+8],ecx             ; ystride (echantillons)
+    mov [rax+40],ecx            ; cstride
+    mov ecx,[r12+4]
+    mov [rax+16],ecx            ; h
+    mov ecx,[r12+8]
+    mov [rax+44],ecx            ; matrix
+    mov ecx,[r12+12]
+    mov [rax+48],ecx            ; full
+    mov ecx,[r12+16]
+    mov [rax+68],ecx            ; mono
+    mov ecx,[r12+20]
+    mov [rax+72],ecx            ; depth
+    mov ecx,[r12+24]
+    mov [rax+76],ecx            ; subx
+    mov ecx,[r12+28]
+    mov [rax+80],ecx            ; suby
+    lea rcx,[r12+32]
+    mov [rax],rcx               ; plan0
+    mov ecx,[r12]
+    imul ecx,[r12+4]
+    lea rcx,[r12+32+rcx*2]
+    mov [rax+24],rcx            ; plan1
+    mov ecx,[r12]
+    imul ecx,[r12+4]
+    lea rcx,[rcx+rcx]           ; 2*w*h echantillons
+    lea rcx,[r12+32+rcx*2]
+    mov [rax+32],rcx            ; plan2
+    lea rcx,[dstbuf]
+    mov [rax+56],rcx
+    mov ecx,[r12]
+    shl ecx,2
+    mov [rax+64],ecx            ; dststride
+    lea rcx,[params]
+    call Av1YuvToBgra16
+    mov [r13],eax
+    add r13,4
+    mov ecx,[r12]
+    imul ecx,[r12+4]
+    shl ecx,2
+    lea rax,[dstbuf]
+    xor edx,edx
+.y16_copyout:
+    cmp edx,ecx
+    jae .y16_done
+    mov sil,[rax+rdx]
+    mov [r13+rdx],sil
+    inc edx
+    jmp .y16_copyout
+.y16_done:
+    add r13,rcx
+    jmp write_out
+
 ; ---- op6 coverage : entree = u32 op + fichier AVIF ----
 op_cov:
     lea rcx,[inbuf+4]
@@ -446,14 +508,14 @@ op_cov:
     lea rax,[info]
     xor ecx,ecx
 .cov_copy:
-    cmp ecx,4096
+    cmp ecx,8192
     jae .cov_done
     mov dl,[rax+rcx]
     mov [r13+rcx],dl
     inc ecx
     jmp .cov_copy
 .cov_done:
-    add r13,4096
+    add r13,8192
     jmp write_out
 
 ; ---- op7 fuzz EC ----

@@ -220,6 +220,7 @@ def header_surgery(data, start_bit, end_bit, new_bits):
         for k in range(n - 1, -1, -1):
             ins.append((val >> k) & 1)
     bits = bits[:start_bit] + ins + bits[end_bit:]
+    # byte_alignment : zeros jusqu'a l'octet (pas de trailing_one)
     while len(bits) % 8:
         bits.append(0)
     new_hdr = bytearray()
@@ -524,6 +525,8 @@ def main():
                        (3, 10): 'yuv444p10le',
                        (3, 12): 'yuv444p12le'}[(r['chroma'],
                                                 r['depth'])]
+                if r['mc'] == 0 and not r['mono']:  # v55 GBR
+                    pix = 'gbrp' if r['depth'] == 8 else 'gbrp%dle' % r['depth']
                 refy = fi_mod.ffmpeg_yuv(p, pix)
                 if r['depth'] > 8:
                     import struct as _st

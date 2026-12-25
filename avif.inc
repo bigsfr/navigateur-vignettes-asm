@@ -20,7 +20,8 @@
 ;     invalide, 9 en-tete OBU/LEB128, 10 sequence header, 11 frame
 ;     header, 12 tile group, 13 trailing bits/alignement,
 ;     14 non supporte (construction_method 2 ou inconnu).
-;   La structure info est mise a zero par AvifParse (4096 octets).
+;   La structure info est mise a zero par AvifParse (8192 octets,
+;   v55 grain : 4096..4335 parametres film grain, voir plus bas).
 ;   En cas d'erreur, les champs deja remplis restent lisibles (diagnostic).
 ;   v27 : code 3 = bornes de boites ; le champ fautif est journalise via
 ;   le diagnostic info+3864 (type fourcc brut), +3872 pos q, +3880 taille
@@ -96,9 +97,25 @@
 ;      acceptes par avif3)  3944 lf_mode_deltas[2] signes
 ; 3952 delta_lf_present 3956 delta_lf_res 3960 delta_lf_multi
 ; 3964 lf_delta_update  3968 delta_q_res   (v50 deblock)
+; 4096..4335 film grain (v55, spec 5.11.40 film_grain_params) :
+;   4096 grain_seed 4100 update_grain 4104 num_y_points
+;   4108 num_cb_points 4112 num_cr_points
+;   4116 chroma_scaling_from_luma 4120 grain_scaling_minus_8
+;   4124 ar_coeff_lag 4128 ar_coeff_shift_minus_6
+;   4132 grain_scale_shift 4136 cb_mult 4140 cb_luma_mult
+;   4144 cb_offset 4148 cr_mult 4152 cr_luma_mult 4156 cr_offset
+;   4160 overlap_flag 4164 clip_to_restricted_range
+;   4168 grain_valid (1 = parametres complets et conformes :
+;   num_y<=14, num_cb/cr<=10, x strictement croissants, 4:2:0
+;   cb/cr tous deux nuls ou non ; sinon refus propre couverture)
+;   4180 point_y_value[14] octets, 4194 point_y_scaling[14]
+;   4208 point_cb_value[10], 4218 point_cb_scaling[10]
+;   4228 point_cr_value[10], 4238 point_cr_scaling[10]
+;   4248 ar_coeffs_y_plus_128[24], 4272 ar_coeffs_cb[25],
+;   4297 ar_coeffs_cr[25] (octets bruts, -128 a l'usage)
 ; ============================================================================
 
-%define AV_INFO_SIZE 4096
+%define AV_INFO_SIZE 8192 ; v55 grain (etait 4096)
 %define AV_STATUS 0
 %define AV_MAJOR 4
 %define AV_WIDTH 8
@@ -268,6 +285,35 @@
 %define AV_ALPHA_AV1C_LEN 3984      ; q
 %define AV_ALPHA_AV1C_DEPTH 3992    ; profondeur av1C alpha
 %define AV_ALPHA_AV1C_CHROMA 3996   ; chroma av1C alpha
+; v55 film grain (zone 4096+, AV_INFO_SIZE 8192)
+%define AV_GRAIN_SEED 4096
+%define AV_GRAIN_UPDATE 4100
+%define AV_GRAIN_NUM_Y 4104
+%define AV_GRAIN_NUM_CB 4108
+%define AV_GRAIN_NUM_CR 4112
+%define AV_GRAIN_CHROMA_FROM_LUMA 4116
+%define AV_GRAIN_SCALING_M8 4120
+%define AV_GRAIN_AR_LAG 4124
+%define AV_GRAIN_AR_SHIFT_M6 4128
+%define AV_GRAIN_SCALE_SHIFT 4132
+%define AV_GRAIN_CB_MULT 4136
+%define AV_GRAIN_CB_LUMA_MULT 4140
+%define AV_GRAIN_CB_OFFSET 4144
+%define AV_GRAIN_CR_MULT 4148
+%define AV_GRAIN_CR_LUMA_MULT 4152
+%define AV_GRAIN_CR_OFFSET 4156
+%define AV_GRAIN_OVERLAP 4160
+%define AV_GRAIN_CLIP 4164
+%define AV_GRAIN_VALID 4168
+%define AV_GRAIN_Y_VAL 4180
+%define AV_GRAIN_Y_SCALE 4194
+%define AV_GRAIN_CB_VAL 4208
+%define AV_GRAIN_CB_SCALE 4218
+%define AV_GRAIN_CR_VAL 4228
+%define AV_GRAIN_CR_SCALE 4238
+%define AV_GRAIN_AR_Y 4248
+%define AV_GRAIN_AR_CB 4272
+%define AV_GRAIN_AR_CR 4297
 
 ; Macros bit-reader : r12 = info dans toutes les fonctions de parsing OBU.
 %macro AVF 1
@@ -2810,6 +2856,15 @@ AvLr:
     ret
 
 ; AvFilmGrain(rcx=showable) ; br initialise
+; v55 : parametres complets stockes dans info+4096 (voir en-tete),
+; validation de conformite (spec 6.8.20) -> AV_GRAIN_VALID. Les
+; bits sont toujours consommes exactement comme la syntaxe, meme
+; si les parametres sont non conformes (refus propre en couverture,
+; jamais de division par zero dans la LUT ni de debordement de
+; stockage : points au-dela de 14/10 lus mais non stockes).
+; Locaux : -8 showable -16 num_y -24 i -32 chroma_from_luma
+; -40 num_cb -48 num_cr -56 lag -64 numPosLuma -72 numPosChroma
+; -80 valid -88 prev_x -96 x courant
 AvFilmGrain:
     push rbp
     mov rbp,rsp
@@ -2825,25 +2880,51 @@ AvFilmGrain:
     AVFS AV_APPLY_GRAIN,1
     cmp eax,0
     je .done
-    AVF 16                      ; grain_seed
+    AVFS AV_GRAIN_SEED,16
+    mov dword [r12+AV_GRAIN_UPDATE],1
     cmp dword [r12+AV_FRAME_TYPE],1
-    jne .update1
-    AVF 1
+    jne .points
+    AVFS AV_GRAIN_UPDATE,1
     test eax,eax
     jnz .points
-    AVF 3
-    jmp .done
-.update1:
+    AVF 3                       ; film_grain_params_ref_idx : parametres
+    jmp .done                   ; d'une frame de reference, non
+                                ; disponibles (intra seul accepte) :
+                                ; grain_valid reste 0 -> refus propre
 .points:
+    mov qword [rbp-80],1        ; valid
     AVF 4
     mov [rbp-16],rax            ; num_y_points
+    mov [r12+AV_GRAIN_NUM_Y],eax
+    cmp rax,14
+    jbe .yok
+    mov qword [rbp-80],0
+.yok:
     mov qword [rbp-24],0
+    mov qword [rbp-88],-1       ; prev_x
 .yloop:
     mov rax,[rbp-24]
     cmp rax,[rbp-16]
     jae .chromaflag
     AVF 8
+    mov [rbp-96],rax
+    cmp rax,[rbp-88]
+    jg .yinc
+    mov qword [rbp-80],0        ; x non strictement croissant
+.yinc:
+    mov rax,[rbp-96]
+    mov [rbp-88],rax
+    cmp qword [rbp-24],14
+    jae .yscale
+    mov rcx,[rbp-24]
+    mov [r12+AV_GRAIN_Y_VAL+rcx],al
+.yscale:
     AVF 8
+    cmp qword [rbp-24],14
+    jae .ynext
+    mov rcx,[rbp-24]
+    mov [r12+AV_GRAIN_Y_SCALE+rcx],al
+.ynext:
     inc qword [rbp-24]
     jmp .yloop
 .chromaflag:
@@ -2852,6 +2933,7 @@ AvFilmGrain:
     jne .cbpoints
     AVF 1
     mov [rbp-32],rax
+    mov [r12+AV_GRAIN_CHROMA_FROM_LUMA],eax
 .cbpoints:
     mov qword [rbp-40],0        ; num_cb_points
     mov qword [rbp-48],0        ; num_cr_points
@@ -2868,30 +2950,97 @@ AvFilmGrain:
 .readcb:
     AVF 4
     mov [rbp-40],rax
+    mov [r12+AV_GRAIN_NUM_CB],eax
+    cmp rax,10
+    jbe .cbok
+    mov qword [rbp-80],0
+.cbok:
     mov qword [rbp-24],0
+    mov qword [rbp-88],-1
 .cbloop:
     mov rax,[rbp-24]
     cmp rax,[rbp-40]
     jae .readcr
     AVF 8
+    mov [rbp-96],rax
+    cmp rax,[rbp-88]
+    jg .cbinc
+    mov qword [rbp-80],0
+.cbinc:
+    mov rax,[rbp-96]
+    mov [rbp-88],rax
+    cmp qword [rbp-24],10
+    jae .cbscale
+    mov rcx,[rbp-24]
+    mov [r12+AV_GRAIN_CB_VAL+rcx],al
+.cbscale:
     AVF 8
+    cmp qword [rbp-24],10
+    jae .cbnext
+    mov rcx,[rbp-24]
+    mov [r12+AV_GRAIN_CB_SCALE+rcx],al
+.cbnext:
     inc qword [rbp-24]
     jmp .cbloop
 .readcr:
     AVF 4
     mov [rbp-48],rax
+    mov [r12+AV_GRAIN_NUM_CR],eax
+    cmp rax,10
+    jbe .crok
+    mov qword [rbp-80],0
+.crok:
     mov qword [rbp-24],0
+    mov qword [rbp-88],-1
 .crloop:
     mov rax,[rbp-24]
     cmp rax,[rbp-48]
     jae .scaling
     AVF 8
+    mov [rbp-96],rax
+    cmp rax,[rbp-88]
+    jg .crinc
+    mov qword [rbp-80],0
+.crinc:
+    mov rax,[rbp-96]
+    mov [rbp-88],rax
+    cmp qword [rbp-24],10
+    jae .crscale
+    mov rcx,[rbp-24]
+    mov [r12+AV_GRAIN_CR_VAL+rcx],al
+.crscale:
     AVF 8
+    cmp qword [rbp-24],10
+    jae .crnext
+    mov rcx,[rbp-24]
+    mov [r12+AV_GRAIN_CR_SCALE+rcx],al
+.crnext:
     inc qword [rbp-24]
     jmp .crloop
 .scaling:
-    AVF 2                       ; grain_scaling_minus_8
-    AVF 2                       ; ar_coeff_lag
+    ; 4:2:0 : num_cb et num_cr tous deux nuls ou tous deux non
+    ; nuls (spec 6.8.20), hors chroma_scaling_from_luma/mono.
+    cmp dword [r12+AV_MONO],0
+    jne .scaling2
+    cmp qword [rbp-32],0
+    jne .scaling2
+    cmp dword [r12+AV_SUBSX],0
+    je .scaling2
+    cmp dword [r12+AV_SUBSY],0
+    je .scaling2
+    cmp qword [rbp-40],0
+    je .cbzero
+    cmp qword [rbp-48],0
+    jne .scaling2
+    mov qword [rbp-80],0
+    jmp .scaling2
+.cbzero:
+    cmp qword [rbp-48],0
+    je .scaling2
+    mov qword [rbp-80],0
+.scaling2:
+    AVFS AV_GRAIN_SCALING_M8,2  ; grain_scaling_minus_8
+    AVFS AV_GRAIN_AR_LAG,2      ; ar_coeff_lag
     mov [rbp-56],rax
     lea rax,[rax*2]
     mov rcx,[rbp-56]
@@ -2908,6 +3057,8 @@ AvFilmGrain:
     cmp rax,[rbp-64]
     jae .ar_cb
     AVF 8
+    mov rcx,[rbp-24]            ; <= 23 (lag <= 3)
+    mov [r12+AV_GRAIN_AR_Y+rcx],al
     inc qword [rbp-24]
     jmp .ar_y_loop
 .poschroma_eq:
@@ -2925,6 +3076,8 @@ AvFilmGrain:
     cmp rax,[rbp-72]
     jae .ar_cr
     AVF 8
+    mov rcx,[rbp-24]            ; <= 24
+    mov [r12+AV_GRAIN_AR_CB+rcx],al
     inc qword [rbp-24]
     jmp .ar_cb_loop
 .ar_cr:
@@ -2939,25 +3092,29 @@ AvFilmGrain:
     cmp rax,[rbp-72]
     jae .shifts
     AVF 8
+    mov rcx,[rbp-24]
+    mov [r12+AV_GRAIN_AR_CR+rcx],al
     inc qword [rbp-24]
     jmp .ar_cr_loop
 .shifts:
-    AVF 2
-    AVF 2
+    AVFS AV_GRAIN_AR_SHIFT_M6,2
+    AVFS AV_GRAIN_SCALE_SHIFT,2
     cmp qword [rbp-40],0
     je .crmult
-    AVF 8
-    AVF 8
-    AVF 9
+    AVFS AV_GRAIN_CB_MULT,8
+    AVFS AV_GRAIN_CB_LUMA_MULT,8
+    AVFS AV_GRAIN_CB_OFFSET,9
 .crmult:
     cmp qword [rbp-48],0
     je .flags
-    AVF 8
-    AVF 8
-    AVF 9
+    AVFS AV_GRAIN_CR_MULT,8
+    AVFS AV_GRAIN_CR_LUMA_MULT,8
+    AVFS AV_GRAIN_CR_OFFSET,9
 .flags:
-    AVF 1
-    AVF 1
+    AVFS AV_GRAIN_OVERLAP,1
+    AVFS AV_GRAIN_CLIP,1
+    mov rax,[rbp-80]
+    mov [r12+AV_GRAIN_VALID],eax
 .done:
     leave
     ret
@@ -4267,7 +4424,7 @@ AvifParse:
 ; AvifParseAlpha(rcx=buf, rdx=len, r8=info primaire, r9=info alpha)
 ; -> eax 0 ok, 1 arguments/pas d'alpha, 6 extents alpha absents/hors
 ; bornes, sinon code AvParseObus (9/10/11/12/13/33). v51 chantier C.
-; Remplit info alpha (4096 o, memes defauts que AvifParse) avec les
+; Remplit info alpha (8192 o, memes defauts que AvifParse) avec les
 ; parametres OBU de l'item alpha : item_off/len = alpha_off/len du
 ; primaire (extraction contigue deja verifiee par iloc, idat resolu),
 ; ispe alpha, configOBUs av1C alpha en repli sequence. alpha_id=0

@@ -307,11 +307,15 @@ def expected_mask(info):
     d = lambda off: struct.unpack('<i', info[off:off + 4])[0]
     m = 0
     if d(16) not in (8, 10, 12): m |= 1
-    # v51 fusion : mono/420/422/444 selon profil, GBR (mc=0 non
-    # mono) et 440 bloques (offsets info : chroma 20, profil 24,
-    # mono 160, mc 172)
+    # v51 fusion + v55 GBR : mono/420/422/444 selon profil, 440
+    # bloque ; mc=0 non mono bloque sauf forme conforme cp=1/tc=13/
+    # plein/444 (offsets : chroma 20, profil 24, subsx 152, subsy
+    # 156, mono 160, cp 164, tc 168, mc 172, full 176)
     chroma, prof, mono, mc, depth = d(20), d(24), d(160), d(172), d(16)
-    if prof > 2 or (not mono and mc == 0):
+    gbr_ok = (not mono and mc == 0 and d(164) == 1 and d(168) == 13
+              and d(176) == 1 and d(152) == 0 and d(156) == 0
+              and chroma == 3)
+    if prof > 2 or (not mono and mc == 0 and not gbr_ok):
         m |= 2
     elif mono:
         if prof == 1: m |= 2
@@ -327,26 +331,27 @@ def expected_mask(info):
     # v51 : multi-tuiles <=32 accepte ; bit 8 si hors bornes/localisees
     if not (1 <= d(112) <= 64) or not (1 <= d(116) <= 64) or d(112) * d(116) > 32 or d(376) != d(112) * d(116): m |= 8
     if d(108) != 8: m |= 16
-    if d(280) != 0: m |= 32
+    # v55 : grain conforme accepte, bit 32 si apply sans grain_valid
+    if d(280) != 0 and d(4168) == 0: m |= 32
     if d(284) != 0: m |= 64
     # v50 : CDEF accepte, bit 128 jamais pose
     # v51 : loop restoration acceptee, bit 256 jamais pose
     # v50 : deblock accepte, bit 512 jamais pose
     # v51 : delta_q/delta_lf acceptes, bit 131072 jamais pose
-    if d(144) != 0: m |= 1024
+    # v55 : SCT palette accepte, bit 1024 jamais pose
     # v51 : alpha compose par wrapper, bit 2048 jamais pose
     if d(532) != 0: m |= 4096
     if d(96) != d(88) or d(100) != d(92): m |= 8192
     if not (1 <= d(88) <= 16384) or not (1 <= d(92) <= 16384): m |= 16384
     # v49: filter-intra+edge acceptes, bit 32768 jamais pose
-    if d(232) != 0: m |= 65536
+    # v55 : intra block copy accepte, bit 65536 jamais pose
     return m
 
 BLK = [(1, 'depth'), (2, 'chroma'), (4, 'non-key'), (8, 'tuiles hors bornes'),
-       (16, 'superres'), (32, 'grain'), (64, 'seg'), (128, 'CDEF (v50 accepte)'),
-       (256, 'restoration (v51 accepte)'), (512, 'deblock (v50 accepte)'), (1024, 'SCT'),
+       (16, 'superres'), (32, 'grain non conforme (v55 accepte si conforme)'), (64, 'seg'), (128, 'CDEF (v50 accepte)'),
+       (256, 'restoration (v51 accepte)'), (512, 'deblock (v50 accepte)'), (1024, 'SCT (v55 accepte)'),
        (2048, 'alpha (v51 compose)'), (4096, 'qmatrix'), (8192, 'resize'),
-       (16384, 'dims'), (32768, 'filter-intra/edge (v49 accepte)'), (65536, 'intrabc'),
+       (16384, 'dims'), (32768, 'filter-intra/edge (v49 accepte)'), (65536, 'intrabc (v55 accepte)'),
        (131072, 'delta-lf (v51 accepte)')]
 
 def test_coverage():
@@ -359,7 +364,7 @@ def test_coverage():
         data = open(os.path.join(CORPUS, f), 'rb').read()
         out = run(struct.pack('<I', 6) + data)
         status, mask = struct.unpack('<II', out[:8])
-        info = out[8:8 + 4096]
+        info = out[8:8 + 8192]
         assert mask == expected_mask(info), f'{f} masque {mask}'
         if f in real:
             names = [n for b, n in BLK if mask & b]
@@ -399,7 +404,7 @@ def test_fuzz():
             if data:
                 data[RNG.randrange(len(data))] = RNG.randrange(256)
         out = run(struct.pack('<I', 6) + bytes(data))
-        assert len(out) == 8 + 4096
+        assert len(out) == 8 + 8192
     print('fuzz : 500 tuiles entropie + 300 mutations corpus, aucun crash')
 
 if __name__ == '__main__':

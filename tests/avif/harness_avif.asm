@@ -1,6 +1,6 @@
 ; Harnais de test Linux du parseur AVIF phase 1 (avif.inc).
 ; Usage : harness_avif <entree.avif> <sortie.bin>
-; Sortie : en-tete 16 o (status q, is_avif q), structure info 4096 o,
+; Sortie : en-tete 16 o (status q, is_avif q), structure info 8192 o (dump tronque 4096, compat tests v26),
 ; puis octets de l'item primaire (si bornes valides), puis octets de
 ; l'item alpha (si bornes valides). Code retour 0 si E/S ok (le statut
 ; du parseur est dans le fichier), 1 si erreur E/S. Un crash (signal)
@@ -10,7 +10,7 @@ default rel
 section .bss
 alignb 64
 inbuf resb 67108864
-info resb 4096
+info resb 8192
 hdr resb 16
 section .text
 global _start

@@ -4,14 +4,20 @@
 ; prouvees : chroma 4:2:2/4:4:4 et profondeurs 10/12 bits (plans
 ; internes et sorties en uint16 natif, strides en echantillons),
 ; loop restoration 7.17 + delta_q/delta_lf, multi-tuiles/SB128/
-; lossless ; alpha compose par le wrapper main.asm).
+; lossless ; alpha compose par le wrapper main.asm ; + v55
+; fusion SCT palette/intrabc + film grain synthesis 7.18 en
+; sortie apres restoration et crop + matrice identite GBR).
 ; 100% assembleur x64 NASM, aucune librairie. A inclure APRES avif.inc,
 ; avif2.inc et av1_tables.inc (tables normatives spec AV1 generees).
 ;
-; Sous-ensemble vise v51 (refus propre code 1 hors sous-ensemble,
-; jamais de faux pixel) : profils 0/1/2, 8/10/12 bits, mono/4:2:0/
-; 4:2:2/4:4:4 selon combinaisons de profil valides (4:4:0 et matrice
-; identite GBR refuses), superbloc 64 ou 128, multi-tuiles <= 32
+; Sous-ensemble vise v51+v55 SCT/grain/GBR (refus code 1 hors
+; sous-ensemble, jamais de faux pixel) : profils 0/1/2, 8/10/12
+; bits, mono/4:2:0/4:2:2/4:4:4 selon combinaisons de profil
+; valides (4:4:0 refuse ; matrice identite GBR acceptee seulement
+; cp=1/tc=13/mc=0/plein/4:4:4 non mono, donc profil 1 8/10 bits
+; ou profil 2 12 bits ; plans decodes tels quels dans l'ordre
+; AV1 G,B,R, conversion BGRA dans avif2.inc Av1YuvToBgra16),
+; superbloc 64 ou 128, multi-tuiles <= 32
 ; (CDF/contextes/disponibilites reinitialises par tuile, deblock/
 ; CDEF/restoration frame-wide comme en mono-tuile),
 ; keyframe intra primary_ref=7, deblocking loop filter, CDEF ET
@@ -34,7 +40,13 @@
 ; filter-intra ET intra-edge-filter acceptes (v49 :
 ; enable_filter_intra 0/1 syntaxe par bloc 5.11.24 + prediction
 ; recursive 7.11.2.3 ; enable_intra_edge_filter 0/1, voir ci-dessous),
-; pas de segmentation/qmatrix/SCT/intrabc/palette/superres/grain,
+; film grain 7.18 accepte si parametres conformes (voir fin de
+; fichier) ; SCT accepte (v55 : palette intra 5.11.46/49 +
+; prediction 7.11.2.6, intra block copy use_intrabc + pile DV
+; 7.10.2 + assign_mv/read_mv + prediction copie bilineaire
+; 7.11.3 + var-tx/transform_tree + tx types inter ;
+; allow_intrabc => loop filter/CDEF/LR/delta_lf inactifs spec
+; frame header), pas de segmentation/qmatrix/superres,
 ; lossless accepte (coded_lossless, tx only-4x4, WHT 4x4 clamp
 ; Max(BitDepth+6,16), pas de read_cdef ni tx-type, CfL seulement si
 ; get_plane_residual_size(MiSize,1)==BLOCK_4X4 spec 8.3.2),
@@ -68,6 +80,15 @@
 ;  [16, sb_r_mi, sb_c_mi, CurrentQIndex, DeltaLF[0..3]].
 ; Trace type 17 (rectangle LR filtre, v51) : [17, plane, x, y, w, h,
 ;  rtype, unitRow<<16|unitCol].
+; Trace type 18 (bloc palette, v55) : [18,row,col,MiSize,
+;  PaletteSizeY, PaletteSizeUV, skip, TxSize].
+; Trace type 19 (bloc intrabc, v55) : [19,row,col,MiSize,
+;  DV ligne (1/8 px), DV colonne, skip, TxSize].
+; Trace type 20 (film grain applique, v55 ; 18 pris par palette
+; SCT a la fusion) : [20, grain_seed,
+; num_y|num_cb<<8|num_cr<<16|chroma_from_luma<<24,
+; lag|grain_scaling_minus_8<<8|ar_shift_minus_6<<16|
+; grain_scale_shift<<24, overlap|clip<<8, w, h, 0].
 ; Trace type 9 (edge actif, angle != 90/180, par tx directionnel) :
 ; [9, plane|w<<8|h<<16|mode<<24, pAngle, filterType, strengthAbove
 ;  (-1 si pas de bord above), strengthLeft (-1 si pas de bord left),
@@ -76,7 +97,7 @@
 ;
 ; Av1TileDecode(rcx=params) -> eax 0 ok, 1 non supporte, 2 corrompu,
 ;                               3 arguments/workspace insuffisant
-; params : +0 info q (AvifParse, 4096 o), +8 fichier q, +16 fichier_len q,
+; params : +0 info q (AvifParse, 8192 o), +8 fichier q, +16 fichier_len q,
 ;   +24 work q, +32 work_len q, +40 out_y q, +48 out_u q, +56 out_v q
 ;   (plans crops contigus uint16 natifs, strides en echantillons
 ;   w / (subx?ceil(w/2):w)), +64 trace q ou 0,
@@ -257,7 +278,32 @@
 %define ST_LR_ENDY   1024       ; PlaneEndY
 %define ST_LR_RTYPE  1028
 %define ST_LR_UNITPTR 1032      ; q unite courante (32 o)
-%define ST_STATE_SIZE 1152        ; v51 fusion (etat jusqu'a 1039)
+; v55 SCT : palette + intra block copy (etat 1040..1391)
+%define ST_ALLOW_SCT 1040       ; allow_screen_content_tools
+%define ST_ALLOW_IBC 1044       ; allow_intrabc
+%define ST_IS_INTER  1048       ; is_inter bloc courant (use_intrabc)
+%define ST_PALY      1052       ; PaletteSizeY 0/2..8
+%define ST_PALUV     1056       ; PaletteSizeUV 0/2..8
+%define ST_DV_R      1060       ; DV ligne signe (1/8 px, multiple 8)
+%define ST_DV_C      1064       ; DV colonne signe
+%define ST_PALCOL_Y  1068       ; palette_colors_y[8] dwords (triees)
+%define ST_PALCOL_U  1100       ; palette_colors_u[8] (triees)
+%define ST_PALCOL_V  1132       ; palette_colors_v[8] (non triees)
+%define ST_PALCACHE  1164       ; PaletteCache[16] dwords
+%define ST_COLORORD  1228       ; ColorOrder[8] octets
+%define ST_SCORES    1236       ; scores[8] octets (contexte palette)
+%define ST_MVSTACK   1244       ; RefStackMv[8][2] dwords (ligne,col)
+%define ST_MVWEIGHT  1308       ; WeightStack[8] dwords
+%define ST_NUMMV     1340       ; NumMvFound
+%define ST_FOUNDM    1344       ; FoundMatch (pile DV)
+%define ST_NUMNEAR   1348       ; numNearest
+%define ST_PALMAPY   1352       ; q ColorMapY 64x64 octets (workspace)
+%define ST_PALMAPUV  1360       ; q ColorMapUV 64x64
+%define ST_IBCTMP    1368       ; q intermediaire IBC int32 129x128
+%define ST_SCTARR    1376       ; q tableaux MI SCT (43 o/MI, voir A3SctPtr)
+%define ST_SCT_MIN   1384       ; mi_cols*mi_rows (cache layout SCT)
+%define ST_GRAIN_TMP 1392       ; q workspace film grain (v55, 0 si absent ; fusion SCT)
+%define ST_STATE_SIZE 1408        ; v55 SCT+grain (etat jusqu'a 1399)
 
 ; lire un symbole : %1 offset CDF copie, %2 index ligne (reg), %3 longueur ligne
 %macro A3SYM 3
@@ -409,6 +455,22 @@ A3CopyCdfs:
     A3COPYCDF USEWIENER,0
     A3COPYCDF USESGR,0
     A3COPYCDF RESTYPE,0
+    A3COPYCDF PALYMODE,0        ; v55 SCT palette/intrabc/MV/inter-tx
+    A3COPYCDF PALUVMODE,0
+    A3COPYCDF PALYSIZE,0
+    A3COPYCDF PALUVSIZE,0
+    A3COPYCDF PALYCOL,0
+    A3COPYCDF PALUVCOL,0
+    A3COPYCDF INTRABC,0
+    A3COPYCDF MVJOINT,0
+    A3COPYCDF MVSIGN,0
+    A3COPYCDF MVCLASS,0
+    A3COPYCDF MVCLASS0BIT,0
+    A3COPYCDF MVBIT,0
+    A3COPYCDF ITXT1,0
+    A3COPYCDF ITXT2,0
+    A3COPYCDF ITXT3,0
+    A3COPYCDF TXFMSPLIT,0
     ret
 
 ; A3ClearTileContexts : clear_above/left_context de la tuile courante
@@ -566,6 +628,34 @@ Av1TileDecode:
     test eax,eax
     jnz .unsupported            ; v51 fusion : tout le sous-ensemble accepte
 .covok:
+    ; v55 grain : revalidation defensive des parametres stockes
+    ; (info fabriquee hors parseur, fuzz) avant tout pixel.
+    mov rbp,[r12+ST_INFO]
+    cmp dword [rbp+AV_APPLY_GRAIN],0
+    je .grainok
+    cmp dword [rbp+AV_GRAIN_VALID],0
+    je .unsupported
+    cmp dword [rbp+AV_GRAIN_NUM_Y],14
+    ja .unsupported
+    cmp dword [rbp+AV_GRAIN_NUM_CB],10
+    ja .unsupported
+    cmp dword [rbp+AV_GRAIN_NUM_CR],10
+    ja .unsupported
+    cmp dword [rbp+AV_GRAIN_AR_LAG],3
+    ja .unsupported
+    cmp dword [rbp+AV_GRAIN_SCALING_M8],3
+    ja .unsupported
+    cmp dword [rbp+AV_GRAIN_AR_SHIFT_M6],3
+    ja .unsupported
+    cmp dword [rbp+AV_GRAIN_SCALE_SHIFT],3
+    ja .unsupported
+    cmp dword [rbp+AV_GRAIN_CHROMA_FROM_LUMA],1
+    ja .unsupported
+    cmp dword [rbp+AV_GRAIN_OVERLAP],1
+    ja .unsupported
+    cmp dword [rbp+AV_GRAIN_CLIP],1
+    ja .unsupported
+.grainok:
     mov rbp,[r12+ST_INFO]
     mov eax,[rbp+AV_FILTER_INTRA_BITS]
     shr eax,1
@@ -585,7 +675,20 @@ Av1TileDecode:
     cmp dword [rbp+AV_MONO],0
     jne .mcok                   ; mono (dont alpha) : mc sans objet
     cmp dword [rbp+AV_MC],0
-    je .unsupported             ; matrice identite GBR : refuse (v51)
+    jne .mcok
+    ; v55 GBR conforme seulement (defense apres Avif2Coverage) :
+    ; cp=1, tc=13, plein range, subsampling 0/0. Le controle
+    ; profil/profondeur/chroma ci-dessous borne les combinaisons.
+    cmp dword [rbp+AV_CP],1
+    jne .unsupported
+    cmp dword [rbp+AV_TC],13
+    jne .unsupported
+    cmp dword [rbp+AV_FULL_RANGE],1
+    jne .unsupported
+    cmp dword [rbp+AV_SUBSX],0
+    jne .unsupported
+    cmp dword [rbp+AV_SUBSY],0
+    jne .unsupported
 .mcok:
     ; combinaison profil/profondeur/chroma valide (spec annexe A) :
     ; p0 : 8/10 mono/420 ; p1 : 8/10 444 ; p2 : mono, 422 8/10/12,
@@ -741,6 +844,27 @@ Av1TileDecode:
     mov eax,[rbp+AV_FILTER_INTRA_BITS]
     and eax,1                   ; enable_filter_intra : accepte
     mov [r12+ST_ENABLEFI],eax
+    ; v55 SCT : flags relus + bornes defensives
+    mov eax,[rbp+AV_ALLOW_SCT]
+    cmp eax,1
+    ja .unsupported
+    mov [r12+ST_ALLOW_SCT],eax
+    mov eax,[rbp+AV_ALLOW_INTRABC]
+    cmp eax,1
+    ja .unsupported
+    mov [r12+ST_ALLOW_IBC],eax
+    cmp eax,0
+    je .sctok
+    cmp dword [r12+ST_ALLOW_SCT],0
+    je .unsupported             ; intrabc sans SCT : incoherent spec
+    ; allow_intrabc : loop filter/CDEF/LR/delta_lf inactifs (spec
+    ; frame header ; parseur avif.inc deja, garde dure ici)
+    mov dword [r12+ST_CDEF_EN],0
+    mov dword [r12+ST_LR_FTYPE],0
+    mov dword [r12+ST_LR_FTYPE+4],0
+    mov dword [r12+ST_LR_FTYPE+8],0
+    mov dword [r12+ST_DLF_PRESENT],0
+.sctok:
     cmp dword [r12+ST_LOSSLESS],0
     je .txlossy
     cmp dword [rbp+AV_TX_MODE],0    ; lossless : TX_MODE_ONLY_4X4 force spec
@@ -1020,6 +1144,13 @@ Av1TileDecode:
     inc ecx
     jmp .lflev
 .lflevdone:
+    cmp dword [r12+ST_ALLOW_IBC],0
+    je .lflevok
+    mov dword [r12+ST_LF_LEVEL],0   ; v55 : deblock inactif si intrabc
+    mov dword [r12+ST_LF_LEVEL+4],0
+    mov dword [r12+ST_LF_LEVEL+8],0
+    mov dword [r12+ST_LF_LEVEL+12],0
+.lflevok:
     mov eax,[rbp+AV_LF_SHARPNESS]
     mov [r12+ST_LF_SHARP],eax
     mov eax,[rbp+AV_LF_DELTA_ENABLED]
@@ -1193,6 +1324,56 @@ Av1TileDecode:
     and r13,-16
     mov [r12+ST_LR_TMP],r13
     add r13,131072
+    ; v55 film grain : workspace alloue seulement si apply_grain.
+    ; Layout (voir A3FilmGrain) : templates 3*73*82 int16 + LUT
+    ; 3*256 + 2 jeux de stripes (34 lignes, stride w+96 luma,
+    ; cw+96 chroma, int16) + marge. cw = subx ? ceil(w/2) : w
+    ; (mono : w, buffers chroma alloues mais inutilises).
+    mov qword [r12+ST_GRAIN_TMP],0
+    mov rax,[r12+ST_INFO]
+    cmp dword [rax+AV_APPLY_GRAIN],0
+    je .nograinws
+    add r13,15
+    and r13,-16
+    mov [r12+ST_GRAIN_TMP],r13
+    mov eax,[r12+ST_W]
+    add eax,96                  ; strideY echantillons
+    lea rax,[rax*2]             ; octets/ligne
+    imul rax,34                 ; stripe Y
+    mov ecx,[r12+ST_W]          ; cw
+    cmp dword [r12+ST_MONO],0
+    jne .graincw
+    cmp dword [r12+ST_SUBX],0
+    je .graincw
+    inc ecx
+    shr ecx,1
+.graincw:
+    add ecx,96                  ; strideC
+    lea rcx,[rcx*2]
+    imul rcx,34                 ; stripe chroma
+    lea rax,[rax+rcx*2]         ; un jeu Y+Cb+Cr
+    lea rax,[rax*2]             ; prev + courant
+    add rax,36688+64            ; templates + LUT + marge
+    add r13,rax
+.nograinws:
+    ; v55 SCT : tableaux MI palette/is_inter/DV (43 o/MI, layout
+    ; A3SctPtr), cartes d'indices palette 64x64, intermediaire
+    ; prediction IBC int32 129 lignes x 128. Alloue toujours.
+    mov eax,[r12+ST_MI_COLS]
+    imul eax,[r12+ST_MI_ROWS]
+    mov [r12+ST_SCT_MIN],eax
+    mov [r12+ST_SCTARR],r13
+    mov eax,[r12+ST_SCT_MIN]
+    imul rax,43
+    add r13,rax
+    add r13,15
+    and r13,-16
+    mov [r12+ST_PALMAPY],r13
+    add r13,4096
+    mov [r12+ST_PALMAPUV],r13
+    add r13,4096
+    mov [r12+ST_IBCTMP],r13
+    add r13,129*128*4
     ; controle taille workspace
     mov rax,r13
     sub rax,r12
@@ -1373,11 +1554,11 @@ Av1TileDecode:
     jmp .cropy
 .cropydone:
     cmp dword [r12+ST_MONO],0
-    jne .ok
+    jne .grain
     mov r15d,1                  ; plan 1 puis 2
 .cropc:
     cmp r15d,3
-    jae .ok
+    jae .grain
     mov rsi,[r12+ST_PLANE1]
     mov rdi,[r12+ST_OUTU]
     cmp r15d,1
@@ -1418,6 +1599,14 @@ Av1TileDecode:
 .cropcnext:
     inc r15d
     jmp .cropc
+.grain:
+    ; v55 : film grain synthesis 7.18 sur les plans crops (sortie,
+    ; apres deblock/CDEF/restoration, avant conversion BGRA du
+    ; wrapper). No-op si apply_grain=0.
+    mov rax,[r12+ST_INFO]
+    cmp dword [rax+AV_APPLY_GRAIN],0
+    je .ok
+    call A3FilmGrain
 .ok:
     mov eax,[r12+ST_TRACELEN]
     mov [rbx+P_TRACELEN],eax
@@ -2069,6 +2258,7 @@ A3DecodeBlock:
     mov dword [r12+ST_AVAILLC],0
 .avc_done:
     call A3ModeInfo
+    call A3PaletteTokens        ; v55 : palette_tokens (5.11.49)
     call A3ReadBlockTxSize
     cmp dword [r12+ST_SKIP],0
     je .noskip
@@ -2147,6 +2337,34 @@ A3DecodeBlock:
     xor r11d,r11d
     call A3Trace8
 .trdone:
+    cmp dword [r12+ST_PALY],0   ; v55 trace 18 bloc palette
+    jne .trpal
+    cmp dword [r12+ST_PALUV],0
+    je .trpaldone
+.trpal:
+    mov edi,18
+    mov esi,[r12+ST_MI_ROW]
+    mov edx,[r12+ST_MI_COL]
+    mov ecx,[r12+ST_MI_SIZE]
+    mov r8d,[r12+ST_PALY]
+    mov r9d,[r12+ST_PALUV]
+    mov r10d,[r12+ST_SKIP]
+    mov r11d,[r12+ST_TXSIZE]
+    call A3Trace8
+.trpaldone:
+    cmp dword [r12+ST_IS_INTER],0
+    je .noibc
+    mov edi,19                  ; v55 trace 19 bloc intrabc
+    mov esi,[r12+ST_MI_ROW]
+    mov edx,[r12+ST_MI_COL]
+    mov ecx,[r12+ST_MI_SIZE]
+    mov r8d,[r12+ST_DV_R]
+    mov r9d,[r12+ST_DV_C]
+    mov r10d,[r12+ST_SKIP]
+    mov r11d,[r12+ST_TXSIZE]
+    call A3Trace8
+    call A3IbcPredict           ; compute_prediction (7.11.3)
+.noibc:
     call A3Residual
     ; stocker skip/txsize/misize par MI
     xor r15d,r15d
@@ -2207,6 +2425,72 @@ A3DecodeBlock:
     mov [rax+2],cl
     mov ecx,[r12+ST_DELTA_LF+12]
     mov [rax+3],cl
+    ; v55 SCT : PaletteSizes/Colors, IsInters, Mvs par MI
+    ; (spec decode_block, apres residual)
+    mov ecx,0
+    mov edx,[r12+ST_MI_ROW]
+    add edx,r15d
+    mov r8d,[r12+ST_MI_COL]
+    add r8d,ebx
+    call A3SctPtr
+    mov ecx,[r12+ST_PALY]
+    mov [rax],cl
+    mov ecx,1
+    mov edx,[r12+ST_MI_ROW]
+    add edx,r15d
+    mov r8d,[r12+ST_MI_COL]
+    add r8d,ebx
+    call A3SctPtr
+    mov ecx,[r12+ST_PALUV]
+    mov [rax],cl
+    mov ecx,4
+    mov edx,[r12+ST_MI_ROW]
+    add edx,r15d
+    mov r8d,[r12+ST_MI_COL]
+    add r8d,ebx
+    call A3SctPtr
+    mov ecx,[r12+ST_IS_INTER]
+    mov [rax],cl
+    mov ecx,2                   ; couleurs Y (uint16 x PaletteSizeY)
+    mov edx,[r12+ST_MI_ROW]
+    add edx,r15d
+    mov r8d,[r12+ST_MI_COL]
+    add r8d,ebx
+    call A3SctPtr
+    xor ecx,ecx
+.st_paly:
+    cmp ecx,[r12+ST_PALY]
+    jae .st_paly_done
+    mov edx,[r12+ST_PALCOL_Y+rcx*4]
+    mov [rax+rcx*2],dx
+    inc ecx
+    jmp .st_paly
+.st_paly_done:
+    mov ecx,3                   ; couleurs U (cache chroma, pas V)
+    mov edx,[r12+ST_MI_ROW]
+    add edx,r15d
+    mov r8d,[r12+ST_MI_COL]
+    add r8d,ebx
+    call A3SctPtr
+    xor ecx,ecx
+.st_palu:
+    cmp ecx,[r12+ST_PALUV]
+    jae .st_palu_done
+    mov edx,[r12+ST_PALCOL_U+rcx*4]
+    mov [rax+rcx*2],dx
+    inc ecx
+    jmp .st_palu
+.st_palu_done:
+    mov ecx,5                   ; DV (2 int32)
+    mov edx,[r12+ST_MI_ROW]
+    add edx,r15d
+    mov r8d,[r12+ST_MI_COL]
+    add r8d,ebx
+    call A3SctPtr
+    mov ecx,[r12+ST_DV_R]
+    mov [rax],ecx
+    mov ecx,[r12+ST_DV_C]
+    mov [rax+4],ecx
 .st_skip:
     inc ebx
     jmp .st_x
@@ -2226,6 +2510,11 @@ A3ModeInfo:
     push rbx
     push r13
     push r14
+    mov dword [r12+ST_IS_INTER],0   ; v55 SCT : etat bloc courant
+    mov dword [r12+ST_PALY],0
+    mov dword [r12+ST_PALUV],0
+    mov dword [r12+ST_DV_R],0
+    mov dword [r12+ST_DV_C],0
     ; skip ctx
     xor ebx,ebx
     cmp dword [r12+ST_AVAILU],0
@@ -2254,6 +2543,25 @@ A3ModeInfo:
     call A3ReadDeltas           ; v51 : read_delta_qindex + read_delta_lf
                                 ; (spec 5.11.10 ordre : cdef, delta_q,
                                 ; delta_lf, puis ReadDeltas=0)
+    ; v55 : use_intrabc (spec intra_frame_mode_info 5.11.10)
+    cmp dword [r12+ST_ALLOW_IBC],0
+    je .intra
+    A3SYM A3_CDFOFF_INTRABC,0,3
+    test eax,eax
+    jz .intra
+    mov dword [r12+ST_IS_INTER],1
+    mov dword [r12+ST_YMODE],0  ; DC_PRED, palette 0, pas filter-intra
+    mov dword [r12+ST_UVMODE],0
+    mov dword [r12+ST_ANGLEY],0
+    mov dword [r12+ST_ANGLEUV],0
+    mov dword [r12+ST_CFLU],0
+    mov dword [r12+ST_CFLV],0
+    mov dword [r12+ST_USEFI],0
+    mov dword [r12+ST_FIMODE],0
+    call A3FindMvStack          ; find_mv_stack(0) 7.10.2
+    call A3AssignMvIbc          ; assign_mv(0) + read_mv (DV)
+    jmp .done
+.intra:
     ; y_mode ctx above/left (Intra_Mode_Context en dur)
     xor r13d,r13d               ; above ctx (DC=0)
     cmp dword [r12+ST_AVAILU],0
@@ -2337,12 +2645,16 @@ A3ModeInfo:
     mov edi,[r12+ST_UVMODE]
     call A3AngleDelta
     mov [r12+ST_ANGLEUV],eax
-.filterintra:                   ; filter_intra_mode_info (spec 5.11.24)
+.filterintra:
+    call A3PaletteModeInfo      ; v55 : palette_mode_info (5.11.46)
+                                ; filter_intra_mode_info (spec 5.11.24)
     mov dword [r12+ST_USEFI],0
     mov dword [r12+ST_FIMODE],0
     cmp dword [r12+ST_ENABLEFI],0
     je .done
-    cmp dword [r12+ST_YMODE],0  ; DC_PRED uniquement (PaletteSizeY=0: SCT refuse)
+    cmp dword [r12+ST_YMODE],0  ; DC_PRED uniquement
+    jne .done
+    cmp dword [r12+ST_PALY],0   ; et PaletteSizeY == 0 (5.11.24)
     jne .done
     lea rax,[A3_NUM4_W]         ; Max(Block_Width,Block_Height) <= 32
     mov ecx,[r12+ST_MI_SIZE]
@@ -2453,10 +2765,38 @@ A3ReadBlockTxSize:
     je .store
     cmp dword [r12+ST_TXMODE],2
     jne .store
+    ; v55 read_block_tx_size (5.11.16) : inter (intrabc) non-skip
+    ; en TX_MODE_SELECT => arbre var-tx luma ; inter skip =>
+    ; allowSelect=0, aucun tx_depth lu, TxSize=maxRect.
+    cmp dword [r12+ST_IS_INTER],0
+    je .txdepth
+    cmp dword [r12+ST_SKIP],0
+    jne .store
+    call A3ReadVarTxBlock       ; remplit InterTxSizes + ST_TXSIZE
+    jmp .done
+.txdepth:
     ; ctx above/left
     xor ebx,ebx                 ; ctx
     cmp dword [r12+ST_AVAILU],0
     je .ctxl
+    mov ecx,4                   ; v55 : voisin inter => Block_Width
+    mov edx,[r12+ST_MI_ROW]
+    dec edx
+    mov r8d,[r12+ST_MI_COL]
+    call A3SctPtr
+    cmp byte [rax],0
+    je .ctxu_tx
+    mov ecx,2                   ; MiSizes dessus
+    mov edx,[r12+ST_MI_ROW]
+    dec edx
+    mov r8d,[r12+ST_MI_COL]
+    call A3MiPtr
+    movzx eax,byte [rax]
+    lea rcx,[A3_NUM4_W]
+    movzx r14d,byte [rcx+rax]
+    shl r14d,2                  ; aboveW = Block_Width
+    jmp .ctxu_cmp
+.ctxu_tx:
     mov ecx,5                   ; intertx
     mov edx,[r12+ST_MI_ROW]
     dec edx
@@ -2465,6 +2805,7 @@ A3ReadBlockTxSize:
     movzx eax,byte [rax]
     lea rcx,[A3_TX_W]
     movzx r14d,byte [rcx+rax]   ; aboveW
+.ctxu_cmp:
     lea rcx,[A3_TX_W]
     movzx eax,byte [rcx+r13]
     cmp r14d,eax
@@ -2473,6 +2814,24 @@ A3ReadBlockTxSize:
 .ctxl:
     cmp dword [r12+ST_AVAILL],0
     je .ctxdone
+    mov ecx,4                   ; v55 : voisin inter => Block_Height
+    mov edx,[r12+ST_MI_ROW]
+    mov r8d,[r12+ST_MI_COL]
+    dec r8d
+    call A3SctPtr
+    cmp byte [rax],0
+    je .ctxl_tx
+    mov ecx,2
+    mov edx,[r12+ST_MI_ROW]
+    mov r8d,[r12+ST_MI_COL]
+    dec r8d
+    call A3MiPtr
+    movzx eax,byte [rax]
+    lea rcx,[A3_NUM4_H]
+    movzx r14d,byte [rcx+rax]
+    shl r14d,2
+    jmp .ctxl_cmp
+.ctxl_tx:
     mov ecx,5
     mov edx,[r12+ST_MI_ROW]
     mov r8d,[r12+ST_MI_COL]
@@ -2481,6 +2840,7 @@ A3ReadBlockTxSize:
     movzx eax,byte [rax]
     lea rcx,[A3_TX_H]
     movzx r14d,byte [rcx+rax]
+.ctxl_cmp:
     lea rcx,[A3_TX_H]
     movzx eax,byte [rcx+r13]
     cmp r14d,eax
@@ -2845,6 +3205,28 @@ A3Residual:
 .by:
     lea eax,[rax*4]
     mov [rbp-32],eax            ; baseYBlock
+    ; v55 : residual inter non-lossless plan 0 => transform_tree
+    cmp dword [rbp-4],0
+    jne .uniform
+    cmp dword [r12+ST_IS_INTER],0
+    je .uniform
+    cmp dword [r12+ST_LOSSLESS],0
+    jne .uniform
+    mov edi,[rbp-28]
+    mov eax,[rbp-44]
+    shl eax,6
+    add edi,eax                 ; startX
+    mov esi,[rbp-32]
+    mov eax,[rbp-48]
+    shl eax,6
+    add esi,eax                 ; startY
+    mov edx,[rbp-20]
+    shl edx,2                   ; w = num4x4W*4
+    mov ecx,[rbp-24]
+    shl ecx,2                   ; h
+    call A3TransformTree
+    jmp .nextplane
+.uniform:
     mov dword [rbp-36],0        ; y
 .yloop:
     mov eax,[rbp-36]
@@ -3055,6 +3437,29 @@ A3TransformBlock:
     movzx eax,byte [rdx+rax]
     mov [rbp-68],eax
     ; predict
+    mov eax,[rbp-16]
+    mov [r12+ST_TB_TXSZ],eax
+    cmp dword [r12+ST_IS_INTER],0
+    jne .noluma                 ; v55 IBC : prediction deja faite,
+                                ; MaxLuma non mis a jour (inter)
+    cmp dword [rbp-4],0
+    jne .palchroma
+    cmp dword [r12+ST_PALY],0
+    jne .predpal
+    jmp .predintra
+.palchroma:
+    cmp dword [r12+ST_PALUV],0
+    je .predintra
+.predpal:                       ; v55 prediction palette 7.11.2.6
+    mov edi,[rbp-4]
+    mov esi,[rbp-8]
+    mov edx,[rbp-12]
+    mov ecx,[rbp-16]
+    mov r8d,[rbp-20]
+    mov r9d,[rbp-24]
+    call A3PredictPalette
+    jmp .nocfl
+.predintra:
     mov edi,[rbp-4]
     mov esi,[rbp-8]
     mov edx,[rbp-12]
@@ -3063,8 +3468,6 @@ A3TransformBlock:
     mov r9d,[rbp-60]
     mov r10d,[rbp-64]
     mov r11d,[rbp-68]
-    mov eax,[rbp-16]
-    mov [r12+ST_TB_TXSZ],eax
     call A3PredictIntra
     cmp dword [rbp-4],0
     je .nocfl
@@ -4769,14 +5172,27 @@ A3PredictCfl:
 section .rdata
 A3_TX_INV_SET1: db 9,0,10,11,3,1,2
 A3_TX_INV_SET2: db 9,0,3,1,2
+; v55 inter (spec 5.11.48 Tx_Type_Inter_Inv_Set{1,2,3})
+A3_TX_INV_ISET1: db 9,10,11,12,13,14,15,0,1,2,4,5,3,6,8,7
+A3_TX_INV_ISET2: db 9,10,11,0,1,2,4,5,3,6,8,7
+A3_TX_INV_ISET3: db 9,0
+; lignes 0..2 intra, 3..6 inter set0..3 (v55)
 A3_TX_IN_SET:   db 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
                 db 1,1,1,1,0,0,0,0,0,1,1,1,0,0,0,0
                 db 1,1,1,1,0,0,0,0,0,1,0,0,0,0,0,0
+                db 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+                db 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+                db 1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0
+                db 1,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0
+; v55 palette : Palette_Color_Context, hash 0..8 (spec 5.11.49)
+A3_PAL_CTX:     db -1,-1,0,-1,-1,4,3,2,1
 A3_BASE_POS_OFF: db 26,31,36
 section .text
 
 ; A3GetTxSet(edi=tx_sz) -> eax 0/1/2
 A3GetTxSet:
+    cmp dword [r12+ST_IS_INTER],0
+    jne .inter                  ; v55 : get_tx_set inter (5.11.48)
     lea rax,[A3_TX_SQR_UP]
     movzx eax,byte [rax+rdi]
     cmp eax,3
@@ -4794,6 +5210,24 @@ A3GetTxSet:
     ret
 .zero:
     xor eax,eax
+    ret
+.inter:                         ; TX_SET_INTER_1/2/3 ou DCT only
+    lea rax,[A3_TX_SQR_UP]
+    movzx eax,byte [rax+rdi]
+    cmp eax,3
+    ja .zero                    ; sqr_up > TX_32X32 : DCT only
+    cmp dword [r12+ST_REDUCEDTX],0
+    jne .three
+    cmp eax,3
+    je .three                   ; sqr_up == TX_32X32
+    lea rax,[A3_TX_SQR]
+    movzx eax,byte [rax+rdi]
+    cmp eax,2
+    je .two                     ; sqr == TX_16X16 : INTER_2
+    mov eax,1                   ; INTER_1
+    ret
+.three:
+    mov eax,3
     ret
 
 ; A3TxClass(edi=tx_type) -> eax 0 2D, 1 HORIZ, 2 VERT
@@ -4849,6 +5283,8 @@ A3ComputeTxType:
     pop rbx
     ret
 .chroma:
+    cmp dword [r12+ST_IS_INTER],0
+    jne .chroma_inter           ; v55 : compute_tx_type inter
     mov ecx,eax                 ; set
     lea rax,[A3_MODE_TO_TXFM]
     mov edx,[r12+ST_UVMODE]
@@ -4858,6 +5294,49 @@ A3ComputeTxType:
     lea ecx,[rcx*2]
     add ecx,eax
     cmp byte [rdx+rcx],0
+    je .dct
+    pop r13
+    pop rbx
+    ret
+.chroma_inter:
+    ; eax=set inter, edx=x4, ecx=y4 (coords 4x4 plan chroma)
+    ; x4l=Max(MiCol,x4<<subX), y4l=Max(MiRow,y4<<subY) (spec
+    ; compute_tx_type) ; type luma si dans le set, sinon DCT_DCT.
+    mov r9d,eax                 ; set
+    mov r8d,edx
+    mov edx,ecx                 ; y4
+    mov ecx,[r12+ST_SUBX]
+    shl r8d,cl
+    cmp r8d,[r12+ST_MI_COL]
+    jae .cxok
+    mov r8d,[r12+ST_MI_COL]
+.cxok:
+    mov ecx,[r12+ST_SUBY]
+    shl edx,cl
+    cmp edx,[r12+ST_MI_ROW]
+    jae .cyok
+    mov edx,[r12+ST_MI_ROW]
+.cyok:
+    cmp r8d,[r12+ST_MI_COLS]    ; bornes defensives fuzz
+    jb .cxb
+    mov r8d,[r12+ST_MI_COLS]
+    dec r8d
+.cxb:
+    cmp edx,[r12+ST_MI_ROWS]
+    jb .cyb
+    mov edx,[r12+ST_MI_ROWS]
+    dec edx
+.cyb:
+    mov ecx,6                   ; TxTypes luma
+    call A3MiPtr                ; (ecx=6, edx=y4l, r8d=x4l)
+    movzx eax,byte [rax]
+    cmp eax,16
+    jae .dct
+    lea rcx,[A3_TX_IN_SET]
+    lea r9d,[r9+3]
+    shl r9d,4
+    add r9d,eax
+    cmp byte [rcx+r9],0
     je .dct
     pop r13
     pop rbx
@@ -4882,6 +5361,8 @@ A3TransformTypeRead:
     test eax,eax
     jz .dct
     mov ebx,eax
+    cmp dword [r12+ST_IS_INTER],0
+    jne .inter                  ; v55 : inter_tx_type (5.11.48)
     lea rax,[A3_TX_SQR]
     movzx eax,byte [rax+r13]
     imul eax,13
@@ -4902,6 +5383,27 @@ A3TransformTypeRead:
 .set1:
     A3SYM A3_CDFOFF_TXT1,eax,8
     lea rcx,[A3_TX_INV_SET1]
+    movzx ebx,byte [rcx+rax]
+    jmp .store
+.inter:
+    lea rax,[A3_TX_SQR]
+    movzx eax,byte [rax+r13]    ; Tx_Size_Sqr
+    cmp ebx,1
+    je .iset1
+    cmp ebx,2
+    je .iset2
+    A3SYM A3_CDFOFF_ITXT3,eax,3 ; set3 indexe par Tx_Size_Sqr
+    lea rcx,[A3_TX_INV_ISET3]
+    movzx ebx,byte [rcx+rax]
+    jmp .store
+.iset2:
+    A3SYM A3_CDFOFF_ITXT2,0,13
+    lea rcx,[A3_TX_INV_ISET2]
+    movzx ebx,byte [rcx+rax]
+    jmp .store
+.iset1:
+    A3SYM A3_CDFOFF_ITXT1,eax,17 ; set1 indexe par Tx_Size_Sqr
+    lea rcx,[A3_TX_INV_ISET1]
     movzx ebx,byte [rcx+rax]
     jmp .store
 .dct:
@@ -8097,6 +8599,8 @@ section .text
 
 ; A3ReadCdef : read_cdef() spec 5.11.55. Preserve rbx/rbp/r12-r15.
 A3ReadCdef:
+    cmp dword [r12+ST_ALLOW_IBC],0
+    jne .done                   ; v55 : read_cdef absent si intrabc
     cmp dword [r12+ST_CDEF_EN],0
     je .done
     cmp dword [r12+ST_LOSSLESS],0
@@ -10822,7 +11326,7 @@ A3ReadLrUnit:
     ret
 
 ; A3ReadLr(edi=r, esi=c) : read_lr(r,c,sbSize) spec 5.11.57,
-; sans superres (refuse) ni intrabc (refuse). Preserve rbx/rbp/r12-r15.
+; sans superres (refuse) ; intrabc => LR inactive (garde init).
 ; v51 fusion : subX/subY separes (422/444), sbSize 64 ou 128.
 ; Locaux : -4 r, -8 c, -12 plane, -16 subX, -20 unitSize,
 ;          -24 urStart, -28 urEnd, -32 ucStart, -36 ucEnd, -40 ur, -44 uc,
@@ -11973,4 +12477,3922 @@ A3LrProcess:
     pop r13
     pop rbp
     pop rbx
+    ret
+
+
+; =====================================================================; Film grain synthesis AV1 (v55, spec 5.11.40 syntaxe stockee par
+; avif.inc dans info+4096, processus 7.18.3). 100% assembleur
+; scalaire entier, aucun etat global : parametres dans info,
+; templates/LUT/stripes dans le workspace alloue par Av1TileDecode
+; (ST_GRAIN_TMP, seulement si apply_grain), plans crops uint16
+; modifies en place apres deblock 7.14 / CDEF 7.15 / restoration
+; 7.17 et crop, avant conversion YUV->BGRA du wrapper. C'est le
+; processus de sortie spec : le grain ne nourrit aucune reference
+; (ici keyframe unique, aucun effet de bord).
+;
+; Etapes spec : 7.18.3.2 LFSR 16 bits (taps 0,1,3,12), 7.18.3.3
+; templates LumaGrain 82x73 / Cb/CrGrain (44|82)x(38|73) depuis
+; Gaussian_Sequence[2048] (table normative ci-dessous), Round2
+; (12-BitDepth+grain_scale_shift), filtre auto-regressif lag 0..3
+; (coefficients +128, shift ar_coeff_shift_minus_6+6, Clip3
+; GrainMin/GrainMax, correlation luma au centre chroma), 7.18.3.4
+; ScalingLut[3][256] piecewise-linear (deltaY*((65536+(dx>>1))/dx),
+; (x*delta+32768)>>16), 7.18.3.5 stripes de 32 lignes luma
+; (blocs 32, offsets pseudo-aleatoires par stripe graine
+; seed^((n*37+178)&255)<<8^((n*173+105)&255), overlap horizontal
+; 27/17 ou 23/22 et vertical idem, Round2(.,5) + Clip3), puis
+; ajout chroma (averageLuma d'origine, merged cb/cr mult/luma/
+; offset ou chroma_scaling_from_luma, scale_lut avec interpolation
+; profondeur 10/12 bits) avant luma (num_y_points>0 seulement),
+; Round2(.,grain_scaling_minus_8+8), clip range restreint ou plein.
+; Equivalent streaming exact de la spec : 2 jeux de stripes
+; (prev/courant) au lieu de noiseStripe/noiseImage complets, la
+; chroma d'une stripe est appliquee avant la luma de la meme
+; stripe (averageLuma = echantillons d'origine, comme la spec qui
+; fait toute la chroma avant toute la luma ; les lignes luma de la
+; stripe suivante ne sont pas encore grainees quand sa chroma les
+; lit). Aucune division hors LUT (dx>0 garanti par grain_valid),
+; tous les intermediaires tiennent en i32 (voir RAPPORT).
+;
+; Workspace ST_GRAIN_TMP : +0 LumaGrain 73*82 int16 (11972 o),
+; +11972 CbGrain, +23944 CrGrain (meme taille, stride 82),
+; +35916 ScalingLut 3*256, +36688 stripes : 2 jeux de
+; (34 lignes * (w+96) int16 + 2 * 34 * (cw+96) int16).
+; Convention : r12 = etat avif3 preserve, rbp = cadre A3FilmGrain
+; pour les helpers A3Grain* (ils lisent les locaux [rbp-...]).
+; ============================================================================
+
+%define GT_LUMA 0
+%define GT_CB 11972
+%define GT_CR 23944
+%define GT_LUT 35916
+%define GT_STRIPE 36688
+
+; A3GrainRand(edx=bits) -> eax ; LFSR spec 7.18.3.2, etat [rbp-160].
+; Ecrase rax/rcx/r8.
+A3GrainRand:
+    mov eax,[rbp-160]
+    mov ecx,eax
+    shr ecx,1
+    xor ecx,eax
+    mov r8d,eax
+    shr r8d,3
+    xor ecx,r8d
+    mov r8d,eax
+    shr r8d,12
+    xor ecx,r8d
+    and ecx,1
+    shr eax,1
+    shl ecx,15
+    or eax,ecx
+    mov [rbp-160],eax
+    mov ecx,16
+    sub ecx,edx
+    shr eax,cl
+    mov r8d,1
+    mov ecx,edx
+    shl r8d,cl
+    dec r8d
+    and eax,r8d
+    ret
+
+; A3GrainClipG(eax=x) -> eax Clip3(GrainMin,GrainMax,x)
+A3GrainClipG:
+    cmp eax,[rbp-80]
+    jge .hi
+    mov eax,[rbp-80]
+    ret
+.hi:
+    cmp eax,[rbp-88]
+    jle .ok
+    mov eax,[rbp-88]
+.ok:
+    ret
+
+; A3GrainScaleLut(eax=index, edx=plane) -> eax scale_lut spec
+; 7.18.3.5 (interpolation si BitDepth>8 et x<255). Ecrase rcx/r8-r10.
+A3GrainScaleLut:
+    mov r8d,[rbp-72]
+    sub r8d,8                   ; shift = BitDepth-8
+    mov ecx,r8d
+    mov r9d,eax
+    shr r9d,cl                  ; x = index >> shift
+    test r8d,r8d
+    jz .direct
+    cmp r9d,255
+    je .direct
+    mov ecx,r8d
+    mov r10d,r9d
+    shl r10d,cl
+    sub eax,r10d                ; rem
+    mov r10,rdx
+    shl r10,8
+    mov rcx,[rbp-152]
+    lea rcx,[rcx+GT_LUT]
+    add rcx,r10
+    movzx r10d,byte [rcx+r9+1]  ; end
+    movzx r9d,byte [rcx+r9]     ; start
+    sub r10d,r9d                ; end-start
+    imul eax,r10d               ; (end-start)*rem
+    mov ecx,r8d
+    push r9
+    call A3Round2
+    pop r9
+    add eax,r9d
+    ret
+.direct:
+    mov r10,rdx
+    shl r10,8
+    mov rcx,[rbp-152]
+    lea rcx,[rcx+GT_LUT]
+    add rcx,r10
+    movzx eax,byte [rcx+r9]
+    ret
+
+; A3GrainStripePtr(edx=plane, ecx=set) -> rax pointeur stripe.
+; Ecrase rcx/rdx/r8.
+A3GrainStripePtr:
+    mov rax,[rbp-152]
+    add rax,GT_STRIPE
+    test ecx,ecx
+    jz .plane
+    add rax,[rbp-344]           ; setbytes
+.plane:
+    test edx,edx
+    jz .done
+    add rax,[rbp-328]           ; stripe Y
+    dec edx
+    mov r8,rdx
+    imul r8,[rbp-336]           ; (plane-1)*stripe chroma
+    add rax,r8
+.done:
+    ret
+
+; A3GrainLutBuild(rdi=dst[256], rsi=point_value[], rdx=point_scaling[],
+; ecx=num) : ScalingLut spec 7.18.3.4. Cadre propre (ne lit pas les
+; locaux A3FilmGrain). num<=14 et x strictement croissants garantis
+; par grain_valid (dx>0, aucune division par zero).
+A3GrainLutBuild:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64                  ; locaux [rbp-8..-56], registres
+    push rbx                    ; sauvegardes SOUS les locaux
+    push r13
+    push r14
+    push r15
+    mov [rbp-8],rdi
+    mov [rbp-16],rsi
+    mov [rbp-24],rdx
+    mov [rbp-32],rcx
+    cmp rcx,0
+    jne .head
+    xor eax,eax
+    mov ecx,256
+    rep stosb
+    jmp .done
+.head:
+    mov rsi,[rbp-24]
+    movzx eax,byte [rsi]        ; y0
+    mov rsi,[rbp-16]
+    movzx ecx,byte [rsi]        ; x0
+    mov rdi,[rbp-8]
+    rep stosb                   ; [0,x0) = y0
+    mov qword [rbp-40],0        ; i
+.seg:
+    mov rax,[rbp-40]
+    inc rax
+    cmp rax,[rbp-32]
+    jae .tail
+    mov rsi,[rbp-16]
+    mov rcx,[rbp-40]
+    movzx eax,byte [rsi+rcx+1]
+    movzx edx,byte [rsi+rcx]
+    sub eax,edx                 ; dx > 0
+    mov [rbp-48],rax
+    mov rsi,[rbp-24]
+    movzx eax,byte [rsi+rcx+1]
+    movzx edx,byte [rsi+rcx]
+    sub eax,edx                 ; dy signe
+    mov r13d,eax
+    mov rax,[rbp-48]
+    shr rax,1
+    add rax,65536
+    xor edx,edx
+    div qword [rbp-48]          ; (65536+(dx>>1))/dx
+    imul eax,r13d               ; delta = dy * facteur
+    mov [rbp-56],rax
+    xor r14d,r14d               ; x
+.xloop:
+    cmp r14,[rbp-48]
+    jae .segnext
+    mov rax,r14
+    imul rax,[rbp-56]
+    add rax,32768
+    sar rax,16
+    mov rsi,[rbp-24]
+    mov rcx,[rbp-40]
+    movzx edx,byte [rsi+rcx]    ; y_i
+    add eax,edx                 ; v
+    mov rsi,[rbp-16]
+    movzx edx,byte [rsi+rcx]    ; x_i
+    add rdx,r14
+    mov rdi,[rbp-8]
+    mov [rdi+rdx],al
+    inc r14
+    jmp .xloop
+.segnext:
+    inc qword [rbp-40]
+    jmp .seg
+.tail:
+    mov rcx,[rbp-32]
+    dec rcx
+    mov rsi,[rbp-16]
+    movzx eax,byte [rsi+rcx]    ; x_last
+    mov rdi,[rbp-8]
+    add rdi,rax
+    mov ecx,256
+    sub ecx,eax
+    mov rsi,[rbp-24]
+    mov rax,[rbp-32]
+    dec rax
+    movzx eax,byte [rsi+rax]    ; y_last
+    rep stosb
+.done:
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    add rsp,64
+    leave
+    ret
+
+; A3FilmGrain : applique le grain aux plans crops. r12=etat.
+; Locaux : -8 info -16 w -24 h -32 cw -40 ch -48 subx -56 suby
+; -64 mono -72 bd -80 gmin -88 gmax -96 scaling_shift
+; -104 grain_shift -112 ar_shift -120 lag -128 minv -136 maxl
+; -144 maxc -152 tmp -160 rng -168 strideY -176 strideC
+; -184 lumaNum -192 ybase -200 set -208 chromaW -216 chromaH
+; -224 i -232 j -240 plane -248 bx -256 ox -264 oy -272 s0
+; -280 s1 -288 pos -296 dr -304 dc -312 cy/y -320 cx/x
+; -328 stripeYbytes -336 stripeCbytes -344 setbytes
+; -352 pox/avg -360 poy/orig -368 noise -376 merged
+; -384 rows -392 cols -400 dstcol -408 templ q -416 stripe q
+; -424 stride plane -432 psx -440 psy -448 tmp q
+A3FilmGrain:
+    push rbp
+    mov rbp,rsp
+    sub rsp,464                 ; locaux [rbp-8..-448], registres
+    push rbx                    ; sauvegardes SOUS les locaux
+    push r13
+    push r14
+    push r15
+    mov rax,[r12+ST_INFO]
+    mov [rbp-8],rax
+    mov eax,[r12+ST_W]
+    mov [rbp-16],rax
+    mov eax,[r12+ST_H]
+    mov [rbp-24],rax
+    mov eax,[r12+ST_SUBX]
+    mov [rbp-48],rax
+    mov eax,[r12+ST_SUBY]
+    mov [rbp-56],rax
+    mov eax,[r12+ST_MONO]
+    mov [rbp-64],rax
+    mov eax,[r12+ST_DEPTH]
+    mov [rbp-72],rax
+    mov rax,[r12+ST_GRAIN_TMP]
+    mov [rbp-152],rax
+    ; cw/ch
+    mov rax,[rbp-16]
+    cmp qword [rbp-64],0
+    jne .cwok
+    cmp qword [rbp-48],0
+    je .cwok
+    inc rax
+    shr rax,1
+.cwok:
+    mov [rbp-32],rax
+    mov rax,[rbp-24]
+    cmp qword [rbp-64],0
+    jne .chok
+    cmp qword [rbp-56],0
+    je .chok
+    inc rax
+    shr rax,1
+.chok:
+    mov [rbp-40],rax
+    ; GrainCenter/Min/Max, shifts, lag
+    mov ecx,[rbp-72]
+    sub ecx,8
+    mov eax,128
+    shl eax,cl                  ; GrainCenter
+    mov edx,eax
+    neg edx
+    mov [rbp-80],rdx            ; GrainMin (signe etendu)
+    mov ecx,[rbp-72]
+    sub ecx,8
+    mov edx,256
+    shl edx,cl
+    dec edx
+    sub edx,eax
+    mov [rbp-88],rdx            ; GrainMax
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_SCALING_M8]
+    add eax,8
+    mov [rbp-96],rax            ; ScalingShift
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_SCALE_SHIFT]
+    add eax,12
+    sub rax,[rbp-72]
+    mov [rbp-104],rax           ; grain shift
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_AR_SHIFT_M6]
+    add eax,6
+    mov [rbp-112],rax           ; ar shift
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_AR_LAG]
+    mov [rbp-120],rax
+    ; clip ranges
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_CLIP],0
+    je .fullrange
+    mov ecx,[rbp-72]
+    sub ecx,8
+    mov eax,16
+    shl eax,cl
+    mov [rbp-128],rax           ; minValue
+    mov eax,235
+    shl eax,cl
+    mov [rbp-136],rax           ; maxLuma
+    mov eax,240
+    shl eax,cl
+    mov [rbp-144],rax           ; maxChroma
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_MC],0
+    jne .rangesok
+    mov rax,[rbp-136]
+    mov [rbp-144],rax           ; MC_IDENTITY : maxChroma=maxLuma
+    jmp .rangesok
+.fullrange:
+    mov qword [rbp-128],0
+    mov ecx,[rbp-72]
+    sub ecx,8
+    mov eax,256
+    shl eax,cl
+    dec eax
+    mov [rbp-136],rax
+    mov [rbp-144],rax
+.rangesok:
+    ; strides / tailles stripes
+    mov rax,[rbp-16]
+    add rax,96
+    mov [rbp-168],rax           ; strideY
+    lea rax,[rax*2]
+    imul rax,34
+    mov [rbp-328],rax
+    mov rax,[rbp-32]
+    add rax,96
+    mov [rbp-176],rax           ; strideC
+    lea rax,[rax*2]
+    imul rax,34
+    mov [rbp-336],rax
+    mov rax,[rbp-328]
+    mov rcx,[rbp-336]
+    lea rax,[rax+rcx*2]
+    mov [rbp-344],rax           ; setbytes
+    mov qword [rbp-208],82      ; chromaW
+    cmp qword [rbp-48],0
+    je .chwok
+    mov qword [rbp-208],44
+.chwok:
+    mov qword [rbp-216],73      ; chromaH
+    cmp qword [rbp-56],0
+    je .chhok
+    mov qword [rbp-216],38
+.chhok:
+    ; ---- template luma : bruit blanc gaussien ----
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_SEED]
+    mov [rbp-160],eax
+    xor r13d,r13d               ; y
+.lumay:
+    cmp r13,73
+    jae .lumadone
+    xor r14d,r14d               ; x
+.lumax:
+    cmp r14,82
+    jae .lumaxdone
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_NUM_Y],0
+    je .lumazero
+    mov edx,11
+    call A3GrainRand
+    lea rcx,[A3_GAUSSIAN]
+    movsx eax,word [rcx+rax*2]
+    jmp .lumastore
+.lumazero:
+    xor eax,eax
+.lumastore:
+    mov ecx,[rbp-104]
+    call A3Round2
+    mov rcx,[rbp-152]
+    mov rdx,r13
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov [rcx+r14*2],ax
+    inc r14
+    jmp .lumax
+.lumaxdone:
+    inc r13
+    jmp .lumay
+.lumadone:
+    ; ---- AR luma ----
+    mov r13,3                   ; y
+.arly:
+    cmp r13,73
+    jae .arldone
+    mov r14,3                   ; x
+.arlx:
+    cmp r14,79
+    jae .arlxdone
+    mov qword [rbp-272],0       ; s
+    mov qword [rbp-288],0       ; pos
+    mov rax,[rbp-120]
+    neg rax
+    mov [rbp-296],rax           ; dr
+.arldr:
+    cmp qword [rbp-296],0
+    jg .arlapply
+    mov rax,[rbp-120]
+    neg rax
+    mov [rbp-304],rax           ; dc
+.arldc:
+    mov rax,[rbp-304]
+    cmp rax,[rbp-120]
+    jg .arldrnext
+    cmp qword [rbp-296],0
+    jne .arlterm
+    cmp qword [rbp-304],0
+    je .arlapply                ; centre : break spec
+.arlterm:
+    mov rax,[rbp-8]
+    mov rcx,[rbp-288]
+    movzx eax,byte [rax+AV_GRAIN_AR_Y+rcx]
+    sub eax,128                 ; c
+    mov r8d,eax
+    mov rcx,[rbp-152]
+    mov rdx,r13
+    add rdx,[rbp-296]
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov rdx,r14
+    add rdx,[rbp-304]
+    movsx eax,word [rcx+rdx*2]
+    imul eax,r8d
+    movsxd rax,eax
+    add [rbp-272],rax
+    inc qword [rbp-288]
+    inc qword [rbp-304]
+    jmp .arldc
+.arldrnext:
+    inc qword [rbp-296]
+    jmp .arldr
+.arlapply:
+    mov eax,[rbp-272]
+    mov ecx,[rbp-112]
+    call A3Round2
+    mov rcx,[rbp-152]
+    mov rdx,r13
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    movsx edx,word [rcx+r14*2]
+    add eax,edx
+    call A3GrainClipG
+    mov rcx,[rbp-152]
+    mov rdx,r13
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov [rcx+r14*2],ax
+    inc r14
+    jmp .arlx
+.arlxdone:
+    inc r13
+    jmp .arly
+.arldone:
+    cmp qword [rbp-64],0
+    jne .luts                   ; mono : pas de chroma
+    ; ---- templates chroma : bruit blanc Cb puis Cr ----
+    mov qword [rbp-240],1       ; plane
+.chromafill:
+    cmp qword [rbp-240],3
+    jae .chromafilldone
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_SEED]
+    cmp qword [rbp-240],1
+    je .cbseed
+    xor eax,0x49d8
+    jmp .seedok
+.cbseed:
+    xor eax,0xb524
+.seedok:
+    mov [rbp-160],eax
+    ; enabled = num points > 0 ou chroma_from_luma
+    mov qword [rbp-448],0
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_CHROMA_FROM_LUMA],0
+    jne .chenabled
+    cmp qword [rbp-240],1
+    je .chcbnum
+    cmp dword [rax+AV_GRAIN_NUM_CR],0
+    je .chfill
+    jmp .chenabled
+.chcbnum:
+    cmp dword [rax+AV_GRAIN_NUM_CB],0
+    je .chfill
+.chenabled:
+    mov qword [rbp-448],1
+.chfill:
+    xor r13d,r13d               ; y
+.chy:
+    cmp r13,[rbp-216]
+    jae .chydone
+    xor r14d,r14d               ; x
+.chx:
+    cmp r14,[rbp-208]
+    jae .chxdone
+    cmp qword [rbp-448],0
+    je .chzero
+    mov edx,11
+    call A3GrainRand
+    lea rcx,[A3_GAUSSIAN]
+    movsx eax,word [rcx+rax*2]
+    jmp .chstore
+.chzero:
+    xor eax,eax
+.chstore:
+    mov ecx,[rbp-104]
+    call A3Round2
+    mov rcx,[rbp-152]
+    add rcx,GT_CB
+    cmp qword [rbp-240],1
+    je .chptr
+    add rcx,GT_CR-GT_CB
+.chptr:
+    mov rdx,r13
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov [rcx+r14*2],ax
+    inc r14
+    jmp .chx
+.chxdone:
+    inc r13
+    jmp .chy
+.chydone:
+    inc qword [rbp-240]
+    jmp .chromafill
+.chromafilldone:
+    ; ---- AR chroma (Cb et Cr ensemble, correlation luma) ----
+    mov r13,3                   ; y
+.arcy:
+    cmp r13,[rbp-216]
+    jae .arcydone
+    mov r14,3                   ; x
+.arcx:
+    mov rax,[rbp-208]
+    sub rax,3
+    cmp r14,rax
+    jae .arcxdone
+    mov qword [rbp-272],0       ; s0
+    mov qword [rbp-280],0       ; s1
+    mov qword [rbp-288],0       ; pos
+    mov rax,[rbp-120]
+    neg rax
+    mov [rbp-296],rax           ; dr
+.arcdr:
+    cmp qword [rbp-296],0
+    jg .arcapply
+    mov rax,[rbp-120]
+    neg rax
+    mov [rbp-304],rax           ; dc
+.arcdc:
+    mov rax,[rbp-304]
+    cmp rax,[rbp-120]
+    jg .arcdrnext
+    ; c0/c1 au pos courant (centre inclus, spec)
+    mov rax,[rbp-8]
+    mov rcx,[rbp-288]
+    movzx eax,byte [rax+AV_GRAIN_AR_CB+rcx]
+    sub eax,128
+    mov [rbp-352],rax           ; c0 (signe etendu via mov eax)
+    mov rax,[rbp-8]
+    mov rcx,[rbp-288]
+    movzx eax,byte [rax+AV_GRAIN_AR_CR+rcx]
+    sub eax,128
+    mov [rbp-360],rax           ; c1
+    cmp qword [rbp-296],0
+    jne .arcterm
+    cmp qword [rbp-304],0
+    jne .arcterm
+    ; centre : correlation luma si num_y_points > 0
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_NUM_Y],0
+    je .arcapply
+    mov rax,r14
+    sub rax,3
+    mov ecx,[rbp-48]
+    shl rax,cl
+    add rax,3
+    mov [rbp-368],rax           ; lumaX
+    mov rax,r13
+    sub rax,3
+    mov ecx,[rbp-56]
+    shl rax,cl
+    add rax,3
+    mov [rbp-376],rax           ; lumaY
+    mov qword [rbp-448],0       ; luma somme
+    xor r15d,r15d               ; i
+.arci:
+    cmp r15,[rbp-56]
+    ja .arcidone
+    xor ebx,ebx                 ; j (rbx preserve par helpers)
+.arcj:
+    cmp rbx,[rbp-48]
+    ja .arcjdone
+    mov rcx,[rbp-152]
+    mov rdx,[rbp-376]
+    add rdx,r15
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov rdx,[rbp-368]
+    add rdx,rbx
+    movsx eax,word [rcx+rdx*2]
+    movsxd rax,eax
+    add [rbp-448],rax
+    inc rbx
+    jmp .arcj
+.arcjdone:
+    inc r15
+    jmp .arci
+.arcidone:
+    mov eax,[rbp-448]
+    mov ecx,[rbp-48]
+    add ecx,[rbp-56]
+    call A3Round2               ; luma moyenne
+    mov r8d,eax
+    imul eax,[rbp-352]
+    movsxd rax,eax
+    add [rbp-272],rax
+    mov eax,r8d
+    imul eax,[rbp-360]
+    movsxd rax,eax
+    add [rbp-280],rax
+    jmp .arcapply
+.arcterm:
+    mov rcx,[rbp-152]
+    add rcx,GT_CB
+    mov rdx,r13
+    add rdx,[rbp-296]
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov rdx,r14
+    add rdx,[rbp-304]
+    movsx eax,word [rcx+rdx*2]
+    imul eax,[rbp-352]
+    movsxd rax,eax
+    add [rbp-272],rax
+    mov rcx,[rbp-152]
+    add rcx,GT_CR
+    mov rdx,r13
+    add rdx,[rbp-296]
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov rdx,r14
+    add rdx,[rbp-304]
+    movsx eax,word [rcx+rdx*2]
+    imul eax,[rbp-360]
+    movsxd rax,eax
+    add [rbp-280],rax
+    inc qword [rbp-288]
+    inc qword [rbp-304]
+    jmp .arcdc
+.arcdrnext:
+    inc qword [rbp-296]
+    jmp .arcdr
+.arcapply:
+    mov eax,[rbp-272]
+    mov ecx,[rbp-112]
+    call A3Round2
+    mov rcx,[rbp-152]
+    add rcx,GT_CB
+    mov rdx,r13
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    movsx edx,word [rcx+r14*2]
+    add eax,edx
+    call A3GrainClipG
+    mov rcx,[rbp-152]
+    add rcx,GT_CB
+    mov rdx,r13
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov [rcx+r14*2],ax
+    mov eax,[rbp-280]
+    mov ecx,[rbp-112]
+    call A3Round2
+    mov rcx,[rbp-152]
+    add rcx,GT_CR
+    mov rdx,r13
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    movsx edx,word [rcx+r14*2]
+    add eax,edx
+    call A3GrainClipG
+    mov rcx,[rbp-152]
+    add rcx,GT_CR
+    mov rdx,r13
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov [rcx+r14*2],ax
+    inc r14
+    jmp .arcx
+.arcxdone:
+    inc r13
+    jmp .arcy
+.arcydone:
+.luts:
+    ; ---- ScalingLut[3] ----
+    mov rdi,[rbp-152]
+    add rdi,GT_LUT
+    mov rsi,[rbp-8]
+    add rsi,AV_GRAIN_Y_VAL
+    mov rdx,[rbp-8]
+    add rdx,AV_GRAIN_Y_SCALE
+    mov rax,[rbp-8]
+    mov ecx,[rax+AV_GRAIN_NUM_Y]
+    call A3GrainLutBuild
+    ; plane 1 : y si chroma_from_luma sinon cb
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_CHROMA_FROM_LUMA],0
+    jne .lut1y
+    mov rdi,[rbp-152]
+    add rdi,GT_LUT+256
+    mov rsi,[rbp-8]
+    add rsi,AV_GRAIN_CB_VAL
+    mov rdx,[rbp-8]
+    add rdx,AV_GRAIN_CB_SCALE
+    mov rax,[rbp-8]
+    mov ecx,[rax+AV_GRAIN_NUM_CB]
+    call A3GrainLutBuild
+    jmp .lut2
+.lut1y:
+    mov rdi,[rbp-152]
+    add rdi,GT_LUT+256
+    mov rsi,[rbp-8]
+    add rsi,AV_GRAIN_Y_VAL
+    mov rdx,[rbp-8]
+    add rdx,AV_GRAIN_Y_SCALE
+    mov rax,[rbp-8]
+    mov ecx,[rax+AV_GRAIN_NUM_Y]
+    call A3GrainLutBuild
+.lut2:
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_CHROMA_FROM_LUMA],0
+    jne .lut2y
+    mov rdi,[rbp-152]
+    add rdi,GT_LUT+512
+    mov rsi,[rbp-8]
+    add rsi,AV_GRAIN_CR_VAL
+    mov rdx,[rbp-8]
+    add rdx,AV_GRAIN_CR_SCALE
+    mov rax,[rbp-8]
+    mov ecx,[rax+AV_GRAIN_NUM_CR]
+    call A3GrainLutBuild
+    jmp .stripes
+.lut2y:
+    mov rdi,[rbp-152]
+    add rdi,GT_LUT+512
+    mov rsi,[rbp-8]
+    add rsi,AV_GRAIN_Y_VAL
+    mov rdx,[rbp-8]
+    add rdx,AV_GRAIN_Y_SCALE
+    mov rax,[rbp-8]
+    mov ecx,[rax+AV_GRAIN_NUM_Y]
+    call A3GrainLutBuild
+.stripes:
+    mov qword [rbp-184],0       ; lumaNum
+    mov qword [rbp-192],0       ; ybase
+.stripe:
+    mov rax,[rbp-192]
+    cmp rax,[rbp-24]
+    jae .stripesdone
+    mov rax,[rbp-184]
+    and rax,1
+    mov [rbp-200],rax           ; set courant
+    ; graine stripe
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_SEED]
+    mov rcx,[rbp-184]
+    imul rcx,37
+    add rcx,178
+    and ecx,255
+    shl ecx,8
+    xor eax,ecx
+    mov rcx,[rbp-184]
+    imul rcx,173
+    add rcx,105
+    and ecx,255
+    xor eax,ecx
+    mov [rbp-160],eax
+    mov qword [rbp-248],0       ; bx (x spec, pas 16)
+.bx:
+    mov rax,[rbp-16]
+    inc rax
+    shr rax,1                   ; (w+1)/2
+    cmp [rbp-248],rax
+    jae .bxdone
+    mov edx,8
+    call A3GrainRand
+    mov ecx,eax
+    shr ecx,4
+    mov [rbp-256],rcx           ; offsetX
+    and eax,15
+    mov [rbp-264],rax           ; offsetY
+    mov qword [rbp-240],0       ; plane
+.blockplane:
+    mov rax,3
+    cmp qword [rbp-64],0
+    je .bpmax
+    mov rax,1
+.bpmax:
+    cmp [rbp-240],rax
+    jae .blockplanedone
+    ; psx/psy
+    mov qword [rbp-432],0
+    mov qword [rbp-440],0
+    cmp qword [rbp-240],0
+    je .bpsubs
+    mov rax,[rbp-48]
+    mov [rbp-432],rax
+    mov rax,[rbp-56]
+    mov [rbp-440],rax
+.bpsubs:
+    ; pox/poy
+    cmp qword [rbp-432],0
+    je .pox0
+    mov rax,[rbp-256]
+    add rax,6
+    jmp .poxok
+.pox0:
+    mov rax,[rbp-256]
+    lea rax,[rax*2+9]
+.poxok:
+    mov [rbp-352],rax
+    cmp qword [rbp-440],0
+    je .poy0
+    mov rax,[rbp-264]
+    add rax,6
+    jmp .poyok
+.poy0:
+    mov rax,[rbp-264]
+    lea rax,[rax*2+9]
+.poyok:
+    mov [rbp-360],rax
+    ; rows/cols/dstcol/stride/template/stripe
+    mov eax,34
+    mov ecx,[rbp-440]
+    shr eax,cl
+    mov [rbp-384],rax           ; rows
+    mov eax,34
+    mov ecx,[rbp-432]
+    shr eax,cl
+    mov [rbp-392],rax           ; cols
+    cmp qword [rbp-432],0
+    je .dst0
+    mov rax,[rbp-248]
+    mov [rbp-400],rax
+    jmp .dstok
+.dst0:
+    mov rax,[rbp-248]
+    lea rax,[rax*2]
+    mov [rbp-400],rax
+.dstok:
+    mov rax,[rbp-168]
+    cmp qword [rbp-240],0
+    je .strideok
+    mov rax,[rbp-176]
+.strideok:
+    mov [rbp-424],rax
+    mov rax,[rbp-152]
+    cmp qword [rbp-240],0
+    je .templok
+    add rax,GT_CB
+    cmp qword [rbp-240],1
+    je .templok
+    add rax,GT_CR-GT_CB
+.templok:
+    mov [rbp-408],rax
+    mov edx,[rbp-240]
+    mov ecx,[rbp-200]
+    call A3GrainStripePtr
+    mov [rbp-416],rax
+    mov qword [rbp-224],0       ; i
+.bpi:
+    mov rax,[rbp-224]
+    cmp rax,[rbp-384]
+    jae .bpidone
+    mov qword [rbp-232],0       ; j
+.bpj:
+    mov rax,[rbp-232]
+    cmp rax,[rbp-392]
+    jae .bpjdone
+    mov rcx,[rbp-408]
+    mov rdx,[rbp-360]
+    add rdx,[rbp-224]
+    imul rdx,164
+    lea rcx,[rcx+rdx]
+    mov rdx,[rbp-352]
+    add rdx,[rbp-232]
+    movsx eax,word [rcx+rdx*2]  ; g
+    mov [rbp-368],rax           ; (signe etendu par movsx eax? non :
+                                ;  eax ecrit, rax zero-etendu ; usage
+                                ;  dword uniquement ci-dessous)
+    ; overlap horizontal
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_OVERLAP],0
+    je .bpstore
+    cmp qword [rbp-248],0
+    je .bpstore
+    cmp qword [rbp-432],0
+    jne .bpsubx
+    cmp qword [rbp-232],2
+    jae .bpstore
+    ; old = stripe[i][dstcol+j]
+    mov rcx,[rbp-416]
+    mov rdx,[rbp-224]
+    imul rdx,[rbp-424]
+    add rdx,[rbp-400]
+    add rdx,[rbp-232]
+    movsx eax,word [rcx+rdx*2]
+    cmp qword [rbp-232],0
+    je .bpw0
+    imul eax,17
+    mov edx,[rbp-368]
+    imul edx,27
+    add eax,edx
+    jmp .bpblend
+.bpw0:
+    imul eax,27
+    mov edx,[rbp-368]
+    imul edx,17
+    add eax,edx
+    jmp .bpblend
+.bpsubx:
+    cmp qword [rbp-232],0
+    jne .bpstore
+    mov rcx,[rbp-416]
+    mov rdx,[rbp-224]
+    imul rdx,[rbp-424]
+    add rdx,[rbp-400]
+    movsx eax,word [rcx+rdx*2]
+    imul eax,23
+    mov edx,[rbp-368]
+    imul edx,22
+    add eax,edx
+.bpblend:
+    mov ecx,5
+    call A3Round2
+    call A3GrainClipG
+    mov [rbp-368],rax
+.bpstore:
+    mov rcx,[rbp-416]
+    mov rdx,[rbp-224]
+    imul rdx,[rbp-424]
+    add rdx,[rbp-400]
+    add rdx,[rbp-232]
+    mov eax,[rbp-368]
+    mov [rcx+rdx*2],ax
+    inc qword [rbp-232]
+    jmp .bpj
+.bpjdone:
+    inc qword [rbp-224]
+    jmp .bpi
+.bpidone:
+    inc qword [rbp-240]
+    jmp .blockplane
+.blockplanedone:
+    add qword [rbp-248],16
+    jmp .bx
+.bxdone:
+    ; ---- ajout chroma de la stripe (avant luma) ----
+    cmp qword [rbp-64],0
+    jne .applyluma
+    mov rax,[rbp-192]
+    mov ecx,[rbp-56]
+    shr rax,cl
+    mov [rbp-312],rax           ; cy = ybase>>suby
+    mov [rbp-448],rax           ; cy0
+.cy:
+    ; hauteur stripe chroma = 32>>suby
+    mov eax,32
+    mov ecx,[rbp-56]
+    shr eax,cl
+    add rax,[rbp-448]
+    cmp rax,[rbp-40]
+    jbe .cymax
+    mov rax,[rbp-40]
+.cymax:
+    cmp [rbp-312],rax
+    jae .cydone
+    mov qword [rbp-320],0       ; cx
+.cx:
+    mov rax,[rbp-320]
+    cmp rax,[rbp-32]
+    jae .cxdone
+    ; averageLuma (origine)
+    mov rax,[rbp-312]
+    mov ecx,[rbp-56]
+    shl rax,cl                  ; lumaY
+    mov r13,rax
+    mov rax,[rbp-320]
+    mov ecx,[rbp-48]
+    shl rax,cl                  ; lumaX
+    mov r14,rax
+    mov rcx,[r12+ST_OUTY]
+    mov rdx,r13
+    imul rdx,[rbp-16]
+    add rdx,r14
+    movzx eax,word [rcx+rdx*2]
+    cmp qword [rbp-48],0
+    je .avgok
+    mov [rbp-352],rax
+    mov rax,r14
+    inc rax
+    mov rcx,[rbp-16]
+    dec rcx
+    cmp rax,rcx
+    jbe .nextx
+    mov rax,rcx
+.nextx:
+    mov rcx,[r12+ST_OUTY]
+    mov rdx,r13
+    imul rdx,[rbp-16]
+    add rdx,rax
+    movzx eax,word [rcx+rdx*2]
+    add eax,[rbp-352]
+    mov ecx,1
+    call A3Round2
+.avgok:
+    mov [rbp-352],rax           ; averageLuma
+    mov qword [rbp-240],1       ; plane chroma
+.cplane:
+    cmp qword [rbp-240],3
+    jae .cplanedone
+    ; enabled ?
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_CHROMA_FROM_LUMA],0
+    jne .cenabled
+    cmp qword [rbp-240],1
+    je .ccbnum
+    cmp dword [rax+AV_GRAIN_NUM_CR],0
+    je .cnext
+    jmp .cenabled
+.ccbnum:
+    cmp dword [rax+AV_GRAIN_NUM_CB],0
+    je .cnext
+.cenabled:
+    ; noise stripe courant + overlap vertical
+    mov rax,[rbp-312]
+    sub rax,[rbp-448]
+    mov [rbp-224],rax           ; i
+    mov edx,[rbp-240]
+    mov ecx,[rbp-200]
+    call A3GrainStripePtr
+    mov rcx,rax
+    mov rdx,[rbp-224]
+    imul rdx,[rbp-176]
+    add rdx,[rbp-320]
+    movsx eax,word [rcx+rdx*2]
+    mov [rbp-368],rax           ; noise (dword)
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_OVERLAP],0
+    je .cnoiseok
+    cmp qword [rbp-184],0
+    je .cnoiseok
+    cmp qword [rbp-56],0
+    jne .csuby
+    cmp qword [rbp-224],2
+    jae .cnoiseok
+    mov edx,[rbp-240]
+    mov ecx,[rbp-200]
+    xor ecx,1
+    call A3GrainStripePtr
+    mov rcx,rax
+    mov rdx,[rbp-224]
+    add rdx,32
+    imul rdx,[rbp-176]
+    add rdx,[rbp-320]
+    movsx eax,word [rcx+rdx*2]  ; old
+    cmp qword [rbp-224],0
+    je .cvw0
+    imul eax,17
+    mov edx,[rbp-368]
+    imul edx,27
+    add eax,edx
+    jmp .cvblend
+.cvw0:
+    imul eax,27
+    mov edx,[rbp-368]
+    imul edx,17
+    add eax,edx
+    jmp .cvblend
+.csuby:
+    cmp qword [rbp-224],1
+    jae .cnoiseok
+    mov edx,[rbp-240]
+    mov ecx,[rbp-200]
+    xor ecx,1
+    call A3GrainStripePtr
+    mov rcx,rax
+    mov rdx,16
+    imul rdx,[rbp-176]
+    add rdx,[rbp-320]
+    movsx eax,word [rcx+rdx*2]
+    imul eax,23
+    mov edx,[rbp-368]
+    imul edx,22
+    add eax,edx
+.cvblend:
+    mov ecx,5
+    call A3Round2
+    call A3GrainClipG
+    mov [rbp-368],rax
+.cnoiseok:
+    ; orig + merged
+    mov rcx,[r12+ST_OUTU]
+    cmp qword [rbp-240],1
+    je .cout
+    mov rcx,[r12+ST_OUTV]
+.cout:
+    mov rdx,[rbp-312]
+    imul rdx,[rbp-32]
+    add rdx,[rbp-320]
+    movzx eax,word [rcx+rdx*2]
+    mov [rbp-360],rax           ; orig
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_CHROMA_FROM_LUMA],0
+    je .cmerged
+    mov rax,[rbp-352]
+    mov [rbp-376],rax           ; merged = averageLuma
+    jmp .cscale
+.cmerged:
+    ; combined = avg*(luma_mult-128) + orig*(mult-128)
+    mov rax,[rbp-8]
+    cmp qword [rbp-240],1
+    je .ccbmult
+    mov eax,[rax+AV_GRAIN_CR_LUMA_MULT]
+    sub eax,128
+    imul eax,[rbp-352]
+    mov [rbp-376],rax
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_CR_MULT]
+    sub eax,128
+    imul eax,[rbp-360]
+    add [rbp-376],eax
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_CR_OFFSET]
+    jmp .coffset
+.ccbmult:
+    mov eax,[rax+AV_GRAIN_CB_LUMA_MULT]
+    sub eax,128
+    imul eax,[rbp-352]
+    mov [rbp-376],rax
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_CB_MULT]
+    sub eax,128
+    imul eax,[rbp-360]
+    add [rbp-376],eax
+    mov rax,[rbp-8]
+    mov eax,[rax+AV_GRAIN_CB_OFFSET]
+.coffset:
+    sub eax,256
+    mov ecx,[rbp-72]
+    sub ecx,8
+    shl eax,cl                  ; (offset-256)<<(bd-8)
+    mov edx,[rbp-376]
+    sar edx,6                   ; combined>>6
+    add eax,edx
+    ; Clip1
+    cmp eax,0
+    jge .ccliphi
+    xor eax,eax
+.ccliphi:
+    mov ecx,[rbp-72]
+    mov edx,1
+    shl edx,cl
+    dec edx
+    cmp eax,edx
+    jle .cclipok
+    mov eax,edx
+.cclipok:
+    mov [rbp-376],rax           ; merged
+.cscale:
+    mov eax,[rbp-376]
+    mov edx,[rbp-240]
+    call A3GrainScaleLut
+    imul eax,[rbp-368]          ; scale * noise
+    mov ecx,[rbp-96]
+    call A3Round2
+    add eax,[rbp-360]           ; orig + noise
+    cmp eax,[rbp-128]
+    jge .cstorehi
+    mov eax,[rbp-128]
+.cstorehi:
+    cmp eax,[rbp-144]
+    jle .cstore
+    mov eax,[rbp-144]
+.cstore:
+    mov rcx,[r12+ST_OUTU]
+    cmp qword [rbp-240],1
+    je .cstoreptr
+    mov rcx,[r12+ST_OUTV]
+.cstoreptr:
+    mov rdx,[rbp-312]
+    imul rdx,[rbp-32]
+    add rdx,[rbp-320]
+    mov [rcx+rdx*2],ax
+.cnext:
+    inc qword [rbp-240]
+    jmp .cplane
+.cplanedone:
+    inc qword [rbp-320]
+    jmp .cx
+.cxdone:
+    inc qword [rbp-312]
+    jmp .cy
+.cydone:
+.applyluma:
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_NUM_Y],0
+    je .stripedone
+    mov rax,[rbp-192]
+    mov [rbp-312],rax           ; y
+.ly:
+    mov rax,[rbp-192]
+    add rax,32
+    cmp rax,[rbp-24]
+    jbe .lymax
+    mov rax,[rbp-24]
+.lymax:
+    cmp [rbp-312],rax
+    jae .lydone
+    mov qword [rbp-320],0       ; x
+.lx:
+    mov rax,[rbp-320]
+    cmp rax,[rbp-16]
+    jae .lxdone
+    mov rax,[rbp-312]
+    sub rax,[rbp-192]
+    mov [rbp-224],rax           ; i
+    xor edx,edx
+    mov ecx,[rbp-200]
+    call A3GrainStripePtr
+    mov rcx,rax
+    mov rdx,[rbp-224]
+    imul rdx,[rbp-168]
+    add rdx,[rbp-320]
+    movsx eax,word [rcx+rdx*2]
+    mov [rbp-368],rax           ; noise
+    mov rax,[rbp-8]
+    cmp dword [rax+AV_GRAIN_OVERLAP],0
+    je .lnoiseok
+    cmp qword [rbp-184],0
+    je .lnoiseok
+    cmp qword [rbp-224],2
+    jae .lnoiseok
+    xor edx,edx
+    mov ecx,[rbp-200]
+    xor ecx,1
+    call A3GrainStripePtr
+    mov rcx,rax
+    mov rdx,[rbp-224]
+    add rdx,32
+    imul rdx,[rbp-168]
+    add rdx,[rbp-320]
+    movsx eax,word [rcx+rdx*2]
+    cmp qword [rbp-224],0
+    je .lvw0
+    imul eax,17
+    mov edx,[rbp-368]
+    imul edx,27
+    add eax,edx
+    jmp .lvblend
+.lvw0:
+    imul eax,27
+    mov edx,[rbp-368]
+    imul edx,17
+    add eax,edx
+.lvblend:
+    mov ecx,5
+    call A3Round2
+    call A3GrainClipG
+    mov [rbp-368],rax
+.lnoiseok:
+    mov rcx,[r12+ST_OUTY]
+    mov rdx,[rbp-312]
+    imul rdx,[rbp-16]
+    add rdx,[rbp-320]
+    movzx eax,word [rcx+rdx*2]
+    mov [rbp-360],rax           ; orig
+    mov edx,0
+    call A3GrainScaleLut        ; eax=orig deja
+    imul eax,[rbp-368]
+    mov ecx,[rbp-96]
+    call A3Round2
+    add eax,[rbp-360]
+    cmp eax,[rbp-128]
+    jge .lstorehi
+    mov eax,[rbp-128]
+.lstorehi:
+    cmp eax,[rbp-136]
+    jle .lstore
+    mov eax,[rbp-136]
+.lstore:
+    mov rcx,[r12+ST_OUTY]
+    mov rdx,[rbp-312]
+    imul rdx,[rbp-16]
+    add rdx,[rbp-320]
+    mov [rcx+rdx*2],ax
+    inc qword [rbp-320]
+    jmp .lx
+.lxdone:
+    inc qword [rbp-312]
+    jmp .ly
+.lydone:
+.stripedone:
+    add qword [rbp-192],32
+    inc qword [rbp-184]
+    jmp .stripe
+.stripesdone:
+    ; trace type 20 (fusion v55 : 18=palette SCT)
+    mov edi,20
+    mov rax,[rbp-8]
+    mov esi,[rax+AV_GRAIN_SEED]
+    mov edx,[rax+AV_GRAIN_NUM_Y]
+    mov ecx,[rax+AV_GRAIN_NUM_CB]
+    shl ecx,8
+    or edx,ecx
+    mov ecx,[rax+AV_GRAIN_NUM_CR]
+    shl ecx,16
+    or edx,ecx
+    mov ecx,[rax+AV_GRAIN_CHROMA_FROM_LUMA]
+    shl ecx,24
+    or edx,ecx
+    mov ecx,[rax+AV_GRAIN_AR_LAG]
+    mov r8d,[rax+AV_GRAIN_SCALING_M8]
+    shl r8d,8
+    or ecx,r8d
+    mov r8d,[rax+AV_GRAIN_AR_SHIFT_M6]
+    shl r8d,16
+    or ecx,r8d
+    mov r8d,[rax+AV_GRAIN_SCALE_SHIFT]
+    shl r8d,24
+    or ecx,r8d
+    mov r8d,[rax+AV_GRAIN_OVERLAP]
+    mov r9d,[rax+AV_GRAIN_CLIP]
+    shl r9d,8
+    or r8d,r9d
+    mov r9d,[rbp-16]
+    mov r10d,[rbp-24]
+    xor r11d,r11d
+    call A3Trace8
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    add rsp,464
+    leave
+    ret
+
+section .rdata
+; Gaussian_Sequence[2048] normative AV1 (spec, tables
+; additionnelles) : echantillons gaussiens moyenne ~0, ecart-type
+; ~512, bornes [-2048,2047], multiples de 4. Transcription
+; controlee : tete 56,568,-180,... queue ...,944,428,-484,
+; min -1752 max 1688 moyenne 0,55 ecart-type 511,5 ; preuve
+; finale MAE=0 vs dav1d (test_avif_grain.py).
+A3_GAUSSIAN:
+    dw 56,568,-180,172,124,-84,172,-64,-900,24,820,224,1248,996,272,-8
+    dw -916,-388,-732,-104,-188,800,112,-652,-320,-376,140,-252,492,-168,44,-788
+    dw 588,-584,500,-228,12,680,272,-476,972,-100,652,368,432,-196,-720,-192
+    dw 1000,-332,652,-136,-552,-604,-4,192,-220,-136,1000,-52,372,-96,-624,124
+    dw -24,396,540,-12,-104,640,464,244,-208,-84,368,-528,-740,248,-968,-848
+    dw 608,376,-60,-292,-40,-156,252,-292,248,224,-280,400,-244,244,-60,76
+    dw -80,212,532,340,128,-36,824,-352,-60,-264,-96,-612,416,-704,220,-204
+    dw 640,-160,1220,-408,900,336,20,-336,-96,-792,304,48,-28,-1232,-1172,-448
+    dw 104,-292,-520,244,60,-948,0,-708,268,108,356,-548,488,-344,-136,488
+    dw -196,-224,656,-236,-1128,60,4,140,276,-676,-376,168,-108,464,8,564
+    dw 64,240,308,-300,-400,-456,-136,56,120,-408,-116,436,504,-232,328,844
+    dw -164,-84,784,-168,232,-224,348,-376,128,568,96,-1244,-288,276,848,832
+    dw -360,656,464,-384,-332,-356,728,-388,160,-192,468,296,224,140,-776,-100
+    dw 280,4,196,44,-36,-648,932,16,1428,28,528,808,772,20,268,88
+    dw -332,-284,124,-384,-448,208,-228,-1044,-328,660,380,-148,-300,588,240,540
+    dw 28,136,-88,-436,256,296,-1000,1400,0,-48,1056,-136,264,-528,-1108,632
+    dw -484,-592,-344,796,124,-668,-768,388,1296,-232,-188,-200,-288,-4,308,100
+    dw -168,256,-500,204,-508,648,-136,372,-272,-120,-1004,-552,-548,-384,548,-296
+    dw 428,-108,-8,-912,-324,-224,-88,-112,-220,-100,996,-796,548,360,-216,180
+    dw 428,-200,-212,148,96,148,284,216,-412,-320,120,-300,-384,-604,-572,-332
+    dw -8,-180,-176,696,116,-88,628,76,44,-516,240,-208,-40,100,-592,344
+    dw -308,-452,-228,20,916,-1752,-136,-340,-804,140,40,512,340,248,184,-492
+    dw 896,-156,932,-628,328,-688,-448,-616,-752,-100,560,-1020,180,-800,-64,76
+    dw 576,1068,396,660,552,-108,-28,320,-628,312,-92,-92,-472,268,16,560
+    dw 516,-672,-52,492,-100,260,384,284,292,304,-148,88,-152,1012,1064,-228
+    dw 164,-376,-684,592,-392,156,196,-524,-64,-884,160,-176,636,648,404,-396
+    dw -436,864,424,-728,988,-604,904,-592,296,-224,536,-176,-920,436,-48,1176
+    dw -884,416,-776,-824,-884,524,-548,-564,-68,-164,-96,692,364,-692,-1012,-68
+    dw 260,-480,876,-1116,452,-332,-352,892,-1088,1220,-676,12,-292,244,496,372
+    dw -32,280,200,112,-440,-96,24,-644,-184,56,-432,224,-980,272,-260,144
+    dw -436,420,356,364,-528,76,172,-744,-368,404,-752,-416,684,-688,72,540
+    dw 416,92,444,480,-72,-1416,164,-1172,-68,24,424,264,1040,128,-912,-524
+    dw -356,64,876,-12,4,-88,532,272,-524,320,276,-508,940,24,-400,-120
+    dw 756,60,236,-412,100,376,-484,400,-100,-740,-108,-260,328,-268,224,-200
+    dw -416,184,-604,-564,-20,296,60,892,-888,60,164,68,-760,216,-296,904
+    dw -336,-28,404,-356,-568,-208,-1480,-512,296,328,-360,-164,-1560,-776,1156,-428
+    dw 164,-504,-112,120,-216,-148,-264,308,32,64,-72,72,116,176,-64,-272
+    dw 460,-536,-784,-280,348,108,-752,-132,524,-540,-776,116,-296,-1196,-288,-560
+    dw 1040,-472,116,-848,-1116,116,636,696,284,-176,1016,204,-864,-648,-248,356
+    dw 972,-584,-204,264,880,528,-24,-184,116,448,-144,828,524,212,-212,52
+    dw 12,200,268,-488,-404,-880,824,-672,-40,908,-248,500,716,-576,492,-576
+    dw 16,720,-108,384,124,344,280,576,-500,252,104,-308,196,-188,-8,1268
+    dw 296,1032,-1196,436,316,372,-432,-200,-660,704,-224,596,-132,268,32,-452
+    dw 884,104,-1008,424,-1348,-280,4,-1168,368,476,696,300,-8,24,180,-592
+    dw -196,388,304,500,724,-160,244,-84,272,-256,-420,320,208,-144,-156,156
+    dw 364,452,28,540,316,220,-644,-248,464,72,360,32,-388,496,-680,-48
+    dw 208,-116,-408,60,-604,-392,548,-840,784,-460,656,-544,-388,-264,908,-800
+    dw -628,-612,-568,572,-220,164,288,-16,-308,308,-112,-636,-760,280,-668,432
+    dw 364,240,-196,604,340,384,196,592,-44,-500,432,-580,-132,636,-76,392
+    dw 4,-412,540,508,328,-356,-36,16,-220,-64,-248,-60,24,-192,368,1040
+    dw 92,-24,-1044,-32,40,104,148,192,-136,-520,56,-816,-224,732,392,356
+    dw 212,-80,-424,-1008,-324,588,-1496,576,460,-816,-848,56,-580,-92,-1372,-112
+    dw -496,200,364,52,-140,48,-48,-60,84,72,40,132,-356,-268,-104,-284
+    dw -404,732,-520,164,-304,-540,120,328,-76,-460,756,388,588,236,-436,-72
+    dw -176,-404,-316,-148,716,-604,404,-72,-88,-888,-68,944,88,-220,-344,960
+    dw 472,460,-232,704,120,832,-228,692,-508,132,-476,844,-748,-364,-44,1116
+    dw -1104,-1056,76,428,552,-692,60,356,96,-384,-188,-612,-576,736,508,892
+    dw 352,-1132,504,-24,-352,324,332,-600,-312,292,508,-144,-8,484,48,284
+    dw -260,-240,256,-100,-292,-204,-44,472,-204,908,-188,-1000,-256,92,1164,-392
+    dw 564,356,652,-28,-884,256,484,-192,760,-176,376,-524,-452,-436,860,-736
+    dw 212,124,504,-476,468,76,-472,552,-692,-944,-620,740,-240,400,132,20
+    dw 192,-196,264,-668,-1012,-60,296,-316,-828,76,-156,284,-768,-448,-832,148
+    dw 248,652,616,1236,288,-328,-400,-124,588,220,520,-696,1032,768,-740,-92
+    dw -272,296,448,-464,412,-200,392,440,-200,264,-152,-260,320,1032,216,320
+    dw -8,-64,156,-1016,1084,1172,536,484,-432,132,372,-52,-256,84,116,-352
+    dw 48,116,304,-384,412,924,-300,528,628,180,648,44,-980,-220,1320,48
+    dw 332,748,524,-268,-720,540,-276,564,-344,-208,-196,436,896,88,-392,132
+    dw 80,-964,-288,568,56,-48,-456,888,8,552,-156,-292,948,288,128,-716
+    dw -292,1192,-152,876,352,-600,-260,-812,-468,-28,-120,-32,-44,1284,496,192
+    dw 464,312,-76,-516,-380,-456,-1012,-48,308,-156,36,492,-156,-808,188,1652
+    dw 68,-120,-116,316,160,-140,352,808,-416,592,316,-480,56,528,-204,-568
+    dw 372,-232,752,-344,744,-4,324,-416,-600,768,268,-248,-88,-132,-420,-432
+    dw 80,-288,404,-316,-1216,-588,520,-108,92,-320,368,-480,-216,-92,1688,-300
+    dw 180,1020,-176,820,-68,-228,-260,436,-904,20,40,-508,440,-736,312,332
+    dw 204,760,-372,728,96,-20,-632,-520,-560,336,1076,-64,-532,776,584,192
+    dw 396,-728,-520,276,-188,80,-52,-612,-252,-48,648,212,-688,228,-52,-260
+    dw 428,-412,-272,-404,180,816,-796,48,152,484,-88,-216,988,696,188,-528
+    dw 648,-116,-180,316,476,12,-564,96,476,-252,-364,-376,-392,556,-256,-576
+    dw 260,-352,120,-16,-136,-260,-492,72,556,660,580,616,772,436,424,-32
+    dw -324,-1268,416,-324,-80,920,160,228,724,32,-516,64,384,68,-128,136
+    dw 240,248,-204,-68,252,-932,-120,-480,-628,-84,192,852,-404,-288,-132,204
+    dw 100,168,-68,-196,-868,460,1080,380,-80,244,0,484,-888,64,184,352
+    dw 600,460,164,604,-196,320,-64,588,-184,228,12,372,48,-848,-344,224
+    dw 208,-200,484,128,-20,272,-468,-840,384,256,-720,-520,-464,-580,112,-120
+    dw 644,-356,-208,-608,-528,704,560,-424,392,828,40,84,200,-152,0,-144
+    dw 584,280,-120,80,-556,-972,-196,-472,724,80,168,-32,88,160,-688,0
+    dw 160,356,372,-776,740,-128,676,-248,-480,4,-364,96,544,232,-1032,956
+    dw 236,356,20,-40,300,24,-676,-596,132,1120,-104,532,-1096,568,648,444
+    dw 508,380,188,-376,-604,1488,424,24,756,-220,-192,716,120,920,688,168
+    dw 44,-460,568,284,1144,1160,600,424,888,656,-356,-320,220,316,-176,-724
+    dw -188,-816,-628,-348,-228,-380,1012,-452,-660,736,928,404,-696,-72,-268,-892
+    dw 128,184,-344,-780,360,336,400,344,428,548,-112,136,-228,-216,-820,-516
+    dw 340,92,-136,116,-300,376,-244,100,-316,-520,-284,-12,824,164,-548,-180
+    dw -128,116,-924,-828,268,-368,-580,620,192,160,0,-1676,1068,424,-56,-360
+    dw 468,-156,720,288,-528,556,-364,548,-148,504,316,152,-648,-620,-684,-24
+    dw -376,-384,-108,-920,-1032,768,180,-264,-508,-1268,-260,-60,300,-240,988,724
+    dw -376,-576,-212,-736,556,192,1092,-620,-880,376,-56,-4,-216,-32,836,268
+    dw 396,1332,864,-600,100,56,-412,-92,356,180,884,-468,-436,292,-388,-804
+    dw -704,-840,368,-348,140,-724,1536,940,372,112,-372,436,-480,1136,296,-32
+    dw -228,132,-48,-220,868,-1016,-60,-1044,-464,328,916,244,12,-736,-296,360
+    dw 468,-376,-108,-92,788,368,-56,544,400,-672,-420,728,16,320,44,-284
+    dw -380,-796,488,132,204,-596,-372,88,-152,-908,-636,-572,-624,-116,-692,-200
+    dw -56,276,-88,484,-324,948,864,1000,-456,-184,-276,292,-296,156,676,320
+    dw 160,908,-84,-1236,-288,-116,260,-372,-644,732,-756,-96,84,344,-520,348
+    dw -688,240,-84,216,-1044,-136,-676,-396,-1500,960,-40,176,168,1516,420,-504
+    dw -344,-364,-360,1216,-940,-380,-212,252,-660,-708,484,-444,-152,928,-120,1112
+    dw 476,-260,560,-148,-344,108,-196,228,-288,504,560,-328,-88,288,-1008,460
+    dw -228,468,-836,-196,76,388,232,412,-1168,-716,-644,756,-172,-356,-504,116
+    dw 432,528,48,476,-168,-608,448,160,-532,-272,28,-676,-12,828,980,456
+    dw 520,104,-104,256,-344,-4,-28,-368,-52,-524,-572,-556,-200,768,1124,-208
+    dw -512,176,232,248,-148,-888,604,-600,-304,804,-156,-212,488,-192,-804,-256
+    dw 368,-360,-916,-328,228,-240,-448,-472,856,-556,-364,572,-12,-156,-368,-340
+    dw 432,252,-752,-152,288,268,-580,-848,-592,108,-76,244,312,-716,592,-80
+    dw 436,360,4,-248,160,516,584,732,44,-468,-280,-292,-156,-588,28,308
+    dw 912,24,124,156,180,-252,944,-924,-772,-520,-428,-624,300,-212,-1144,32
+    dw -724,800,-1128,-212,-1288,-848,180,-416,440,192,-576,-792,-76,-1080,80,-532
+    dw -352,-132,380,-820,148,1112,128,164,456,700,-924,144,-668,-384,648,-832
+    dw 508,552,-52,-100,-656,208,-568,748,-88,680,232,300,192,-408,-1012,-152
+    dw -252,-268,272,-876,-664,-648,-332,-136,16,12,1152,-28,332,-536,320,-672
+    dw -460,-316,532,-260,228,-40,1052,-816,180,88,-496,-556,-672,-368,428,92
+    dw 356,404,-408,252,196,-176,-556,792,268,32,372,40,96,-332,328,120
+    dw 372,-900,-40,472,-264,-592,952,128,656,112,664,-232,420,4,-344,-464
+    dw 556,244,-416,-32,252,0,-412,188,-696,508,-476,324,-1096,656,-312,560
+    dw 264,-136,304,160,-64,-580,248,336,-720,560,-348,-288,-276,-196,-500,852
+    dw -544,-236,-1128,-992,-776,116,56,52,860,884,212,-12,168,1020,512,-552
+    dw 924,-148,716,188,164,-340,-520,-184,880,-152,-680,-208,-1156,-300,-528,-472
+    dw 364,100,-744,-1056,-32,540,280,144,-676,-32,-232,-280,-224,96,568,-76
+    dw 172,148,148,104,32,-296,-32,788,-80,32,-16,280,288,944,428,-484
+section .text
+
+; ============================================================================
+; v55 SCT : palette intra (5.11.46/5.11.49, prediction 7.11.2.6) et
+; intra block copy (use_intrabc 5.11.10, find_mv_stack 7.10.2,
+; assign_mv/read_mv 5.11.31/5.11.33, prediction 7.11.3, var-tx
+; 5.11.16/5.11.17, transform_tree 5.11.37). 100% assembleur, aucun
+; etat global : etat r12 + workspace (tableaux MI SCT 43 o/MI,
+; cartes palette 64x64, intermediaire IBC). Flux incoherent :
+; bornes defensives, jamais d'acces hors workspace.
+; ============================================================================
+section .text
+
+; A3SctPtr(ecx=which, edx=row, r8d=col) -> rax
+; which : 0 PaletteSizes Y (1 o/MI), 1 PaletteSizes UV, 2 PaletteColors
+; Y (16 o/MI), 3 PaletteColors U, 4 IsInters (1 o/MI), 5 Mvs (8 o/MI).
+; Layout SCTARR : [0,N) [N,2N) [2N,18N) [18N,34N) [34N,35N) [35N,43N).
+; Ecrase rax/rcx/rdx/r8/r9/r10, preserve le reste.
+A3SctPtr:
+    mov r9d,[r12+ST_SCT_MIN]    ; N
+    mov eax,[r12+ST_MI_COLS]
+    imul eax,edx
+    add eax,r8d                 ; index MI
+    cmp ecx,2
+    je .coly
+    cmp ecx,3
+    je .colu
+    cmp ecx,5
+    je .dv
+    ; 1 octet/MI : offset = which*N (0,1) ou 34*N (4)
+    cmp ecx,4
+    je .isinter
+    imul r9d,ecx
+    jmp .fin1
+.isinter:
+    imul r9d,34
+.fin1:
+    add rax,r9
+    add rax,[r12+ST_SCTARR]
+    ret
+.coly:
+    lea r9,[r9*2]               ; 2N
+    jmp .col
+.colu:
+    imul r9,18                  ; 18N
+.col:
+    shl rax,4                   ; index*16
+    add rax,r9
+    add rax,[r12+ST_SCTARR]
+    ret
+.dv:
+    imul r9,35                  ; 35N
+    shl rax,3                   ; index*8
+    add rax,r9
+    add rax,[r12+ST_SCTARR]
+    ret
+
+; A3Clip1(eax) -> eax Clip1 profondeur courante. Ecrase ecx.
+A3Clip1:
+    test eax,eax
+    jns .hi
+    xor eax,eax
+    ret
+.hi:
+    mov ecx,[r12+ST_DEPTH]
+    mov edx,1
+    shl edx,cl
+    dec edx
+    cmp eax,edx
+    jle .done
+    mov eax,edx
+.done:
+    ret
+
+; A3PaletteCache(edi=plane 0 Y / 1 U) -> eax n, ST_PALCACHE rempli
+; (get_palette_cache 5.11.46). Preserve rbx/rbp/r13-r15.
+A3PaletteCache:
+    push rbx
+    push rbp
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,48                  ; -4 plane, -8 aboveN, -12 leftN,
+                                ; -16 aboveIdx, -20 leftIdx, -24 n,
+                                ; -32 ptr above (q), -40 ptr left (q)
+    mov [rbp-4],edi
+    mov dword [rbp-8],0
+    mov qword [rbp-32],0
+    mov eax,[r12+ST_MI_ROW]
+    test eax,15                 ; (MiRow*4)%64 != 0 <=> MiRow%16
+    jz .noabove
+    test eax,eax
+    jz .noabove                 ; defensif
+    mov ecx,edi
+    mov edx,eax
+    dec edx
+    mov r8d,[r12+ST_MI_COL]
+    call A3SctPtr
+    movzx eax,byte [rax]
+    cmp eax,8
+    jbe .anok
+    mov eax,8
+.anok:
+    mov [rbp-8],eax
+    mov ecx,[rbp-4]
+    add ecx,2                   ; couleurs Y/U
+    mov edx,[r12+ST_MI_ROW]
+    dec edx
+    mov r8d,[r12+ST_MI_COL]
+    call A3SctPtr
+    mov [rbp-32],rax
+.noabove:
+    mov dword [rbp-12],0
+    mov qword [rbp-40],0
+    cmp dword [r12+ST_AVAILL],0
+    je .noleft
+    mov ecx,[rbp-4]
+    mov edx,[r12+ST_MI_ROW]
+    mov r8d,[r12+ST_MI_COL]
+    dec r8d
+    call A3SctPtr
+    movzx eax,byte [rax]
+    cmp eax,8
+    jbe .lnok
+    mov eax,8
+.lnok:
+    mov [rbp-12],eax
+    mov ecx,[rbp-4]
+    add ecx,2
+    mov edx,[r12+ST_MI_ROW]
+    mov r8d,[r12+ST_MI_COL]
+    dec r8d
+    call A3SctPtr
+    mov [rbp-40],rax
+.noleft:
+    mov dword [rbp-16],0
+    mov dword [rbp-20],0
+    mov dword [rbp-24],0
+.merge:
+    mov eax,[rbp-16]
+    cmp eax,[rbp-8]
+    jae .tailabove
+    mov eax,[rbp-20]
+    cmp eax,[rbp-12]
+    jae .tailabove
+    mov rax,[rbp-32]
+    mov ecx,[rbp-16]
+    movzx r13d,word [rax+rcx*2] ; aboveC
+    mov rax,[rbp-40]
+    mov ecx,[rbp-20]
+    movzx r14d,word [rax+rcx*2] ; leftC
+    cmp r14d,r13d
+    jb .takeleft
+    ; prendre aboveC
+    mov ebx,r13d
+    inc dword [rbp-16]
+    cmp r14d,r13d
+    jne .emit
+    inc dword [rbp-20]          ; egalite : avancer les deux
+    jmp .emit
+.takeleft:
+    mov ebx,r14d
+    inc dword [rbp-20]
+.emit:
+    mov eax,[rbp-24]
+    test eax,eax
+    jz .store
+    cmp ebx,[r12+ST_PALCACHE+rax*4-4]
+    je .merge                   ; doublon
+.store:
+    cmp eax,16
+    jae .merge                  ; defensif (max reel 16)
+    mov [r12+ST_PALCACHE+rax*4],ebx
+    inc dword [rbp-24]
+    jmp .merge
+.tailabove:
+    mov eax,[rbp-16]
+    cmp eax,[rbp-8]
+    jae .tailleft
+    mov rcx,[rbp-32]
+    movzx ebx,word [rcx+rax*2]
+    inc dword [rbp-16]
+    mov eax,[rbp-24]
+    test eax,eax
+    jz .storea
+    cmp ebx,[r12+ST_PALCACHE+rax*4-4]
+    je .tailabove
+.storea:
+    cmp eax,16
+    jae .tailabove
+    mov [r12+ST_PALCACHE+rax*4],ebx
+    inc dword [rbp-24]
+    jmp .tailabove
+.tailleft:
+    mov eax,[rbp-20]
+    cmp eax,[rbp-12]
+    jae .done
+    mov rcx,[rbp-40]
+    movzx ebx,word [rcx+rax*2]
+    inc dword [rbp-20]
+    mov eax,[rbp-24]
+    test eax,eax
+    jz .storel
+    cmp ebx,[r12+ST_PALCACHE+rax*4-4]
+    je .tailleft
+.storel:
+    cmp eax,16
+    jae .tailleft
+    mov [r12+ST_PALCACHE+rax*4],ebx
+    inc dword [rbp-24]
+    jmp .tailleft
+.done:
+    mov eax,[rbp-24]
+    add rsp,48
+    pop r15
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+
+; A3PaletteColorsYU(edi=plane 0 Y / 1 U, esi=size) : couleurs triees
+; dans ST_PALCOL_Y / ST_PALCOL_U (5.11.46). Preserve rbx/rbp/r13-r15.
+A3PaletteColorsYU:
+    push rbx
+    push rbp
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,32                  ; -4 plane, -8 size, -12 idx,
+                                ; -16 cacheN, -20 bits, -24 i
+    mov [rbp-4],edi
+    mov [rbp-8],esi
+    call A3PaletteCache
+    mov [rbp-16],eax
+    mov dword [rbp-12],0
+    mov dword [rbp-24],0
+.cacheloop:
+    mov eax,[rbp-24]
+    cmp eax,[rbp-16]
+    jae .cachedone
+    mov eax,[rbp-12]
+    cmp eax,[rbp-8]
+    jae .cachedone
+    mov ecx,1
+    call A3Lit                  ; use_palette_color_cache
+    test eax,eax
+    jz .cachenext
+    mov eax,[rbp-24]
+    mov eax,[r12+ST_PALCACHE+rax*4]
+    mov ecx,[rbp-12]
+    cmp dword [rbp-4],0
+    jne .storeu1
+    mov [r12+ST_PALCOL_Y+rcx*4],eax
+    jmp .stored1
+.storeu1:
+    mov [r12+ST_PALCOL_U+rcx*4],eax
+.stored1:
+    inc dword [rbp-12]
+.cachenext:
+    inc dword [rbp-24]
+    jmp .cacheloop
+.cachedone:
+    mov eax,[rbp-12]
+    cmp eax,[rbp-8]
+    jae .sort
+    mov ecx,[r12+ST_DEPTH]
+    call A3Lit                  ; premiere couleur non-cache
+    mov ecx,[rbp-12]
+    cmp dword [rbp-4],0
+    jne .storeu2
+    mov [r12+ST_PALCOL_Y+rcx*4],eax
+    jmp .stored2
+.storeu2:
+    mov [r12+ST_PALCOL_U+rcx*4],eax
+.stored2:
+    inc dword [rbp-12]
+    mov eax,[rbp-12]
+    cmp eax,[rbp-8]
+    jae .sort
+    mov ecx,2
+    call A3Lit                  ; palette_num_extra_bits
+    add eax,[r12+ST_DEPTH]
+    sub eax,3                   ; paletteBits = BitDepth-3+extra
+    mov [rbp-20],eax
+.deltaloop:
+    mov eax,[rbp-12]
+    cmp eax,[rbp-8]
+    jae .sort
+    mov ecx,[rbp-20]
+    cmp ecx,0
+    jge .bitsok
+    xor ecx,ecx                 ; defensif fuzz : L(0)=0
+.bitsok:
+    cmp ecx,32
+    jbe .bitsok2
+    mov ecx,32
+.bitsok2:
+    call A3Lit                  ; palette_delta
+    cmp dword [rbp-4],0
+    jne .nodeltainc
+    inc eax                     ; Y : delta++
+.nodeltainc:
+    mov ecx,[rbp-12]
+    dec ecx
+    cmp dword [rbp-4],0
+    jne .prevu
+    add eax,[r12+ST_PALCOL_Y+rcx*4]
+    jmp .clip
+.prevu:
+    add eax,[r12+ST_PALCOL_U+rcx*4]
+.clip:
+    call A3Clip1
+    mov ecx,[rbp-12]
+    cmp dword [rbp-4],0
+    jne .storeu3
+    mov [r12+ST_PALCOL_Y+rcx*4],eax
+    jmp .stored3
+.storeu3:
+    mov [r12+ST_PALCOL_U+rcx*4],eax
+.stored3:
+    ; range = (1<<BitDepth) - couleur - (Y ? 1 : 0)
+    mov ecx,[r12+ST_DEPTH]
+    mov edx,1
+    shl edx,cl
+    sub edx,eax
+    cmp dword [rbp-4],0
+    jne .rangeok
+    dec edx
+.rangeok:
+    ; paletteBits = Min(paletteBits, CeilLog2(range)), borne >= 0
+    cmp edx,1
+    jle .bits0
+    dec edx
+    bsr edx,edx
+    inc edx                     ; CeilLog2(range)
+    cmp edx,[rbp-20]
+    jae .bitskeep
+    mov [rbp-20],edx
+    jmp .bitskeep
+.bits0:
+    mov dword [rbp-20],0
+.bitskeep:
+    inc dword [rbp-12]
+    jmp .deltaloop
+.sort:                          ; tri insertion croissant (<= 8)
+    mov dword [rbp-24],1
+.sorti:
+    mov eax,[rbp-24]
+    cmp eax,[rbp-8]
+    jae .done
+    cmp dword [rbp-4],0
+    jne .keyu
+    mov ebx,[r12+ST_PALCOL_Y+rax*4]
+    jmp .keydone
+.keyu:
+    mov ebx,[r12+ST_PALCOL_U+rax*4]
+.keydone:
+    mov r13d,eax
+    dec r13d                    ; j = i-1
+.sortj:
+    cmp r13d,0
+    jl .insert
+    cmp dword [rbp-4],0
+    jne .cmpu
+    mov eax,[r12+ST_PALCOL_Y+r13*4]
+    jmp .cmpdone
+.cmpu:
+    mov eax,[r12+ST_PALCOL_U+r13*4]
+.cmpdone:
+    cmp eax,ebx
+    jle .insert
+    lea ecx,[r13+1]
+    cmp dword [rbp-4],0
+    jne .shiftu
+    mov [r12+ST_PALCOL_Y+rcx*4],eax
+    jmp .shiftdone
+.shiftu:
+    mov [r12+ST_PALCOL_U+rcx*4],eax
+.shiftdone:
+    dec r13d
+    jmp .sortj
+.insert:
+    lea ecx,[r13+1]
+    cmp dword [rbp-4],0
+    jne .insu
+    mov [r12+ST_PALCOL_Y+rcx*4],ebx
+    jmp .insdone
+.insu:
+    mov [r12+ST_PALCOL_U+rcx*4],ebx
+.insdone:
+    inc dword [rbp-24]
+    jmp .sorti
+.done:
+    add rsp,32
+    pop r15
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+
+; A3PaletteColorsV(esi=size) : ST_PALCOL_V, non triees (5.11.46).
+A3PaletteColorsV:
+    push rbx
+    push rbp
+    push r13
+    mov rbp,rsp
+    sub rsp,32                  ; -4 size, -8 idx, -12 bits, -16 maxVal
+    mov [rbp-4],esi
+    mov ecx,1
+    call A3Lit                  ; delta_encode_palette_colors_v
+    test eax,eax
+    jz .plain
+    mov ecx,2
+    call A3Lit                  ; palette_num_extra_bits_v
+    add eax,[r12+ST_DEPTH]
+    sub eax,4                   ; paletteBits = BitDepth-4+extra
+    mov [rbp-12],eax
+    mov ecx,[r12+ST_DEPTH]
+    mov edx,1
+    shl edx,cl
+    mov [rbp-16],edx            ; maxVal
+    call A3Lit                  ; palette_colors_v[0] L(BitDepth), ecx=depth
+    mov [r12+ST_PALCOL_V],eax
+    mov dword [rbp-8],1
+.dloop:
+    mov eax,[rbp-8]
+    cmp eax,[rbp-4]
+    jae .done
+    mov ecx,[rbp-12]
+    call A3Lit                  ; palette_delta_v
+    mov ebx,eax
+    test eax,eax
+    jz .nosign
+    mov ecx,1
+    call A3Lit                  ; signe
+    test eax,eax
+    jz .nosign
+    neg ebx
+.nosign:
+    mov eax,[rbp-8]
+    dec eax
+    mov eax,[r12+ST_PALCOL_V+rax*4]
+    add eax,ebx                 ; val
+    cmp eax,0
+    jge .vhi
+    add eax,[rbp-16]
+.vhi:
+    cmp eax,[rbp-16]
+    jl .vok
+    sub eax,[rbp-16]
+.vok:
+    call A3Clip1
+    mov ecx,[rbp-8]
+    mov [r12+ST_PALCOL_V+rcx*4],eax
+    inc dword [rbp-8]
+    jmp .dloop
+.plain:
+    mov dword [rbp-8],0
+.ploop:
+    mov eax,[rbp-8]
+    cmp eax,[rbp-4]
+    jae .done
+    mov ecx,[r12+ST_DEPTH]
+    call A3Lit
+    mov ecx,[rbp-8]
+    mov [r12+ST_PALCOL_V+rcx*4],eax
+    inc dword [rbp-8]
+    jmp .ploop
+.done:
+    add rsp,32
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+
+; A3PaletteModeInfo : palette_mode_info (5.11.46), appele seulement
+; en intra (pas intrabc). Preserve rbx/rbp/r13-r15.
+A3PaletteModeInfo:
+    cmp dword [r12+ST_ALLOW_SCT],0
+    je .done0
+    cmp dword [r12+ST_MI_SIZE],3
+    jb .done0                   ; MiSize < BLOCK_8X8 : pas de palette
+    push rbx
+    push rbp
+    push r13
+    mov rbp,rsp
+    sub rsp,16                  ; -4 bsizeCtx, -8 ctx
+    lea rax,[A3_NUM4_W]
+    mov ecx,[r12+ST_MI_SIZE]
+    movzx eax,byte [rax+rcx]
+    cmp eax,16
+    ja .done                    ; Block_Width > 64
+    lea rax,[A3_NUM4_H]
+    movzx eax,byte [rax+rcx]
+    cmp eax,16
+    ja .done                    ; Block_Height > 64
+    lea rax,[A3_MI_W_LOG2]
+    movzx eax,byte [rax+rcx]
+    lea rdx,[A3_MI_H_LOG2]
+    movzx edx,byte [rdx+rcx]
+    add eax,edx
+    sub eax,2                   ; bsizeCtx 0..6
+    cmp eax,6
+    jbe .ctxok
+    mov eax,6                   ; defensif
+.ctxok:
+    mov [rbp-4],eax
+    cmp dword [r12+ST_YMODE],0
+    jne .uv                     ; YMode != DC_PRED : pas palette Y
+    mov dword [rbp-8],0
+    cmp dword [r12+ST_AVAILU],0
+    je .ctxl
+    mov ecx,0
+    mov edx,[r12+ST_MI_ROW]
+    dec edx
+    mov r8d,[r12+ST_MI_COL]
+    call A3SctPtr
+    cmp byte [rax],0
+    je .ctxl
+    inc dword [rbp-8]
+.ctxl:
+    cmp dword [r12+ST_AVAILL],0
+    je .ctxdone
+    mov ecx,0
+    mov edx,[r12+ST_MI_ROW]
+    mov r8d,[r12+ST_MI_COL]
+    dec r8d
+    call A3SctPtr
+    cmp byte [rax],0
+    je .ctxdone
+    inc dword [rbp-8]
+.ctxdone:
+    mov eax,[rbp-4]
+    lea eax,[rax+rax*2]
+    add eax,[rbp-8]             ; bsizeCtx*3+ctx
+    A3SYM A3_CDFOFF_PALYMODE,eax,3
+    test eax,eax
+    jz .uv
+    mov eax,[rbp-4]
+    A3SYM A3_CDFOFF_PALYSIZE,eax,8
+    add eax,2
+    mov [r12+ST_PALY],eax
+    xor edi,edi
+    mov esi,eax
+    call A3PaletteColorsYU
+.uv:
+    cmp dword [r12+ST_HASCHROMA],0
+    je .done
+    cmp dword [r12+ST_UVMODE],0
+    jne .done                   ; UVMode != DC_PRED
+    xor eax,eax
+    cmp dword [r12+ST_PALY],0
+    je .uvctx
+    mov eax,1
+.uvctx:
+    A3SYM A3_CDFOFF_PALUVMODE,eax,3
+    test eax,eax
+    jz .done
+    mov eax,[rbp-4]
+    A3SYM A3_CDFOFF_PALUVSIZE,eax,8
+    add eax,2
+    mov [r12+ST_PALUV],eax
+    mov edi,1
+    mov esi,eax
+    call A3PaletteColorsYU
+    mov esi,[r12+ST_PALUV]
+    call A3PaletteColorsV
+.done:
+    add rsp,16
+    pop r13
+    pop rbp
+    pop rbx
+.done0:
+    ret
+
+; A3PaletteColorCtx(rdi=map, esi=r, edx=c, ecx=n) -> eax ctx 0..4,
+; ST_COLORORD/ST_SCORES remplis (get_palette_color_context 5.11.49).
+; Ecrase rax/rcx/rdx/rsi/rdi/r8-r11.
+A3PaletteColorCtx:
+    mov r8d,ecx                 ; n
+    xor ecx,ecx
+.init:
+    cmp ecx,8
+    jae .initdone
+    mov byte [r12+ST_SCORES+rcx],0
+    mov [r12+ST_COLORORD+rcx],cl
+    inc ecx
+    jmp .init
+.initdone:
+    test edx,edx
+    jz .noleft
+    mov eax,esi
+    shl eax,6
+    add eax,edx
+    movzx eax,byte [rdi+rax-1]  ; gauche
+    cmp eax,8
+    jae .noleft
+    add byte [r12+ST_SCORES+rax],2
+.noleft:
+    test esi,esi
+    jz .noabove
+    test edx,edx
+    jz .noaboveleft
+    mov eax,esi
+    dec eax
+    shl eax,6
+    add eax,edx
+    movzx eax,byte [rdi+rax-1]  ; haut-gauche
+    cmp eax,8
+    jae .noaboveleft
+    inc byte [r12+ST_SCORES+rax]
+.noaboveleft:
+    mov eax,esi
+    dec eax
+    shl eax,6
+    add eax,edx
+    movzx eax,byte [rdi+rax]    ; haut
+    cmp eax,8
+    jae .noabove
+    add byte [r12+ST_SCORES+rax],2
+.noabove:
+    ; tri partiel exact : pour i=0..2, max dans [i,n), deplacement
+    xor r9d,r9d                 ; i
+.sorti:
+    cmp r9d,3
+    jae .hash
+    cmp r9d,r8d
+    jae .hash
+    mov r10d,r9d                ; maxIdx
+    lea ecx,[r9+1]              ; j
+.sortj:
+    cmp ecx,r8d
+    jae .sortjdone
+    movzx eax,byte [r12+ST_SCORES+rcx]
+    movzx edx,byte [r12+ST_SCORES+r10]
+    cmp eax,edx
+    jbe .sortjnext
+    mov r10d,ecx
+.sortjnext:
+    inc ecx
+    jmp .sortj
+.sortjdone:
+    cmp r10d,r9d
+    je .sortinext
+    movzx r11d,byte [r12+ST_SCORES+r10]    ; maxScore
+    movzx esi,byte [r12+ST_COLORORD+r10]   ; maxColor
+    mov ecx,r10d
+.shift:
+    cmp ecx,r9d
+    jbe .shiftdone
+    movzx eax,byte [r12+ST_SCORES+rcx-1]
+    mov [r12+ST_SCORES+rcx],al
+    movzx eax,byte [r12+ST_COLORORD+rcx-1]
+    mov [r12+ST_COLORORD+rcx],al
+    dec ecx
+    jmp .shift
+.shiftdone:
+    mov [r12+ST_SCORES+r9],r11b
+    mov [r12+ST_COLORORD+r9],sil
+.sortinext:
+    inc r9d
+    jmp .sorti
+.hash:
+    movzx eax,byte [r12+ST_SCORES]
+    movzx ecx,byte [r12+ST_SCORES+1]
+    lea eax,[rax+rcx*2]
+    movzx ecx,byte [r12+ST_SCORES+2]
+    lea eax,[rax+rcx*2]         ; hash 0..8
+    cmp eax,8
+    jbe .hashok
+    mov eax,8
+.hashok:
+    lea rcx,[A3_PAL_CTX]
+    movsx eax,byte [rcx+rax]
+    cmp eax,0
+    jge .done
+    xor eax,eax                 ; defensif (hash impossible)
+.done:
+    ret
+
+; A3PaletteTokensOne(rdi=map, esi=blockW, edx=blockH, ecx=onsW,
+; r8d=onsH, r9d=size, r10d=plane 0 Y / 1 UV) : diagonales + extension.
+; Preserve rbx/rbp/r13-r15.
+A3PaletteTokensOne:
+    push rbx
+    push rbp
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,64                  ; -4 bw,-8 bh,-12 onsw,-16 onsh,
+                                ; -20 size,-24 plane,-32 map(q),
+                                ; -36 i,-40 j,-44 jmin
+    mov [rbp-4],esi
+    mov [rbp-8],edx
+    mov [rbp-12],ecx
+    mov [rbp-16],r8d
+    mov [rbp-20],r9d
+    mov [rbp-24],r10d
+    mov [rbp-32],rdi
+    mov edi,r9d
+    call A3Ns                   ; NS(size) premier indice
+    cmp eax,[rbp-20]
+    jb .firstok
+    xor eax,eax                 ; defensif
+.firstok:
+    mov rcx,[rbp-32]
+    mov [rcx],al
+    mov dword [rbp-36],1        ; i
+.iloop:
+    mov eax,[rbp-16]
+    add eax,[rbp-12]
+    dec eax
+    cmp [rbp-36],eax
+    jae .extend
+    mov eax,[rbp-36]
+    mov ecx,[rbp-12]
+    dec ecx
+    cmp eax,ecx
+    jbe .jstart
+    mov eax,ecx
+.jstart:
+    mov [rbp-40],eax            ; j = Min(i, onsw-1)
+    mov eax,[rbp-36]
+    sub eax,[rbp-16]
+    inc eax
+    cmp eax,0
+    jge .jminok
+    xor eax,eax
+.jminok:
+    mov [rbp-44],eax            ; jmin = Max(0, i-onsh+1)
+.jloop:
+    mov eax,[rbp-40]
+    cmp eax,[rbp-44]
+    jl .inext
+    mov rdi,[rbp-32]
+    mov esi,[rbp-36]
+    sub esi,[rbp-40]            ; r = i-j
+    mov edx,[rbp-40]            ; c = j
+    mov ecx,[rbp-20]
+    call A3PaletteColorCtx      ; eax ctx
+    ; lignes CDF de longueurs variables (size+1) : offset octet
+    ; direct, index 0. Mots avant taille s : 5*(s*(s+1)/2-3),
+    ; plus ctx*(s+1).
+    mov ecx,[rbp-20]
+    lea edx,[rcx+1]
+    imul ecx,edx
+    shr ecx,1
+    sub ecx,3
+    imul ecx,5
+    mov edx,[rbp-20]
+    inc edx
+    imul eax,edx                ; ctx*(size+1)
+    add ecx,eax
+    shl ecx,1                   ; octets
+    mov eax,edx                 ; longueur ligne = size+1
+    cmp dword [rbp-24],0
+    jne .uvcdf
+    add ecx,A3_CDFOFF_PALYCOL
+    A3SYM ecx,0,eax
+    jmp .symdone
+.uvcdf:
+    add ecx,A3_CDFOFF_PALUVCOL
+    A3SYM ecx,0,eax
+.symdone:
+    cmp eax,[rbp-20]
+    jb .idxok
+    xor eax,eax                 ; defensif
+.idxok:
+    movzx eax,byte [r12+ST_COLORORD+rax]
+    mov rcx,[rbp-32]
+    mov edx,[rbp-36]
+    sub edx,[rbp-40]
+    shl edx,6
+    add edx,[rbp-40]
+    mov [rcx+rdx],al
+    dec dword [rbp-40]
+    jmp .jloop
+.inext:
+    inc dword [rbp-36]
+    jmp .iloop
+.extend:                        ; colonnes puis lignes hors ecran
+    mov dword [rbp-36],0        ; i < onsh
+.exti:
+    mov eax,[rbp-36]
+    cmp eax,[rbp-16]
+    jae .extrows
+    mov eax,[rbp-12]
+    mov [rbp-40],eax            ; j = onsw
+.extj:
+    mov eax,[rbp-40]
+    cmp eax,[rbp-4]
+    jae .extinext
+    mov rcx,[rbp-32]
+    mov edx,[rbp-36]
+    shl edx,6
+    mov r8d,edx
+    add edx,[rbp-12]
+    dec edx
+    movzx eax,byte [rcx+rdx]
+    add r8d,[rbp-40]
+    mov [rcx+r8],al
+    inc dword [rbp-40]
+    jmp .extj
+.extinext:
+    inc dword [rbp-36]
+    jmp .exti
+.extrows:
+    mov eax,[rbp-16]
+    mov [rbp-36],eax            ; i = onsh
+.extri:
+    mov eax,[rbp-36]
+    cmp eax,[rbp-8]
+    jae .done
+    mov dword [rbp-40],0
+.extrj:
+    mov eax,[rbp-40]
+    cmp eax,[rbp-4]
+    jae .extrinext
+    mov rcx,[rbp-32]
+    mov edx,[rbp-16]
+    dec edx
+    shl edx,6
+    add edx,[rbp-40]
+    movzx eax,byte [rcx+rdx]
+    mov edx,[rbp-36]
+    shl edx,6
+    add edx,[rbp-40]
+    mov [rcx+rdx],al
+    inc dword [rbp-40]
+    jmp .extrj
+.extrinext:
+    inc dword [rbp-36]
+    jmp .extri
+.done:
+    add rsp,64
+    pop r15
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+
+; A3PaletteTokens : palette_tokens (5.11.49). Preserve rbx/rbp/r13-r15.
+A3PaletteTokens:
+    cmp dword [r12+ST_PALY],0
+    jne .go
+    cmp dword [r12+ST_PALUV],0
+    je .done0
+.go:
+    push rbx
+    push rbp
+    mov rbp,rsp
+    sub rsp,32                  ; -4 bw,-8 bh,-12 onsw,-16 onsh
+    lea rax,[A3_NUM4_W]
+    mov ecx,[r12+ST_MI_SIZE]
+    movzx eax,byte [rax+rcx]
+    shl eax,2
+    mov [rbp-4],eax             ; blockWidth
+    lea rax,[A3_NUM4_H]
+    movzx eax,byte [rax+rcx]
+    shl eax,2
+    mov [rbp-8],eax             ; blockHeight
+    mov eax,[r12+ST_MI_COLS]
+    sub eax,[r12+ST_MI_COL]
+    shl eax,2
+    cmp eax,[rbp-4]
+    jbe .onsw
+    mov eax,[rbp-4]
+.onsw:
+    mov [rbp-12],eax
+    mov eax,[r12+ST_MI_ROWS]
+    sub eax,[r12+ST_MI_ROW]
+    shl eax,2
+    cmp eax,[rbp-8]
+    jbe .onsh
+    mov eax,[rbp-8]
+.onsh:
+    mov [rbp-16],eax
+    cmp dword [r12+ST_PALY],0
+    je .uv
+    mov rdi,[r12+ST_PALMAPY]
+    mov esi,[rbp-4]
+    mov edx,[rbp-8]
+    mov ecx,[rbp-12]
+    mov r8d,[rbp-16]
+    mov r9d,[r12+ST_PALY]
+    xor r10d,r10d
+    call A3PaletteTokensOne
+.uv:
+    cmp dword [r12+ST_PALUV],0
+    je .done
+    mov eax,[rbp-4]
+    mov ecx,[r12+ST_SUBX]
+    shr eax,cl
+    mov [rbp-4],eax
+    mov eax,[rbp-12]
+    shr eax,cl
+    mov [rbp-12],eax
+    mov eax,[rbp-8]
+    mov ecx,[r12+ST_SUBY]
+    shr eax,cl
+    mov [rbp-8],eax
+    mov eax,[rbp-16]
+    shr eax,cl
+    mov [rbp-16],eax
+    cmp dword [rbp-4],4
+    jae .wok
+    add dword [rbp-4],2
+    add dword [rbp-12],2
+.wok:
+    cmp dword [rbp-8],4
+    jae .hok
+    add dword [rbp-8],2
+    add dword [rbp-16],2
+.hok:
+    mov rdi,[r12+ST_PALMAPUV]
+    mov esi,[rbp-4]
+    mov edx,[rbp-8]
+    mov ecx,[rbp-12]
+    mov r8d,[rbp-16]
+    mov r9d,[r12+ST_PALUV]
+    mov r10d,1
+    call A3PaletteTokensOne
+.done:
+    add rsp,32
+    pop rbp
+    pop rbx
+.done0:
+    ret
+
+; A3PredictPalette(edi=plane, esi=sx, edx=sy, ecx=txsz, r8d=x, r9d=y)
+; predict_palette (7.11.2.6) : echantillon = palette[map[y*4+i][x*4+j]].
+; Preserve rbx/rbp/r13-r15.
+A3PredictPalette:
+    push rbx
+    push rbp
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,48                  ; -4 plane,-8 sx,-12 sy,-16 w,-20 h,
+                                ; -24 x,-28 y,-32 i,-36 j
+    mov [rbp-4],edi
+    mov [rbp-8],esi
+    mov [rbp-12],edx
+    mov [rbp-24],r8d
+    mov [rbp-28],r9d
+    lea rax,[A3_TX_W]
+    movzx eax,byte [rax+rcx]
+    mov [rbp-16],eax
+    lea rax,[A3_TX_H]
+    movzx eax,byte [rax+rcx]
+    mov [rbp-20],eax
+    mov edi,[rbp-4]
+    call A3Plane                ; rax ptr, ecx stride
+    mov r13,rax
+    mov r14d,ecx
+    mov dword [rbp-32],0        ; i
+.iloop:
+    mov eax,[rbp-32]
+    cmp eax,[rbp-20]
+    jae .done
+    mov dword [rbp-36],0        ; j
+.jloop:
+    mov eax,[rbp-36]
+    cmp eax,[rbp-16]
+    jae .inext
+    mov eax,[rbp-28]
+    shl eax,2
+    add eax,[rbp-32]
+    shl eax,6                   ; (y*4+i)*64
+    mov ecx,[rbp-24]
+    shl ecx,2
+    add ecx,[rbp-36]
+    add eax,ecx                 ; + x*4+j
+    cmp dword [rbp-4],0
+    jne .mapuv
+    mov rcx,[r12+ST_PALMAPY]
+    jmp .mapdone
+.mapuv:
+    mov rcx,[r12+ST_PALMAPUV]
+.mapdone:
+    movzx eax,byte [rcx+rax]    ; indice
+    cmp dword [rbp-4],0
+    je .coly
+    cmp dword [rbp-4],1
+    je .colu
+    mov eax,[r12+ST_PALCOL_V+rax*4]
+    jmp .coldone
+.colu:
+    mov eax,[r12+ST_PALCOL_U+rax*4]
+    jmp .coldone
+.coly:
+    mov eax,[r12+ST_PALCOL_Y+rax*4]
+.coldone:
+    mov ecx,[rbp-12]
+    add ecx,[rbp-32]
+    imul ecx,r14d
+    add ecx,[rbp-8]
+    add ecx,[rbp-36]
+    mov [r13+rcx*2],ax
+    inc dword [rbp-36]
+    jmp .jloop
+.inext:
+    inc dword [rbp-32]
+    jmp .iloop
+.done:
+    add rsp,48
+    pop r15
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+
+; A3AddCand(edi=mvRow, esi=mvCol, edx=weight) : candidat DV voisin
+; intrabc (add_ref_mv_candidate simplifie frame intra : seuls les
+; voisins is_inter avec RefFrame INTRA_FRAME comptent). Preserve
+; rbx/rbp/r13-r15.
+A3AddCand:
+    cmp edi,[r12+ST_TILE_R0]
+    jl .done
+    cmp edi,[r12+ST_TILE_R1]
+    jae .done
+    cmp esi,[r12+ST_TILE_C0]
+    jl .done
+    cmp esi,[r12+ST_TILE_C1]
+    jae .done
+    push rbx
+    push r13
+    push r14
+    mov r13d,edi
+    mov r14d,esi
+    mov ebx,edx
+    mov ecx,4
+    mov edx,edi
+    mov r8d,esi
+    call A3SctPtr
+    cmp byte [rax],0
+    je .out                     ; pas intrabc : ignore
+    mov ecx,5
+    mov edx,r13d
+    mov r8d,r14d
+    call A3SctPtr
+    mov r13d,[rax]              ; dv ligne
+    mov r14d,[rax+4]            ; dv colonne
+    xor ecx,ecx
+.search:
+    cmp ecx,[r12+ST_NUMMV]
+    jae .append
+    lea rax,[r12+ST_MVSTACK]
+    cmp r13d,[rax+rcx*8]
+    jne .snext
+    cmp r14d,[rax+rcx*8+4]
+    jne .snext
+    add [r12+ST_MVWEIGHT+rcx*4],ebx
+    jmp .out
+.snext:
+    inc ecx
+    jmp .search
+.append:
+    cmp dword [r12+ST_NUMMV],8
+    jae .out
+    mov ecx,[r12+ST_NUMMV]
+    lea rax,[r12+ST_MVSTACK]
+    mov [rax+rcx*8],r13d
+    mov [rax+rcx*8+4],r14d
+    mov [r12+ST_MVWEIGHT+rcx*4],ebx
+    inc dword [r12+ST_NUMMV]
+.out:
+    pop r14
+    pop r13
+    pop rbx
+.done:
+    ret
+
+; A3ScanRow(edi=deltaRow) / A3ScanCol(edi=deltaCol) : scans voisins
+; find_mv_stack (7.10.2). Preserve rbx/rbp/r13-r15.
+A3ScanRow:
+    push rbx
+    push rbp
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,32                  ; -4 deltaRow,-8 deltaCol,-12 end4,
+                                ; -16 useStep16,-20 i,-24 len
+    mov [rbp-4],edi
+    lea rax,[A3_NUM4_W]
+    mov ecx,[r12+ST_MI_SIZE]
+    movzx r13d,byte [rax+rcx]   ; bw4
+    mov eax,[r12+ST_MI_COLS]
+    sub eax,[r12+ST_MI_COL]
+    cmp eax,r13d
+    jbe .end1
+    mov eax,r13d
+.end1:
+    cmp eax,16
+    jbe .end2
+    mov eax,16
+.end2:
+    mov [rbp-12],eax            ; end4
+    xor eax,eax
+    cmp r13d,16
+    jb .step
+    mov eax,1
+.step:
+    mov [rbp-16],eax
+    mov dword [rbp-8],0
+    mov eax,[rbp-4]
+    cmp eax,0
+    jge .abs
+    neg eax
+.abs:
+    cmp eax,1
+    jbe .loopinit
+    mov eax,[r12+ST_MI_ROW]
+    and eax,1
+    add [rbp-4],eax
+    mov eax,[r12+ST_MI_COL]
+    and eax,1
+    mov ecx,1
+    sub ecx,eax
+    mov [rbp-8],ecx
+.loopinit:
+    mov dword [rbp-20],0
+.loop:
+    mov eax,[rbp-20]
+    cmp eax,[rbp-12]
+    jae .done
+    mov r14d,[r12+ST_MI_ROW]
+    add r14d,[rbp-4]            ; mvRow
+    mov r15d,[r12+ST_MI_COL]
+    add r15d,[rbp-8]
+    add r15d,[rbp-20]           ; mvCol
+    cmp r14d,[r12+ST_TILE_R0]
+    jl .done
+    cmp r14d,[r12+ST_TILE_R1]
+    jae .done
+    cmp r15d,[r12+ST_TILE_C0]
+    jl .done
+    cmp r15d,[r12+ST_TILE_C1]
+    jae .done
+    mov ecx,2
+    mov edx,r14d
+    mov r8d,r15d
+    call A3MiPtr
+    movzx eax,byte [rax]
+    cmp eax,22
+    jbe .szok
+    xor eax,eax
+.szok:
+    lea rcx,[A3_NUM4_W]
+    movzx eax,byte [rcx+rax]
+    cmp eax,r13d
+    jbe .len1
+    mov eax,r13d
+.len1:
+    mov [rbp-24],eax            ; len = Min(bw4, largeur voisin)
+    mov eax,[rbp-4]
+    cmp eax,0
+    jge .abs2
+    neg eax
+.abs2:
+    cmp eax,1
+    jbe .len2
+    cmp dword [rbp-24],2
+    jae .len2
+    mov dword [rbp-24],2
+.len2:
+    cmp dword [rbp-16],0
+    je .len3
+    cmp dword [rbp-24],4
+    jae .len3
+    mov dword [rbp-24],4
+.len3:
+    cmp dword [rbp-24],1
+    jae .lenok
+    mov dword [rbp-24],1        ; defensif progression
+.lenok:
+    mov edi,r14d
+    mov esi,r15d
+    mov edx,[rbp-24]
+    shl edx,1                   ; poids len*2
+    call A3AddCand
+    mov eax,[rbp-24]
+    add [rbp-20],eax
+    jmp .loop
+.done:
+    add rsp,32
+    pop r15
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+
+A3ScanCol:
+    push rbx
+    push rbp
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,32                  ; -4 deltaCol,-8 deltaRow,-12 end4,
+                                ; -16 useStep16,-20 i,-24 len
+    mov [rbp-4],edi
+    lea rax,[A3_NUM4_H]
+    mov ecx,[r12+ST_MI_SIZE]
+    movzx r13d,byte [rax+rcx]   ; bh4
+    mov eax,[r12+ST_MI_ROWS]
+    sub eax,[r12+ST_MI_ROW]
+    cmp eax,r13d
+    jbe .end1
+    mov eax,r13d
+.end1:
+    cmp eax,16
+    jbe .end2
+    mov eax,16
+.end2:
+    mov [rbp-12],eax
+    xor eax,eax
+    cmp r13d,16
+    jb .step
+    mov eax,1
+.step:
+    mov [rbp-16],eax
+    mov dword [rbp-8],0
+    mov eax,[rbp-4]
+    cmp eax,0
+    jge .abs
+    neg eax
+.abs:
+    cmp eax,1
+    jbe .loopinit
+    mov eax,[r12+ST_MI_COL]
+    and eax,1
+    add [rbp-4],eax
+    mov eax,[r12+ST_MI_ROW]
+    and eax,1
+    mov ecx,1
+    sub ecx,eax
+    mov [rbp-8],ecx
+.loopinit:
+    mov dword [rbp-20],0
+.loop:
+    mov eax,[rbp-20]
+    cmp eax,[rbp-12]
+    jae .done
+    mov r14d,[r12+ST_MI_ROW]
+    add r14d,[rbp-8]
+    add r14d,[rbp-20]           ; mvRow
+    mov r15d,[r12+ST_MI_COL]
+    add r15d,[rbp-4]            ; mvCol
+    cmp r14d,[r12+ST_TILE_R0]
+    jl .done
+    cmp r14d,[r12+ST_TILE_R1]
+    jae .done
+    cmp r15d,[r12+ST_TILE_C0]
+    jl .done
+    cmp r15d,[r12+ST_TILE_C1]
+    jae .done
+    mov ecx,2
+    mov edx,r14d
+    mov r8d,r15d
+    call A3MiPtr
+    movzx eax,byte [rax]
+    cmp eax,22
+    jbe .szok
+    xor eax,eax
+.szok:
+    lea rcx,[A3_NUM4_H]
+    movzx eax,byte [rcx+rax]
+    cmp eax,r13d
+    jbe .len1
+    mov eax,r13d
+.len1:
+    mov [rbp-24],eax
+    mov eax,[rbp-4]
+    cmp eax,0
+    jge .abs2
+    neg eax
+.abs2:
+    cmp eax,1
+    jbe .len2
+    cmp dword [rbp-24],2
+    jae .len2
+    mov dword [rbp-24],2
+.len2:
+    cmp dword [rbp-16],0
+    je .len3
+    cmp dword [rbp-24],4
+    jae .len3
+    mov dword [rbp-24],4
+.len3:
+    cmp dword [rbp-24],1
+    jae .lenok
+    mov dword [rbp-24],1
+.lenok:
+    mov edi,r14d
+    mov esi,r15d
+    mov edx,[rbp-24]
+    shl edx,1
+    call A3AddCand
+    mov eax,[rbp-24]
+    add [rbp-20],eax
+    jmp .loop
+.done:
+    add rsp,32
+    pop r15
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+
+; A3SortMvGroup(edi=start, esi=end) : tri bulle stable poids decroissant.
+A3SortMvGroup:
+    mov r8d,edi                 ; i
+.iloop:
+    lea eax,[r8+1]
+    cmp eax,esi
+    jae .done
+    mov r9d,esi
+    dec r9d                     ; j = end-1
+.jloop:
+    cmp r9d,r8d
+    jbe .inext
+    mov eax,[r12+ST_MVWEIGHT+r9*4]
+    mov ecx,r9d
+    dec ecx
+    cmp eax,[r12+ST_MVWEIGHT+rcx*4]
+    jbe .jnext                  ; stable : egalite non echangee
+    ; echanger poids et MV j-1 <-> j
+    mov edx,[r12+ST_MVWEIGHT+rcx*4]
+    mov [r12+ST_MVWEIGHT+r9*4],edx
+    mov [r12+ST_MVWEIGHT+rcx*4],eax
+    lea rax,[r12+ST_MVSTACK]
+    mov edx,[rax+r9*8]
+    mov r10d,[rax+rcx*8]
+    mov [rax+r9*8],r10d
+    mov [rax+rcx*8],edx
+    mov edx,[rax+r9*8+4]
+    mov r10d,[rax+rcx*8+4]
+    mov [rax+r9*8+4],r10d
+    mov [rax+rcx*8+4],edx
+.jnext:
+    dec r9d
+    jmp .jloop
+.inext:
+    inc r8d
+    jmp .iloop
+.done:
+    ret
+
+; A3FindMvStack : find_mv_stack(0) frame intra intrabc (7.10.2).
+; Preserve rbx/rbp/r13-r15.
+A3FindMvStack:
+    push rbx
+    push r13
+    push r14
+    mov dword [r12+ST_NUMMV],0
+    xor ecx,ecx
+.zero:
+    cmp ecx,8
+    jae .zerodone
+    lea rax,[r12+ST_MVSTACK]
+    mov qword [rax+rcx*8],0
+    mov dword [r12+ST_MVWEIGHT+rcx*4],0
+    inc ecx
+    jmp .zero
+.zerodone:
+    lea rax,[A3_NUM4_W]
+    mov ecx,[r12+ST_MI_SIZE]
+    movzx r13d,byte [rax+rcx]   ; bw4
+    lea rax,[A3_NUM4_H]
+    movzx r14d,byte [rax+rcx]   ; bh4
+    mov edi,-1
+    call A3ScanRow
+    mov edi,-1
+    call A3ScanCol
+    mov eax,r13d
+    cmp eax,r14d
+    jae .maxok
+    mov eax,r14d
+.maxok:
+    cmp eax,16
+    ja .nopoint1
+    mov edi,[r12+ST_MI_ROW]
+    dec edi
+    mov esi,[r12+ST_MI_COL]
+    add esi,r13d
+    mov edx,4
+    call A3AddCand              ; point (-1, bw4)
+.nopoint1:
+    mov eax,[r12+ST_NUMMV]
+    mov [r12+ST_NUMNEAR],eax
+    mov edi,[r12+ST_MI_ROW]
+    dec edi
+    mov esi,[r12+ST_MI_COL]
+    dec esi
+    mov edx,4
+    call A3AddCand              ; point (-1,-1)
+    mov edi,-3
+    call A3ScanRow
+    mov edi,-3
+    call A3ScanCol
+    cmp r14d,1
+    jbe .noscanr5
+    mov edi,-5
+    call A3ScanRow
+.noscanr5:
+    cmp r13d,1
+    jbe .noscanc5
+    mov edi,-5
+    call A3ScanCol
+.noscanc5:
+    xor edi,edi
+    mov esi,[r12+ST_NUMNEAR]
+    call A3SortMvGroup
+    mov edi,[r12+ST_NUMNEAR]
+    mov esi,[r12+ST_NUMMV]
+    call A3SortMvGroup
+    ; remplissage (0,0) si NumMvFound < 2 : deja zero ci-dessus
+    ; clamp des candidats (clamp_mv_row/col, MV_BORDER=128)
+    xor ebx,ebx
+.clamp:
+    cmp ebx,[r12+ST_NUMMV]
+    jae .done
+    lea rax,[r12+ST_MVSTACK]
+    mov ecx,[rax+rbx*8]         ; mv ligne
+    mov edx,r14d
+    shl edx,5                   ; bh*8 = bh4*32
+    add edx,128                 ; border
+    mov eax,[r12+ST_MI_ROW]
+    shl eax,5
+    neg eax
+    sub eax,edx                 ; bas = -MiRow*32-border
+    cmp ecx,eax
+    jge .rhi
+    mov ecx,eax
+.rhi:
+    mov eax,[r12+ST_MI_ROWS]
+    sub eax,r14d
+    sub eax,[r12+ST_MI_ROW]
+    shl eax,5
+    add eax,edx                 ; haut
+    cmp ecx,eax
+    jle .rok
+    mov ecx,eax
+.rok:
+    lea rax,[r12+ST_MVSTACK]
+    mov [rax+rbx*8],ecx
+    mov ecx,[rax+rbx*8+4]       ; mv colonne
+    mov edx,r13d
+    shl edx,5
+    add edx,128
+    mov eax,[r12+ST_MI_COL]
+    shl eax,5
+    neg eax
+    sub eax,edx
+    cmp ecx,eax
+    jge .chi
+    mov ecx,eax
+.chi:
+    mov eax,[r12+ST_MI_COLS]
+    sub eax,r13d
+    sub eax,[r12+ST_MI_COL]
+    shl eax,5
+    add eax,edx
+    cmp ecx,eax
+    jle .cok
+    mov ecx,eax
+.cok:
+    lea rax,[r12+ST_MVSTACK]
+    mov [rax+rbx*8+4],ecx
+    inc ebx
+    jmp .clamp
+.done:
+    pop r14
+    pop r13
+    pop rbx
+    ret
+
+; A3ReadMvComp(edi=comp 0 ligne / 1 colonne) -> eax differentiel signe
+; (read_mv_component, force_integer_mv : fr=3, hp=1). Preserve rbx/r13.
+A3ReadMvComp:
+    push rbx
+    push r13
+    push r14
+    mov r13d,edi                ; comp
+    A3SYM A3_CDFOFF_MVSIGN,r13d,3
+    mov ebx,eax                 ; signe
+    A3SYM A3_CDFOFF_MVCLASS,r13d,12
+    mov r14d,eax                ; classe
+    test eax,eax
+    jnz .classn
+    A3SYM A3_CDFOFF_MVCLASS0BIT,r13d,3
+    shl eax,3
+    or eax,7
+    inc eax                     ; mag 8 ou 16
+    jmp .sign
+.classn:
+    xor edx,edx                 ; d
+    xor ecx,ecx                 ; i
+.bitloop:
+    cmp ecx,r14d
+    jae .bitdone
+    push rcx
+    push rdx
+    mov eax,r13d
+    imul eax,10
+    add eax,ecx
+    A3SYM A3_CDFOFF_MVBIT,eax,3
+    pop rdx
+    pop rcx
+    test eax,eax
+    jz .bitnext
+    mov eax,1
+    shl eax,cl
+    or edx,eax
+.bitnext:
+    inc ecx
+    jmp .bitloop
+.bitdone:
+    mov eax,2
+    lea ecx,[r14+2]
+    shl eax,cl                  ; CLASS0_SIZE << (classe+2)
+    lea edx,[rdx*8+7]
+    inc edx
+    add eax,edx                 ; mag
+.sign:
+    test ebx,ebx
+    jz .done
+    neg eax
+.done:
+    pop r14
+    pop r13
+    pop rbx
+    ret
+
+; A3AssignMvIbc : assign_mv(0) intrabc + read_mv -> ST_DV_R/ST_DV_C.
+A3AssignMvIbc:
+    push rbx
+    push r13
+    push r14
+    lea rax,[r12+ST_MVSTACK]
+    mov r13d,[rax]              ; PredMv ligne = RefStackMv[0]
+    mov r14d,[rax+4]
+    mov eax,r13d
+    or eax,r14d
+    jnz .predok
+    lea rax,[r12+ST_MVSTACK]
+    mov r13d,[rax+8]            ; RefStackMv[1]
+    mov r14d,[rax+12]
+    mov eax,r13d
+    or eax,r14d
+    jnz .predok
+    mov eax,[r12+ST_MI_ROW]
+    sub eax,[r12+ST_SB_MI]
+    cmp eax,[r12+ST_TILE_R0]
+    jge .predabove
+    xor r13d,r13d
+    mov eax,[r12+ST_SB_MI]
+    shl eax,2
+    add eax,256
+    shl eax,3
+    neg eax
+    mov r14d,eax                ; (0, -(sbSize4*4+256)*8)
+    jmp .predok
+.predabove:
+    mov eax,[r12+ST_SB_MI]
+    shl eax,5                   ; sbSize4*MI_SIZE*8
+    neg eax
+    mov r13d,eax
+    xor r14d,r14d
+.predok:
+    A3SYM A3_CDFOFF_MVJOINT,0,5
+    mov ebx,eax                 ; mv_joint
+    cmp eax,2
+    je .row
+    cmp eax,3
+    jne .norow
+.row:
+    xor edi,edi
+    call A3ReadMvComp
+    add r13d,eax
+.norow:
+    cmp ebx,1
+    je .col
+    cmp ebx,3
+    jne .nocol
+.col:
+    mov edi,1
+    call A3ReadMvComp
+    add r14d,eax
+.nocol:
+    mov [r12+ST_DV_R],r13d
+    mov [r12+ST_DV_C],r14d
+    pop r14
+    pop r13
+    pop rbx
+    ret
+
+; A3IbcPredict : compute_prediction intrabc (7.11.3, filtre
+; BILINEAR, echelle nulle, DV entier en pixels luma). Deux passes
+; spec : horizontale vers intermediaire int32 (Round2 InterRound0),
+; verticale (Round2 InterRound1), Clip1. Phases 0 (copie) ou 8
+; (moyenne chroma sous-echantillonnee, DV impair). Taps clampes
+; [0,lastX]x[0,lastY] (frame MI), jamais le padding.
+; Preserve rbx/rbp/r13-r15.
+A3IbcPredict:
+    push rbx
+    push rbp
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,96                  ; -4 plane,-8 nplanes,-12 subx,-16 suby,
+                                ; -20 predW,-24 predH,-28 baseX,-32 baseY,
+                                ; -36 col0,-40 row0,-44 fracx,-48 fracy,
+                                ; -52 lastX,-56 lastY,-60 r0,-64 r1,
+                                ; -68 i,-72 j,-80 ptr(q),-84 stride
+    mov eax,1
+    cmp dword [r12+ST_HASCHROMA],0
+    je .np
+    mov eax,3
+.np:
+    mov [rbp-8],eax
+    mov dword [rbp-4],0
+.plane:
+    mov eax,[rbp-4]
+    cmp eax,[rbp-8]
+    jae .done
+    xor eax,eax
+    xor ecx,ecx
+    cmp dword [rbp-4],0
+    je .subs
+    mov eax,[r12+ST_SUBX]
+    mov ecx,[r12+ST_SUBY]
+.subs:
+    mov [rbp-12],eax
+    mov [rbp-16],ecx
+    ; planeSz
+    cmp dword [rbp-4],0
+    je .psz0
+    lea rax,[A3_SUBSAMPLED]
+    mov ecx,[r12+ST_MI_SIZE]
+    lea ecx,[rcx*4]
+    mov edx,[rbp-12]
+    lea edx,[rdx*2]
+    add edx,[rbp-16]
+    add ecx,edx
+    movzx ecx,byte [rax+rcx]
+    cmp ecx,21
+    ja .nextplane               ; BLOCK_INVALID : pas de chroma ici
+    jmp .psz
+.psz0:
+    mov ecx,[r12+ST_MI_SIZE]
+.psz:
+    lea rax,[A3_NUM4_W]
+    movzx eax,byte [rax+rcx]
+    shl eax,2
+    mov [rbp-20],eax            ; predW
+    lea rax,[A3_NUM4_H]
+    movzx eax,byte [rax+rcx]
+    shl eax,2
+    mov [rbp-24],eax            ; predH
+    cmp dword [rbp-20],128
+    ja .nextplane               ; defensif tampon
+    cmp dword [rbp-24],128
+    ja .nextplane
+    mov eax,[r12+ST_MI_COL]
+    mov ecx,[rbp-12]
+    shr eax,cl
+    shl eax,2
+    mov [rbp-28],eax            ; baseX
+    mov eax,[r12+ST_MI_ROW]
+    mov ecx,[rbp-16]
+    shr eax,cl
+    shl eax,2
+    mov [rbp-32],eax            ; baseY
+    ; position source en demi-echantillons : pos2 = 2*base + (sub? d : 2d)
+    mov eax,[r12+ST_DV_C]
+    sar eax,3                   ; d colonne pixels luma
+    cmp dword [rbp-12],0
+    jne .posx
+    add eax,eax
+.posx:
+    mov ecx,[rbp-28]
+    lea ecx,[rcx*2]
+    add eax,ecx                 ; pos2x
+    mov ecx,eax
+    and ecx,1
+    mov [rbp-44],ecx            ; fracx
+    sar eax,1
+    mov [rbp-36],eax            ; col0
+    mov eax,[r12+ST_DV_R]
+    sar eax,3
+    cmp dword [rbp-16],0
+    jne .posy
+    add eax,eax
+.posy:
+    mov ecx,[rbp-32]
+    lea ecx,[rcx*2]
+    add eax,ecx
+    mov ecx,eax
+    and ecx,1
+    mov [rbp-48],ecx            ; fracy
+    sar eax,1
+    mov [rbp-40],eax            ; row0
+    mov eax,[r12+ST_MI_COLS]
+    shl eax,2
+    add eax,[rbp-12]
+    mov ecx,[rbp-12]
+    shr eax,cl
+    dec eax
+    mov [rbp-52],eax            ; lastX
+    mov eax,[r12+ST_MI_ROWS]
+    shl eax,2
+    add eax,[rbp-16]
+    mov ecx,[rbp-16]
+    shr eax,cl
+    dec eax
+    mov [rbp-56],eax            ; lastY
+    mov dword [rbp-60],3        ; InterRound0
+    mov dword [rbp-64],11       ; InterRound1
+    cmp dword [r12+ST_DEPTH],12
+    jne .rounds
+    mov dword [rbp-60],5
+    mov dword [rbp-64],9
+.rounds:
+    mov edi,[rbp-4]
+    call A3Plane
+    mov [rbp-80],rax
+    mov [rbp-84],ecx
+    ; passe horizontale : lignes row0..row0+predH
+    mov dword [rbp-68],0        ; r
+.hrow:
+    mov eax,[rbp-68]
+    cmp eax,[rbp-24]
+    ja .hdone                   ; r <= predH
+    mov eax,[rbp-40]
+    add eax,[rbp-68]
+    cmp eax,0
+    jge .hr1
+    xor eax,eax
+.hr1:
+    cmp eax,[rbp-56]
+    jle .hr2
+    mov eax,[rbp-56]
+.hr2:
+    mov r13d,eax                ; srcRow clampee
+    mov dword [rbp-72],0        ; j
+.hcol:
+    mov eax,[rbp-72]
+    cmp eax,[rbp-20]
+    jae .hnext
+    mov eax,[rbp-36]
+    add eax,[rbp-72]
+    cmp eax,0
+    jge .hc1
+    xor eax,eax
+.hc1:
+    cmp eax,[rbp-52]
+    jle .hc2
+    mov eax,[rbp-52]
+.hc2:
+    mov ecx,r13d
+    imul ecx,[rbp-84]
+    add ecx,eax
+    mov rax,[rbp-80]
+    movzx r14d,word [rax+rcx*2] ; v0
+    cmp dword [rbp-44],0
+    je .hcopy
+    mov eax,[rbp-36]
+    add eax,[rbp-72]
+    inc eax
+    cmp eax,0
+    jge .hc3
+    xor eax,eax
+.hc3:
+    cmp eax,[rbp-52]
+    jle .hc4
+    mov eax,[rbp-52]
+.hc4:
+    mov ecx,r13d
+    imul ecx,[rbp-84]
+    add ecx,eax
+    mov rax,[rbp-80]
+    movzx eax,word [rax+rcx*2]  ; v1
+    add eax,r14d
+    shl eax,6                   ; 64*(v0+v1)
+    jmp .hround
+.hcopy:
+    mov eax,r14d
+    shl eax,7                   ; 128*v0
+.hround:
+    mov ecx,[rbp-60]
+    call A3Round2
+    mov rcx,[r12+ST_IBCTMP]
+    mov edx,[rbp-68]
+    shl edx,7
+    add edx,[rbp-72]
+    mov [rcx+rdx*4],eax
+    inc dword [rbp-72]
+    jmp .hcol
+.hnext:
+    inc dword [rbp-68]
+    jmp .hrow
+.hdone:
+    ; passe verticale + ecriture
+    mov dword [rbp-68],0        ; i
+.vrow:
+    mov eax,[rbp-68]
+    cmp eax,[rbp-24]
+    jae .nextplane
+    mov dword [rbp-72],0
+.vcol:
+    mov eax,[rbp-72]
+    cmp eax,[rbp-20]
+    jae .vnext
+    mov rcx,[r12+ST_IBCTMP]
+    mov edx,[rbp-68]
+    shl edx,7
+    add edx,[rbp-72]
+    mov eax,[rcx+rdx*4]         ; inter[i][j]
+    cmp dword [rbp-48],0
+    je .vcopy
+    add eax,[rcx+rdx*4+512]     ; + inter[i+1][j] (128*4)
+    shl eax,6
+    jmp .vround
+.vcopy:
+    shl eax,7
+.vround:
+    mov ecx,[rbp-64]
+    call A3Round2
+    call A3Clip1
+    mov ecx,[rbp-32]
+    add ecx,[rbp-68]
+    imul ecx,[rbp-84]
+    add ecx,[rbp-28]
+    add ecx,[rbp-72]
+    mov rdx,[rbp-80]
+    mov [rdx+rcx*2],ax
+    inc dword [rbp-72]
+    jmp .vcol
+.vnext:
+    inc dword [rbp-68]
+    jmp .vrow
+.nextplane:
+    inc dword [rbp-4]
+    jmp .plane
+.done:
+    add rsp,96
+    pop r15
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+
+; A3AboveTxWidth(edi=row, esi=col) -> eax get_above_tx_width (5.11.17)
+; A3LeftTxHeight(edi=row, esi=col) -> eax get_left_tx_height.
+A3AboveTxWidth:
+    cmp edi,[r12+ST_MI_ROW]
+    jne .tx
+    cmp dword [r12+ST_AVAILU],0
+    jne .chk
+    mov eax,64
+    ret
+.chk:
+    push rbx
+    push r13
+    mov r13d,edi
+    mov ebx,esi
+    mov ecx,3                   ; Skips
+    lea edx,[rdi-1]
+    mov r8d,esi
+    call A3MiPtr
+    cmp byte [rax],0
+    je .txp
+    mov ecx,4
+    lea edx,[r13-1]
+    mov r8d,ebx
+    call A3SctPtr
+    cmp byte [rax],0
+    je .txp
+    mov ecx,2                   ; MiSizes
+    lea edx,[r13-1]
+    mov r8d,ebx
+    call A3MiPtr
+    movzx eax,byte [rax]
+    cmp eax,22
+    jbe .szok
+    xor eax,eax
+.szok:
+    lea rcx,[A3_NUM4_W]
+    movzx eax,byte [rcx+rax]
+    shl eax,2
+    pop r13
+    pop rbx
+    ret
+.txp:
+    mov edi,r13d
+    mov esi,ebx
+    pop r13
+    pop rbx
+.tx:
+    mov ecx,5
+    lea edx,[rdi-1]
+    mov r8d,esi
+    call A3MiPtr
+    movzx eax,byte [rax]
+    cmp eax,19
+    jbe .txok
+    xor eax,eax
+.txok:
+    lea rcx,[A3_TX_W]
+    movzx eax,byte [rcx+rax]
+    ret
+
+A3LeftTxHeight:
+    cmp esi,[r12+ST_MI_COL]
+    jne .tx
+    cmp dword [r12+ST_AVAILL],0
+    jne .chk
+    mov eax,64
+    ret
+.chk:
+    push rbx
+    push r13
+    mov r13d,edi
+    mov ebx,esi
+    mov ecx,3
+    mov edx,edi
+    lea r8d,[rsi-1]
+    call A3MiPtr
+    cmp byte [rax],0
+    je .txp
+    mov ecx,4
+    mov edx,r13d
+    lea r8d,[rbx-1]
+    call A3SctPtr
+    cmp byte [rax],0
+    je .txp
+    mov ecx,2
+    mov edx,r13d
+    lea r8d,[rbx-1]
+    call A3MiPtr
+    movzx eax,byte [rax]
+    cmp eax,22
+    jbe .szok
+    xor eax,eax
+.szok:
+    lea rcx,[A3_NUM4_H]
+    movzx eax,byte [rcx+rax]
+    shl eax,2
+    pop r13
+    pop rbx
+    ret
+.txp:
+    mov edi,r13d
+    mov esi,ebx
+    pop r13
+    pop rbx
+.tx:
+    mov ecx,5
+    mov edx,edi
+    lea r8d,[rsi-1]
+    call A3MiPtr
+    movzx eax,byte [rax]
+    cmp eax,19
+    jbe .txok
+    xor eax,eax
+.txok:
+    lea rcx,[A3_TX_H]
+    movzx eax,byte [rcx+rax]
+    ret
+
+; A3ReadVarTxSize(edi=row, esi=col, edx=txSz, ecx=depth) :
+; read_var_tx_size (5.11.17), MAX_VARTX_DEPTH=2. Remplit
+; InterTxSizes des feuilles, ST_TXSIZE = derniere feuille.
+; Preserve rbx/rbp/r13-r15.
+A3ReadVarTxSize:
+    cmp edi,[r12+ST_MI_ROWS]
+    jae .done0
+    cmp esi,[r12+ST_MI_COLS]
+    jae .done0
+    push rbx
+    push rbp
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,48                  ; -4 row,-8 col,-12 txSz,-16 depth,
+                                ; -20 subTxSz,-24 w4,-28 h4,-32 i,-36 j
+    mov [rbp-4],edi
+    mov [rbp-8],esi
+    mov [rbp-12],edx
+    mov [rbp-16],ecx
+    cmp edx,0
+    je .leaf                    ; TX_4X4 : pas de lecture
+    cmp ecx,2
+    jae .leaf                   ; MAX_VARTX_DEPTH
+    ; ctx txfm_split
+    mov edi,[rbp-4]
+    mov esi,[rbp-8]
+    call A3AboveTxWidth
+    lea rcx,[A3_TX_W]
+    mov edx,[rbp-12]
+    movzx ecx,byte [rcx+rdx]
+    xor ebx,ebx
+    cmp eax,ecx
+    jae .ctx1
+    mov ebx,1                   ; above
+.ctx1:
+    mov edi,[rbp-4]
+    mov esi,[rbp-8]
+    call A3LeftTxHeight
+    lea rcx,[A3_TX_H]
+    mov edx,[rbp-12]
+    movzx ecx,byte [rcx+rdx]
+    cmp eax,ecx
+    jae .ctx2
+    inc ebx                     ; + left
+.ctx2:
+    lea rax,[A3_NUM4_W]
+    mov ecx,[r12+ST_MI_SIZE]
+    movzx eax,byte [rax+rcx]
+    lea rcx,[A3_NUM4_H]
+    mov edx,[r12+ST_MI_SIZE]
+    movzx ecx,byte [rcx+rdx]
+    cmp eax,ecx
+    jae .sizeok
+    mov eax,ecx
+.sizeok:
+    shl eax,2                   ; size = Max(BlockW,BlockH)
+    cmp eax,64
+    jbe .sizeok2
+    mov eax,64
+.sizeok2:
+    bsr eax,eax
+    sub eax,2                   ; maxTxSz = find_tx_size(size,size)
+    mov r13d,eax
+    lea rax,[A3_TX_SQR_UP]
+    mov ecx,[rbp-12]
+    movzx eax,byte [rax+rcx]
+    xor edx,edx
+    cmp eax,r13d
+    je .ctx3
+    mov edx,3
+.ctx3:
+    mov eax,4
+    sub eax,r13d
+    lea eax,[rax+rax*2]
+    shl eax,1                   ; (5-1-maxTxSz)*6
+    add eax,edx
+    add eax,ebx                 ; ctx
+    cmp eax,20
+    jbe .ctxok
+    mov eax,20                  ; defensif
+.ctxok:
+    A3SYM A3_CDFOFF_TXFMSPLIT,eax,3
+    test eax,eax
+    jz .leaf
+    lea rax,[A3_SPLIT_TX]
+    mov ecx,[rbp-12]
+    movzx eax,byte [rax+rcx]
+    mov [rbp-20],eax            ; subTxSz
+    lea rax,[A3_TX_W]
+    movzx eax,byte [rax+rcx]
+    shr eax,2
+    mov [rbp-24],eax            ; w4
+    lea rax,[A3_TX_H]
+    movzx eax,byte [rax+rcx]
+    shr eax,2
+    mov [rbp-28],eax            ; h4
+    mov dword [rbp-32],0        ; i lignes
+.iloop:
+    mov eax,[rbp-32]
+    cmp eax,[rbp-28]
+    jae .done
+    mov dword [rbp-36],0
+.jloop:
+    mov eax,[rbp-36]
+    cmp eax,[rbp-24]
+    jae .inext
+    mov edi,[rbp-4]
+    add edi,[rbp-32]
+    mov esi,[rbp-8]
+    add esi,[rbp-36]
+    mov edx,[rbp-20]
+    mov ecx,[rbp-16]
+    inc ecx
+    call A3ReadVarTxSize
+    lea rax,[A3_TX_W]
+    mov ecx,[rbp-20]
+    movzx eax,byte [rax+rcx]
+    shr eax,2
+    add [rbp-36],eax
+    jmp .jloop
+.inext:
+    lea rax,[A3_TX_H]
+    mov ecx,[rbp-20]
+    movzx eax,byte [rax+rcx]
+    shr eax,2
+    add [rbp-32],eax
+    jmp .iloop
+.leaf:
+    mov eax,[rbp-12]
+    mov [r12+ST_TXSIZE],eax
+    lea rax,[A3_TX_W]
+    mov ecx,[rbp-12]
+    movzx eax,byte [rax+rcx]
+    shr eax,2
+    mov [rbp-24],eax
+    lea rax,[A3_TX_H]
+    movzx eax,byte [rax+rcx]
+    shr eax,2
+    mov [rbp-28],eax
+    mov dword [rbp-32],0
+.filly:
+    mov eax,[rbp-32]
+    cmp eax,[rbp-28]
+    jae .done
+    mov dword [rbp-36],0
+.fillx:
+    mov eax,[rbp-36]
+    cmp eax,[rbp-24]
+    jae .fillnext
+    mov eax,[rbp-4]
+    add eax,[rbp-32]
+    cmp eax,[r12+ST_MI_ROWS]
+    jae .fillskip
+    mov eax,[rbp-8]
+    add eax,[rbp-36]
+    cmp eax,[r12+ST_MI_COLS]
+    jae .fillskip
+    mov ecx,5
+    mov edx,[rbp-4]
+    add edx,[rbp-32]
+    mov r8d,[rbp-8]
+    add r8d,[rbp-36]
+    call A3MiPtr
+    mov ecx,[rbp-12]
+    mov [rax],cl
+.fillskip:
+    inc dword [rbp-36]
+    jmp .fillx
+.fillnext:
+    inc dword [rbp-32]
+    jmp .filly
+.done:
+    add rsp,48
+    pop r15
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+.done0:
+    ret
+
+; A3ReadVarTxBlock : grille read_var_tx_size sur le bloc (5.11.16).
+A3ReadVarTxBlock:
+    push rbx
+    push rbp
+    push r13
+    push r14
+    mov rbp,rsp
+    sub rsp,32                  ; -4 maxTxSz,-8 bw4,-12 bh4,-16 r,-20 c
+    lea rax,[A3_MAX_TX_RECT]
+    mov ecx,[r12+ST_MI_SIZE]
+    movzx eax,byte [rax+rcx]
+    mov [rbp-4],eax
+    lea rax,[A3_NUM4_W]
+    movzx eax,byte [rax+rcx]
+    mov [rbp-8],eax
+    lea rax,[A3_NUM4_H]
+    movzx eax,byte [rax+rcx]
+    mov [rbp-12],eax
+    mov dword [rbp-16],0
+.rloop:
+    mov eax,[rbp-16]
+    cmp eax,[rbp-12]
+    jae .done
+    mov dword [rbp-20],0
+.cloop:
+    mov eax,[rbp-20]
+    cmp eax,[rbp-8]
+    jae .rnext
+    mov edi,[r12+ST_MI_ROW]
+    add edi,[rbp-16]
+    mov esi,[r12+ST_MI_COL]
+    add esi,[rbp-20]
+    mov edx,[rbp-4]
+    xor ecx,ecx
+    call A3ReadVarTxSize
+    lea rax,[A3_TX_W]
+    mov ecx,[rbp-4]
+    movzx eax,byte [rax+rcx]
+    shr eax,2
+    add [rbp-20],eax
+    jmp .cloop
+.rnext:
+    lea rax,[A3_TX_H]
+    mov ecx,[rbp-4]
+    movzx eax,byte [rax+rcx]
+    shr eax,2
+    add [rbp-16],eax
+    jmp .rloop
+.done:
+    add rsp,32
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+    ret
+
+; A3TransformTree(edi=startX, esi=startY, edx=w, ecx=h) :
+; transform_tree (5.11.37) plan 0 inter. Preserve rbx/rbp/r13-r15.
+A3TransformTree:
+    mov eax,[r12+ST_MI_COLS]
+    shl eax,2
+    cmp edi,eax
+    jae .done0
+    mov eax,[r12+ST_MI_ROWS]
+    shl eax,2
+    cmp esi,eax
+    jae .done0
+    push rbx
+    push rbp
+    push r13
+    push r14
+    push r15
+    mov rbp,rsp
+    sub rsp,32                  ; -4 startX,-8 startY,-12 w,-16 h,-20 txSz
+    mov [rbp-4],edi
+    mov [rbp-8],esi
+    mov [rbp-12],edx
+    mov [rbp-16],ecx
+    mov ecx,5
+    mov edx,esi
+    shr edx,2
+    mov r8d,edi
+    shr r8d,2
+    call A3MiPtr
+    movzx eax,byte [rax]        ; lumaTxSz
+    cmp eax,19
+    jbe .txok
+    xor eax,eax
+.txok:
+    lea rcx,[A3_TX_W]
+    movzx ecx,byte [rcx+rax]
+    cmp [rbp-12],ecx
+    ja .split
+    lea rcx,[A3_TX_H]
+    movzx ecx,byte [rcx+rax]
+    cmp [rbp-16],ecx
+    ja .split
+    ; feuille : txSz = find_tx_size(w,h)
+    xor ecx,ecx
+.find:
+    cmp ecx,19
+    jae .found0
+    lea rax,[A3_TX_W]
+    movzx eax,byte [rax+rcx]
+    cmp eax,[rbp-12]
+    jne .findnext
+    lea rax,[A3_TX_H]
+    movzx eax,byte [rax+rcx]
+    cmp eax,[rbp-16]
+    je .found
+.findnext:
+    inc ecx
+    jmp .find
+.found0:
+    xor ecx,ecx                 ; defensif
+.found:
+    mov [rbp-20],ecx
+    xor edi,edi                 ; plane 0
+    mov esi,[r12+ST_MI_COL]
+    shl esi,2                   ; baseX bloc
+    mov edx,[r12+ST_MI_ROW]
+    shl edx,2
+    mov ecx,[rbp-20]
+    mov r8d,[rbp-4]
+    shr r8d,2
+    sub r8d,[r12+ST_MI_COL]     ; x 4x4 relatif bloc
+    mov r9d,[rbp-8]
+    shr r9d,2
+    sub r9d,[r12+ST_MI_ROW]
+    call A3TransformBlock
+    jmp .done
+.split:
+    mov eax,[rbp-12]
+    cmp eax,[rbp-16]
+    ja .splith
+    jb .splitv
+    mov edi,[rbp-4]
+    mov esi,[rbp-8]
+    mov edx,[rbp-12]
+    shr edx,1
+    mov ecx,[rbp-16]
+    shr ecx,1
+    call A3TransformTree
+    mov edi,[rbp-4]
+    mov eax,[rbp-12]
+    shr eax,1
+    add edi,eax
+    mov esi,[rbp-8]
+    mov edx,[rbp-12]
+    shr edx,1
+    mov ecx,[rbp-16]
+    shr ecx,1
+    call A3TransformTree
+    mov edi,[rbp-4]
+    mov esi,[rbp-8]
+    mov eax,[rbp-16]
+    shr eax,1
+    add esi,eax
+    mov edx,[rbp-12]
+    shr edx,1
+    mov ecx,[rbp-16]
+    shr ecx,1
+    call A3TransformTree
+    mov edi,[rbp-4]
+    mov eax,[rbp-12]
+    shr eax,1
+    add edi,eax
+    mov esi,[rbp-8]
+    mov eax,[rbp-16]
+    shr eax,1
+    add esi,eax
+    mov edx,[rbp-12]
+    shr edx,1
+    mov ecx,[rbp-16]
+    shr ecx,1
+    call A3TransformTree
+    jmp .done
+.splith:
+    mov edi,[rbp-4]
+    mov esi,[rbp-8]
+    mov edx,[rbp-12]
+    shr edx,1
+    mov ecx,[rbp-16]
+    call A3TransformTree
+    mov edi,[rbp-4]
+    mov eax,[rbp-12]
+    shr eax,1
+    add edi,eax
+    mov esi,[rbp-8]
+    mov edx,[rbp-12]
+    shr edx,1
+    mov ecx,[rbp-16]
+    call A3TransformTree
+    jmp .done
+.splitv:
+    mov edi,[rbp-4]
+    mov esi,[rbp-8]
+    mov edx,[rbp-12]
+    mov ecx,[rbp-16]
+    shr ecx,1
+    call A3TransformTree
+    mov edi,[rbp-4]
+    mov esi,[rbp-8]
+    mov eax,[rbp-16]
+    shr eax,1
+    add esi,eax
+    mov edx,[rbp-12]
+    mov ecx,[rbp-16]
+    shr ecx,1
+    call A3TransformTree
+.done:
+    add rsp,32
+    pop r15
+    pop r14
+    pop r13
+    pop rbp
+    pop rbx
+.done0:
     ret

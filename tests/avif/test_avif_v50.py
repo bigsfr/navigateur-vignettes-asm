@@ -31,7 +31,7 @@ import test_avif_cdef as cdef_mod  # noqa: E402
 import test_avif_deblock as db_mod  # noqa: E402
 
 QUICK = '--quick' in sys.argv
-V51_REAL_DECODED = 24  # v51 fusion, mesure corpus reel
+V51_REAL_DECODED = 27  # v51 fusion 24 + v55 SCT+grain+GBR, mesure corpus reel
 BOTH = ('enable-cdef=1:enable-restoration=0:enable-filter-intra=1:'
         'enable-intra-edge-filter=1:loopfilter-control=1:sb-size=64')
 
@@ -194,6 +194,8 @@ def main():
                        (3, 10): 'yuv444p10le',
                        (3, 12): 'yuv444p12le'}[(pr['chroma'],
                                                 pr['depth'])]
+                if pr['mc'] == 0 and not pr['mono']:  # v55 GBR
+                    pix = 'gbrp' if pr['depth'] == 8 else 'gbrp%dle' % pr['depth']
                 refyuv = fi_mod.ffmpeg_yuv(p, pix)
                 if pr['depth'] > 8:
                     import struct as _st

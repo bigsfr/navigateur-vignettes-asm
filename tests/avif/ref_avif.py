@@ -164,6 +164,7 @@ class Parser:
             delta_lf_multi=0, lr_type=[0,0,0], uses_lr=0,
             lr_unit_shift=0, lr_uv_shift=0, lr_unit_size=[64,64,64],
             enable_superres=0, film_grain_present=0, apply_grain=0,
+            grain=None,
             seg_enabled=0, delta_q_present=0, tx_mode=0, reference_select=0,
             skip_mode_present=0, allow_warped=0, reduced_tx_set=0,
             num_planes=3, separate_uv=0, order_hint_bits=0,
@@ -1216,55 +1217,69 @@ class Parser:
                                  size0 >> uv_shift]
 
     def film_grain(self, br, showable):
+        # v55 grain : parametres complets stockes (r['grain']) +
+        # positions de bits relatives au payload frame pour la
+        # chirurgie d'en-tete des tests (header_surgery).
         r, s = self.r, self.seq
         if not s['film_grain_present'] or (not r['show_frame'] and not showable):
             return
+        r['_grain_bit_start'] = br.pos
         r['apply_grain'] = br.f(1)
         if not r['apply_grain']:
+            r['_grain_bit_end'] = br.pos
             return
-        br.f(16)
+        g = dict(seed=br.f(16), update=1, y_points=[], cb_points=[],
+                 cr_points=[], chroma_from_luma=0, ar_y=[], ar_cb=[],
+                 ar_cr=[])
         if r['frame_type'] == 1:
-            update = br.f(1)
-        else:
-            update = 1
-        if not update:
-            br.f(3)
+            g['update'] = br.f(1)
+        if not g['update']:
+            g['ref_idx'] = br.f(3)
+            r['grain'] = g
+            r['_grain_bit_end'] = br.pos
             return
         num_y = br.f(4)
         for _ in range(num_y):
-            br.f(8); br.f(8)
+            g['y_points'].append((br.f(8), br.f(8)))
         chroma_from_luma = 0 if s['mono'] else br.f(1)
+        g['chroma_from_luma'] = chroma_from_luma
         if s['mono'] or chroma_from_luma or \
                 (s['subsx'] and s['subsy'] and num_y == 0):
             num_cb = num_cr = 0
         else:
             num_cb = br.f(4)
             for _ in range(num_cb):
-                br.f(8); br.f(8)
+                g['cb_points'].append((br.f(8), br.f(8)))
             num_cr = br.f(4)
             for _ in range(num_cr):
-                br.f(8); br.f(8)
-        br.f(2)
+                g['cr_points'].append((br.f(8), br.f(8)))
+        g['grain_scaling_minus_8'] = br.f(2)
         lag = br.f(2)
+        g['ar_coeff_lag'] = lag
         num_pos_luma = 2 * lag * (lag + 1)
         if num_y:
             num_pos_chroma = num_pos_luma + 1
             for _ in range(num_pos_luma):
-                br.f(8)
+                g['ar_y'].append(br.f(8))
         else:
             num_pos_chroma = num_pos_luma
         if chroma_from_luma or num_cb:
             for _ in range(num_pos_chroma):
-                br.f(8)
+                g['ar_cb'].append(br.f(8))
         if chroma_from_luma or num_cr:
             for _ in range(num_pos_chroma):
-                br.f(8)
-        br.f(2); br.f(2)
+                g['ar_cr'].append(br.f(8))
+        g['ar_coeff_shift_minus_6'] = br.f(2)
+        g['grain_scale_shift'] = br.f(2)
         if num_cb:
-            br.f(8); br.f(8); br.f(9)
+            g['cb_mult'] = br.f(8); g['cb_luma_mult'] = br.f(8)
+            g['cb_offset'] = br.f(9)
         if num_cr:
-            br.f(8); br.f(8); br.f(9)
-        br.f(1); br.f(1)
+            g['cr_mult'] = br.f(8); g['cr_luma_mult'] = br.f(8)
+            g['cr_offset'] = br.f(9)
+        g['overlap'] = br.f(1); g['clip'] = br.f(1)
+        r['grain'] = g
+        r['_grain_bit_end'] = br.pos
 
     def parse_tile_group(self, payload, item_rel=0):
         r = self.r

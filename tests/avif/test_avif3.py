@@ -39,7 +39,7 @@ FULL_OPTS = ('enable-cdef=0:enable-restoration=0:enable-filter-intra=0:'
 
 def ffmpeg_yuv(path, pix='yuv420p'):
     return subprocess.run(
-        ['ffmpeg', '-v', 'error', '-i', path, '-frames:v', '1',
+        ['ffmpeg', '-v', 'error', '-filmgrain', '1', '-i', path, '-frames:v', '1',
          '-f', 'rawvideo', '-pix_fmt', pix, '-'],
         capture_output=True, check=True).stdout
 
@@ -54,7 +54,10 @@ NATIVE_PIX = {(0, 8): 'gray', (0, 10): 'gray10le', (0, 12): 'gray12le',
 def ffmpeg_native_reduced(path):
     """Reference dav1d pix natif reduite en octets (harnais historique)."""
     pr = parse_avif(open(path, 'rb').read())[0]
-    ref = ffmpeg_yuv(path, NATIVE_PIX[(pr['chroma'], pr['depth'])])
+    pix = NATIVE_PIX[(pr['chroma'], pr['depth'])]
+    if pr['mc'] == 0 and not pr['mono']:  # v55 GBR natif
+        pix = 'gbrp' if pr['depth'] == 8 else 'gbrp%dle' % pr['depth']
+    ref = ffmpeg_yuv(path, pix)
     if pr['depth'] > 8:
         sh = pr['depth'] - 8
         ref = bytes((v + (1 << (sh - 1))) >> sh
@@ -408,10 +411,9 @@ def main():
             print('  mono: wrapper code=1 BGRA exact '
                   f"({'plein' if r['bgra'] == full else 'limite'})")
         # hors sous-ensemble : retour 4 detail 72 raison=7
-        # v51 fusion : alpha/444/multi-tuiles/restoration/lossless444
-        # decodes ; refus restants : SCT (avis), grain (denoise), GBR
-        for name in ('real_128x96_avis.avif', 'real_333x257_denoise.avif',
-                     'real_64x48_gbr.avif'):
+        # v55 fusion SCT+grain+GBR : les 27 reels decodent ;
+        # plus aucun refus reel (negatifs generes/chirurgies ailleurs)
+        for name in ():
             r = run_wrap(wexe, os.path.join(CORPUS1, name), tmp)
             assert r['code'] == 4 and (r['detail'] & 255) == 72, (name, r)
             print(f"  {name}: refus code=4 detail={r['detail']} "

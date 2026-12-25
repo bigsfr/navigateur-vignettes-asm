@@ -6,7 +6,8 @@ ffmpeg/libdav1d, corpus genere libaom + corpus reel 27, fuzz.
 Sous-ensemble : profils 0/1/2, 8/10/12 bits, mono/420/422/444 selon
 profil, superbloc 64, 1 tuile, keyframe intra, deblocking 7.14 +
 CDEF 7.15, filter-intra/edge, pas restoration/delta_lf/SCT/seg/
-qmatrix/superres/grain/alpha/lossless, 4:4:0 et GBR refuses.
+qmatrix/superres/grain/alpha/lossless, 4:4:0 refuse ; GBR
+accepte depuis v55 (voir test_avif_v55_gbr.py).
 
 Corpus genere : chaque combinaison chroma x profondeur (420 8/10/12,
 422 8/10/12, 444 8/10/12, mono 8/10/12 si encodeur), motifs varies,
@@ -56,6 +57,8 @@ CHROMA_OF = {0: 'mono', 1: '420', 2: '422', 3: '444', 4: '440'}
 
 
 def pix_of(r):
+    if r['mc'] == 0 and not r['mono']:  # v55 GBR natif
+        return 'gbrp' if r['depth'] == 8 else 'gbrp%dle' % r['depth']
     return PIX[(CHROMA_OF[r['chroma']], r['depth'])]
 
 
@@ -63,7 +66,7 @@ def ffmpeg_native(path, pix):
     """Reference dav1d, plans natifs (uint16 si depth>8, sinon octets
     convertis en uint16 pour comparaison uniforme)."""
     out = subprocess.run(
-        ['ffmpeg', '-v', 'error', '-c:v', 'libdav1d', '-i', path,
+        ['ffmpeg', '-v', 'error', '-filmgrain', '1', '-c:v', 'libdav1d', '-i', path,
          '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', pix, '-'],
         capture_output=True, check=True).stdout
     if pix.endswith('le'):
@@ -198,6 +201,12 @@ def ref_bgra16(samples, r):
         return (v + rnd) >> shift if shift else v
 
     mc, full = r['mc'], r['full_range']
+    if mc == 0 and not mono:  # v55 identite : plans G,B,R sans matrice
+        out = bytearray()
+        for i in range(w * h):
+            out += bytes((min(255, red(U[i])), min(255, red(Y[i])),
+                          min(255, red(V[i])), 255))
+        return bytes(out)
     if full:
         cy, yoff = 256, 0
         crv, cgu, cgv, cbu = (403, -48, -120, 475) if mc == 1 \
@@ -262,14 +271,17 @@ def main():
                 qs.add((r['depth'], r['base_q']))
         print('qindex couverts:', sorted(qs))
 
-        print('== negatifs GBR ; lossless/restoration croises v51 ==')
-        # GBR : matrice identite (444, mc=0) -> refus propre code 1
-        p = encode(tmp, 'neg_gbr', 'quad', 64, 48, 30, 'gbrp')
+        print('== GBR v55 ; lossless/restoration croises v51 ==')
+        # GBR : matrice identite conforme decodee exacte (v55)
+        p = encode(tmp, 'gbr_v55', 'quad', 64, 48, 30, 'gbrp')
         r = parse_avif(open(p, 'rb').read())[0]
         got = run51(exe, p, tmp)
-        print(f"neg_gbr: code={got['code']} mc={r['mc']} "
-              f"chroma={CHROMA_OF[r['chroma']]}")
-        assert r['mc'] == 0 and got['code'] == 1
+        ref = ffmpeg_native(p, pix_of(r))
+        print(f"gbr_v55: code={got['code']} mc={r['mc']} "
+              f"chroma={CHROMA_OF[r['chroma']]} exact="
+              f"{got['samples'] == ref}")
+        assert r['mc'] == 0 and got['code'] == 0
+        assert got['samples'] == ref
         # lossless reel : decode exact v51 fusion (444 croise inclus)
         for base in ['real_64x48_lossless444.avif',
                      'real_64x48_crf0.avif']:
@@ -281,8 +293,10 @@ def main():
                   f"exact={got['samples'] == ref}")
             assert got['code'] == 0 and got['samples'] == ref, base
         p = os.path.join(HERE, 'corpus', 'real_64x48_gbr.avif')
+        r = parse_avif(open(p, 'rb').read())[0]
         got = run51(exe, p, tmp)
-        assert got['code'] == 1, 'gbr reel refuse'
+        assert got['code'] == 0, 'gbr reel decode v55'
+        assert got['samples'] == ffmpeg_native(p, pix_of(r))
         # restoration active en 444 10 bits : decode exact v51 fusion
         p = encode(tmp, 'cross_resto444', 'sinus', 128, 96, 20,
                    'yuv444p10le',
@@ -345,7 +359,7 @@ def main():
               f'masques diag1={dict(sorted(masks.items()))}')
         print(f'decodes: {decoded}')
         print(f'debloques seuls vs v50 (7): {dec - 7}')
-        assert dec == 24, dec  # v51 fusion mesure
+        assert dec == 27, dec  # v55 fusion SCT+grain+GBR mesure
 
         print('== fuzz 422/444 + 10/12 bits (tuile + wrapper) ==')
         rng = random.Random(51)

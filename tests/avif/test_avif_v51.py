@@ -12,8 +12,9 @@ croisees MAE=0 contre ffmpeg/libdav1d au pix_fmt natif.
   CfL lossless subx/suby), lossless x tuiles, lossless x SB128 ;
 - alpha compose x primaire 444/10 bits et x tuiles si constructible
   par libaom/ffmpeg (sinon saute documente, jamais alpha ignore) ;
-- negatifs propres : GBR, 440, SCT/grain reels ;
-- corpus reel 27 : compte final mesure (24 decodes exacts attendus) ;
+- negatifs propres : 440 (SCT/grain/GBR reels decodes depuis v55) ;
+- corpus reel 27 : compte final mesure (27 decodes exacts attendus,
+  fusion v55 SCT+grain+GBR) ;
 - fuzz mutations/troncatures sur sources croisees, aucun crash.
 
 Chaque cas : flags verifies par ref_avif.py (la feature croisee doit
@@ -187,9 +188,7 @@ def main():
             print(f'  {base}: BGRA+alpha exact')
 
         print('== negatifs propres ==')
-        for base in ('real_128x96_avis.avif',
-                     'real_333x257_denoise.avif',
-                     'real_64x48_gbr.avif'):
+        for base in ():  # v55 : plus de refus reel
             p = os.path.join(HERE, 'corpus', base)
             got = cd.run51(exe, p, tmp)
             assert got['code'] == 1, (base, got['code'])
@@ -225,7 +224,7 @@ def main():
                 refused.append(base)
         print(f'REEL v51 fusion: {len(dec)}/27 decodes exacts, '
               f'{len(refused)} refuses {refused}')
-        assert len(dec) == 24 and len(refused) == 3, (dec, refused)
+        assert len(dec) == 27 and len(refused) == 0, (dec, refused)  # v55 fusion
 
         print('== fuzz sources croisees (aucun crash) ==')
         rng = random.Random(51)

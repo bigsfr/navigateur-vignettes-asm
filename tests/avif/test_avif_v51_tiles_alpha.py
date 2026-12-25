@@ -142,7 +142,7 @@ def main():
         print(f'  wrapper reel: {len(dec)}/27 decodes exacts, '
               f'{len(ref)} refuses proprement')
         print('  decodes:', ', '.join(dec))
-        assert len(dec) == 24, dec  # v51 fusion
+        assert len(dec) == 27, dec  # v55 fusion
         print('== fuzz tuiles/lossless/alpha/SB128 (aucun crash) ==')
         srcs = [os.path.join(CORPUS1, n) for n in
                 ('real_1024x768_tiles2x2.avif', 'real_64x48_crf0.avif',

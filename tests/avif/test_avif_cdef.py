@@ -645,6 +645,8 @@ def main():
                        (3, 10): 'yuv444p10le',
                        (3, 12): 'yuv444p12le'}[(pr['chroma'],
                                                 pr['depth'])]
+                if pr['mc'] == 0 and not pr['mono']:  # v55 GBR
+                    pix = 'gbrp' if pr['depth'] == 8 else 'gbrp%dle' % pr['depth']
                 refyuv = fi_mod.ffmpeg_yuv(p, pix)
                 if pr['depth'] > 8:
                     import struct as _st

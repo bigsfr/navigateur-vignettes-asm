@@ -20,7 +20,8 @@
 ;      spec), Walsh-Hadamard 4x4 (lossless). DCT/ADST NON implementees.
 ;   4. Addition residu + clip 8 bits.
 ;   5. Conversion YUV 4:2:0 / mono -> BGRA (BT.601 / BT.709, range
-;      limite/plein, chroma nearest ; GBR/422/444/10-12 bits refuses).
+;      limite/plein, chroma nearest ; fonction historique 8 bits,
+;      GBR/422/444/10-12 bits refuses ici, voir Av1YuvToBgra16).
 ;   6. Avif2Coverage : masque de blocages d'un fichier parse par la
 ;      phase 1 vis-a-vis du sous-ensemble vise par la phase 2. Tant que
 ;      le decodeur de tuile n'est pas branche, l'appelant DOIT garder le
@@ -48,24 +49,28 @@
 %define AV2_BLK_DEPTH      1        ; depth hors {8,10,12} (v51)
 %define AV2_BLK_CHROMA     2        ; chroma 4:4:0/invalide, combinaison
                                     ; profil invalide, matrice identite
-                                    ; GBR (v51 ; 422/444 acceptes)
+                                    ; non conforme (v55 GBR : cp=1/tc=13/
+                                    ; mc=0/plein/444 acceptee)
 %define AV2_BLK_NOTKEY     4        ; pas keyframe intra montree / show_existing
 %define AV2_BLK_TILES      8        ; tuiles non localisees ou total > 32 (v51 multi-tuiles accepte)
 %define AV2_BLK_SUPERRES   16       ; superres actif
-%define AV2_BLK_GRAIN      32       ; film grain a appliquer
+%define AV2_BLK_GRAIN      32       ; v55 : grain a appliquer mais
+                                    ; parametres absents/non conformes
+                                    ; (update_grain=0, limites/x) ;
+                                    ; grain conforme accepte (7.18)
 %define AV2_BLK_SEG        64       ; segmentation active
 %define AV2_BLK_CDEF       128      ; historique : CDEF accepte v50, bit jamais pose
 %define AV2_BLK_LR         256      ; historique : restoration acceptee v51, bit jamais pose
 %define AV2_BLK_DEBLOCK    512      ; historique : deblock accepte v50, bit jamais pose
 %define AV2_BLK_DELTA_LF   131072   ; historique : delta_lf accepte v51, bit jamais pose
-%define AV2_BLK_SCT        1024     ; screen content tools (palette/intrabc)
+%define AV2_BLK_SCT        1024     ; historique : SCT accepte v55, bit jamais pose
 %define AV2_BLK_ALPHA      2048     ; historique : alpha compose v51, bit jamais pose
 %define AV2_BLK_QMATRIX    4096     ; qmatrix utilisee
 %define AV2_BLK_RENDER     8192     ; render != frame (resize)
 %define AV2_BLK_DIMS       16384    ; dimensions nulles ou > 16384
 %define AV2_BLK_FILTERINTRA 32768   ; historique : filter-intra+edge acceptes depuis v49, bit jamais pose
 %define AV2_BLK_EDGEFILTER 32768    ; alias historique, meme bit (jamais pose v49)
-%define AV2_BLK_INTRABC    65536    ; allow_intrabc
+%define AV2_BLK_INTRABC    65536    ; historique : intrabc accepte v55, bit jamais pose
 
 ; ============================================================================
 ; Entropie AV1 (spec 8.2). EC_PROB_SHIFT=6, EC_MIN_PROB=4.
@@ -408,15 +413,22 @@ Av1EcExitCheck:
 
 ; ============================================================================
 ; Porte de couverture phase 2.
-; Avif2Coverage(rcx=info phase1 4096 o) -> eax masque AV2_BLK_*.
-; 0 = fichier dans le sous-ensemble vise (v51 fusion : 8/10/12
-; bits, mono/420/422/444 selon profil 0/1/2, keyframe, multi-
-; tuiles <=32 localisees, SB64/128, lossless, alpha compose par
-; le wrapper, sans superres/grain/seg/SCT/qmatrix/resize/intrabc ;
+; Avif2Coverage(rcx=info phase1 8192 o) -> eax masque AV2_BLK_*.
+; 0 = fichier dans le sous-ensemble vise (v51 fusion + v55
+; SCT/grain/GBR : 8/10/12 bits, mono/420/422/444 selon profil
+; 0/1/2, keyframe, multi-tuiles <=32 localisees, SB64/128,
+; lossless, alpha compose par le wrapper, film grain 7.18
+; conforme, SCT palette + intra block copy acceptes (bits
+; 1024/65536 jamais poses), sans superres/seg/qmatrix/resize ;
 ; filter-intra, intra-edge-filter (v49), CDEF et deblocking (v50),
 ; loop restoration et delta_q/delta_lf (v51) acceptes, bits
-; 128/256/512/2048/131072 jamais poses ; 4:4:0 et matrice
-; identite GBR refuses (bit chroma). Alpha hors sous-ensemble
+; 128/256/512/2048/131072 jamais poses ; 4:4:0 refuse (bit
+; chroma). Matrice identite GBR acceptee (v55) seulement dans
+; sa forme conforme spec 5.5.2 : cp=1 (BT.709), tc=13 (sRGB),
+; mc=0, plein range, subsampling 0/0 (4:4:4), non mono ; la
+; combinaison profil/profondeur ci-dessous borne a profil 1
+; 8/10 bits et profil 2 12 bits. Tout autre mc=0 bloque.
+; Alpha hors sous-ensemble
 ; (non mono/8 bits/dims differentes) refuse par le wrapper, jamais
 ; ignore : ce masque ne le signale plus.
 ; ============================================================================
@@ -433,11 +445,26 @@ Avif2Coverage:
     or eax,AV2_BLK_DEPTH
 .c1:
     ; chroma/profil/profondeur (v51) : mono/420/422/444 valides selon
-    ; profil ; 440 (code 4), combinaison invalide et GBR bloques.
+    ; profil ; 440 (code 4) et combinaison invalide bloques.
+    ; v55 GBR : mc=0 accepte seulement si cp=1, tc=13, plein range,
+    ; subsampling 0/0 et chroma 444 (forme conforme, deja forcee par
+    ; le parseur avif.inc ; controle defensif ici, info non fiable).
     cmp dword [rbx+AV_MONO],0
     jne .mcok                   ; mono (dont alpha) : mc sans objet
     cmp dword [rbx+AV_MC],0
-    je .chromablk               ; matrice identite GBR
+    jne .mcok
+    cmp dword [rbx+AV_CP],1
+    jne .chromablk
+    cmp dword [rbx+AV_TC],13
+    jne .chromablk
+    cmp dword [rbx+AV_FULL_RANGE],1
+    jne .chromablk
+    cmp dword [rbx+AV_SUBSX],0
+    jne .chromablk
+    cmp dword [rbx+AV_SUBSY],0
+    jne .chromablk
+    cmp dword [rbx+AV_CHROMA],3
+    jne .chromablk
 .mcok:
     cmp dword [rbx+AV_PROFILE],2
     ja .chromablk
@@ -512,7 +539,9 @@ Avif2Coverage:
 .c5:
     cmp dword [rbx+AV_APPLY_GRAIN],0
     je .c6
-    or eax,AV2_BLK_GRAIN
+    cmp dword [rbx+AV_GRAIN_VALID],0
+    jne .c6                     ; v55 : grain conforme accepte
+    or eax,AV2_BLK_GRAIN        ; parametres absents/non conformes
 .c6:
     cmp dword [rbx+AV_SEG_ENABLED],0
     je .c7
@@ -529,9 +558,9 @@ Avif2Coverage:
     ; v51 : delta_q/delta_lf par superbloc acceptes (read_delta_qindex
     ; + read_delta_lf), bit 131072 jamais pose.
 .c10:
-    cmp dword [rbx+AV_ALLOW_SCT],0
-    je .c11
-    or eax,AV2_BLK_SCT
+    ; v55 : allow_screen_content_tools accepte (palette intra
+    ; 5.11.46/5.11.49 + prediction 7.11.2.6 dans avif3.inc),
+    ; aucun blocage pose ici, bit 1024 jamais pose.
 .c11:
     ; v51 : alpha accepte (decode mono + composition BGRA wrapper),
     ; aucun blocage pose ici, bit 2048 jamais pose.
@@ -566,9 +595,11 @@ Avif2Coverage:
     ; (bit1) acceptes, aucun blocage pose ici. CDEF (c7), deblock
     ; (c9), restoration (c8) et delta_q/delta_lf acceptes v50/v51.
 .c16:
-    cmp dword [rbx+AV_ALLOW_INTRABC],0
-    je .done
-    or eax,AV2_BLK_INTRABC
+    ; v55 : allow_intrabc accepte (use_intrabc, pile DV 7.10.2,
+    ; prediction copie 7.11.3, var-tx/transform_tree, tx types
+    ; inter dans avif3.inc), bit 65536 jamais pose. Le parseur
+    ; avif.inc desactive deja loop filter/CDEF/LR/delta_lf quand
+    ; allow_intrabc (spec frame header), avif3 garde en plus.
 .done:
     pop rbx
     ret
@@ -1344,7 +1375,14 @@ Av1Yuv420ToBgra:
 ; shift=depth-8 (identite en 8 bits), puis memes coefficients x256
 ; et matrices 601/709/non-specifiee->601 que la conversion 8 bits.
 ; Chroma nearest : echantillon (x>>subx, y>>suby).
-; Retour 0 ok, 1 matrice non supportee (GBR/2020/...), 2 arguments.
+; v55 matrice identite GBR (matrix=0) : acceptee seulement non
+; mono, subx=suby=0 (4:4:4) et plein range ; plans AV1 dans
+; l'ordre G (plan 0, parametre y), B (plan 1, u), R (plan 2, v),
+; aucune matrice appliquee : BGRA = clip(red(B)), clip(red(G)),
+; clip(red(R)), 255, red = reduction profondeur ci-dessus.
+; Retour 0 ok, 1 matrice non supportee (2020/... ou identite
+; hors forme conforme), 2 arguments (dont 4:4:0, controle avant
+; la matrice).
 ; La preuve MAE=0 du decodeur porte sur les plans natifs ; cette
 ; conversion est exacte par rapport a la formule ci-dessus.
 ; ============================================================================
@@ -1402,12 +1440,27 @@ Av1YuvToBgra16:
     je .bad
 .matrix:
     mov eax,[rbx+44]
+    cmp eax,0
+    je .gbrchk
     cmp eax,6
     je .coeff
     cmp eax,2
     je .coeff
     cmp eax,1
     je .coeff
+    mov eax,1
+    jmp .out
+.gbrchk:                        ; identite conforme seulement (v55)
+    cmp dword [rbx+68],0
+    jne .badmatrix              ; mono : pas de GBR a 1 plan
+    cmp dword [rbx+76],0
+    jne .badmatrix              ; subx != 0
+    cmp dword [rbx+80],0
+    jne .badmatrix              ; suby != 0 (4:4:0 inclus)
+    cmp dword [rbx+48],0
+    je .badmatrix               ; identite = plein range obligatoire
+    jmp .coeff
+.badmatrix:
     mov eax,1
     jmp .out
 .coeff:
@@ -1425,6 +1478,8 @@ Av1YuvToBgra16:
     shl eax,cl
 .roundok:
     mov [rbp-32],eax
+    cmp dword [rbx+44],0
+    je .gbrgo                   ; v55 : pas de coefficients, plans G/B/R
     cmp dword [rbx+48],0
     jne .full
     mov r12d,298
@@ -1548,6 +1603,54 @@ Av1YuvToBgra16:
 .ok:
     xor eax,eax
     jmp .out
+.gbrgo:                         ; v55 identite : G=plan0 B=plan1 R=plan2
+    xor r8d,r8d                 ; y
+.gbyloop:
+    cmp r8d,[rbx+16]
+    jae .ok
+    xor r9d,r9d                 ; x
+.gbxloop:
+    cmp r9d,[rbx+12]
+    jae .gbynext
+    mov rax,[rbx]               ; plan 0 = G, stride ystride
+    mov ecx,r8d
+    imul ecx,[rbx+8]
+    add ecx,r9d
+    movzx eax,word [rax+rcx*2]
+    call .red
+    call .clip
+    mov esi,eax                 ; G
+    mov rax,[rbx+24]            ; plan 1 = B, stride cstride
+    mov ecx,r8d
+    imul ecx,[rbx+40]
+    add ecx,r9d
+    movzx eax,word [rax+rcx*2]
+    call .red
+    call .clip
+    mov edi,eax                 ; B
+    mov rax,[rbx+32]            ; plan 2 = R, stride cstride
+    mov ecx,r8d
+    imul ecx,[rbx+40]
+    add ecx,r9d
+    movzx eax,word [rax+rcx*2]
+    call .red
+    call .clip                  ; eax = R
+    mov rdx,[rbx+56]
+    push rax
+    mov ecx,r8d
+    imul ecx,[rbx+64]
+    add rdx,rcx
+    pop rax
+    lea rdx,[rdx+r9*4]
+    mov [rdx],dil               ; B
+    mov [rdx+1],sil             ; G
+    mov [rdx+2],al              ; R
+    mov byte [rdx+3],255        ; A (alpha compose ensuite si present)
+    inc r9d
+    jmp .gbxloop
+.gbynext:
+    inc r8d
+    jmp .gbyloop
 .red:                           ; eax natif -> eax 8 bits (v51)
     cmp dword [rbp-24],0
     je .reddone

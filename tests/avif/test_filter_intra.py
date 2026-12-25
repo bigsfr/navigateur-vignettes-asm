@@ -96,7 +96,7 @@ def encode(tmp, name, pat, w, h, crf, opts, pix='yuv420p', cpu=2, amp=0):
 
 def ffmpeg_yuv(path, pix='yuv420p'):
     return subprocess.run(
-        ['ffmpeg', '-v', 'error', '-i', path, '-frames:v', '1',
+        ['ffmpeg', '-v', 'error', '-filmgrain', '1', '-i', path, '-frames:v', '1',
          '-f', 'rawvideo', '-pix_fmt', pix, '-'],
         capture_output=True, check=True).stdout
 
@@ -113,7 +113,10 @@ def ffmpeg_native_reduced(path):
     """Reference dav1d au pix_fmt natif, reduite en octets comme le
     harnais historique ((v+arrondi)>>shift, identite 8 bits)."""
     pr = parse_avif(open(path, 'rb').read())[0]
-    ref = ffmpeg_yuv(path, NATIVE_PIX[(pr['chroma'], pr['depth'])])
+    pix = NATIVE_PIX[(pr['chroma'], pr['depth'])]
+    if pr['mc'] == 0 and not pr['mono']:  # v55 GBR natif
+        pix = 'gbrp' if pr['depth'] == 8 else 'gbrp%dle' % pr['depth']
+    ref = ffmpeg_yuv(path, pix)
     if pr['depth'] > 8:
         sh = pr['depth'] - 8
         ref = bytes((v + (1 << (sh - 1))) >> sh
