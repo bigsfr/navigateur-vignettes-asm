@@ -1,10 +1,27 @@
-# Navigateur de vignettes — v51 (décodeurs rétro, sur v50 AVIF deblock + CDEF)
+# Navigateur de vignettes — v52 (décodeur GIMP XCF, sur v51 rétro)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell**, **sans aucune librairie de
 décodage** : tous les décodeurs sont maison.
 
-Log : `navigateur-v51.log`. Cache rendu **`RENDER_VERSION` 47**.
+Log : `navigateur-v52.log`. Cache rendu **`RENDER_VERSION` 48**.
+
+## Nouveautés v52
+
+- **Décodeur GIMP XCF maison** (`xcf.inc`, voie `G`, detail 76,
+  dispatch par signature) : versions v0 à v012+, pointeurs
+  32/64 bits, calques RGB/RGBA/gris/indexé, offsets, visibilité,
+  opacité, masque, tuiles 64×64 RLE ou brutes, précisions
+  u8/u16/u32/half/float/double, composite alpha-over des calques
+  visibles. Compression zlib refusée proprement (raison 7).
+  Détail et limites : `RAPPORT-XCF-V52.md`.
+- **Preuve fichier réel** : `Sans_titre.xcf` de Jerome (v012,
+  856×1374, u32 gamma, RLE) décodé avec BGRA SHA-256 identique à
+  la référence Python indépendante ; tests synthétiques
+  multi-calques/masque/indexé/float/v0 pixel-exact et fuzz 120
+  (`tests/test_xcf.py`, suite par défaut).
+- Cache rendu 48, fenêtre `CacheLoad` corrigée (v51 écrivait 47
+  mais n'acceptait que 46).
 
 ## Nouveautés v51
 

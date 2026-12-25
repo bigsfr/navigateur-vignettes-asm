@@ -7,6 +7,9 @@ rem ole32 uniquement pour le drag and drop source (OleInitialize,
 rem DoDragDrop), pas pour decoder : IDataObject/IDropSource maison,
 rem CF_HDROP, effet copie uniquement.
 rem v51 : decodeurs retro Amiga/Atari/C64/MSX/CPC/Apple/MAG/CHR/GB/XGA detail73-75, cache rendu 47, log navigateur-v51.log
+rem v52 : decodeur XCF GIMP maison (xcf.inc, voie G, detail 76,
+rem composite calques, cache rendu 48). Log navigateur-v52.log
+rem v51 : decodeurs retro detail 73/74/75.
 rem v50 : AVIF deblocking 7.14 + CDEF 7.15 acceptes (fusion copies
 rem prouvees, ordre spec deblock puis CDEF, delta_lf/restoration
 rem refuses, voie A detail 72, MAE=0 corpus combine, reel 7/27,
