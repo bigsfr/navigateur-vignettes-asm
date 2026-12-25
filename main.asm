@@ -244,7 +244,7 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v56-JXL-rapide"
+%define APP_VERSION "v56-JXL-cache-zoom"
 %define RENDER_VERSION 55 ; snapshot key + normal-only cache
 ; REGLE CACHE (revue secu, a appliquer a chaque changement) :
 ; bumper RENDER_VERSION des qu'un changement modifie les PIXELS
@@ -413,7 +413,7 @@ extern lstrlenA, lstrcpyA, lstrcatA, lstrcmpiA, lstrcpynA
 extern GetTickCount64, GetLastError, SetUnhandledExceptionFilter
 extern AddVectoredExceptionHandler
 extern GetCurrentThreadId, VirtualQuery, SetThreadStackGuarantee
-extern FlushFileBuffers, MoveFileA, GetFileAttributesA, GetLogicalDrives
+extern FlushFileBuffers, MoveFileA, MoveFileExA, GetFileAttributesA, GetFileAttributesExA, GetLogicalDrives
 extern GetModuleFileNameA, VirtualAlloc, VirtualFree
 extern GetProcessHeap, HeapAlloc, HeapFree
 extern CreateThread, WaitForSingleObject, Sleep, GetCurrentThread, SetThreadPriority, GetSystemInfo
@@ -451,7 +451,7 @@ szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2,
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur-",APP_VERSION,".log",0
 szLogOld db "navigateur-",APP_VERSION,".log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-25] demarrage (v56 JXL Modular maison : wrapper jxl.inc voie L detail 71|contexte<<8 (1-7 conteneur, 8 wrapper/budget, 16+detail Modular), conteneur nu/jxlc/jxlp reassemble dans le work + Modular 8 bits gris/RGB+alpha pixel-exact corpus 21 cas, VarDCT XYB SDR sous-ensemble <=512, animation/preview/16 bits/orientation/LZ77 refus retour 4 raison 7 jamais faux pixel, efforts 2/3 RGB et certains multi-groupes refus propres retour 0, jxl_entropy.inc et jxl_vardct_native.inc lies (candidat VarDCT borne), dispatch extension .jxl + signature conteneur + conteneur deguise .jpg (nu deguise non route, FF 0A trop court), cache rendu 55, JXL DC badge visible (AC non validee, pas de cache disque), log navigateur-v56-JXL-rapide.log, RAPPORT-JXL-V56.md) ; v55 AVIF fusion SCT+grain+GBR : palette intra + intra block copy (pile DV, prediction bilineaire, var-tx), film grain synthesis 7.18 (info 8192 o, LUT gaussienne 2048, AR lag 0..3, ScalingLut, stripes 32 overlap 27/17, apres restoration), matrice identite GBR conforme cp=1/tc=13/mc=0/plein/444 plans G/B/R sans matrice, MAE=0 vs dav1d suites SCT 32/32 + grain 47 + GBR 27 + croisements, corpus reel 27/27 decodes exacts, etat tuile 1408 CDF 13048, cache rendu 51, log navigateur-v55.log, RAPPORT-AVIF-V55.md) ; v54 AVIF fusion 3 chantiers prouves : chroma 422/444 + profondeur 10/12 bits plans uint16, loop restoration 7.17 Wiener/SGRPROJ + delta_q/delta_lf, multi-tuiles<=32 + SB128 + alpha compose + lossless, ordre spec deblock puis CDEF puis restoration, MAE=0 combinaisons croisees vs dav1d, corpus reel 24/27 decodes exacts (refus SCT/grain/GBR), cache rendu 50, log navigateur-v54.log) ; v53 correctifs PSP reel v4 plans=1 canaux WORD bitmap/canal R/V/B RLE exact miniature JPEG dernier recours (psp.inc detail 43, RAPPORT-PSP-V50.md, BGRA exact 2000x1454 et 1680x1050) + SVG image data PNG/JPEG/GIF base64/percent preserveAspectRatio transforms clip mip (svg.inc, RAPPORT-SVG-IMAGE.md, appart_t 747x885 rendu reel) + script/animation/foreignObject SVG ignores switch premier enfant + extension .nc retiree G-code CNC pas image NetCDF via .cdf 342 formats 429 extensions + SAI1 thumbnail detail77 SAI2 thum jssf detail78 GRP SZDD BMP detail79 (343 formats 430 extensions), cache rendu 49, log navigateur-v53.log) ; v52 decodeur XCF GIMP maison (xcf.inc, voie G, detail 76, composite calques visibles bas->haut alpha-over premultiplie, offsets/opacite/masque, tuiles 64x64 RLE/brut, precisions u8/u16/u32/half/float/double, RGB/RGBA/gris/indexe, zlib refuse retour4 raison7, prouve Sans_titre.xcf v012 856x1374 SHA BGRA identique reference independante, cache rendu 48 fenetre corrigee, log navigateur-v52.log) ; v51 decodeurs retro Amiga/Atari/C64/MSX/CPC/Apple/MAG/CHR/GB/XGA detail 73/74/75 ; v50 AVIF deblocking 7.14 + CDEF 7.15 acceptes (fusion copies prouvees, ordre spec deblock puis CDEF, read_cdef L(cdef_bits) par bloc 64x64 apres skip, niveaux/sharpness/deltas LF, delta_lf et restoration refuses, MAE=0 vs dav1d corpus combine CDEF+deblock, corpus reel mesure en RAPPORT-AVIF-V50.md, cache rendu 46, log navigateur-v50.log) ; v49 AVIF filter-intra + intra-edge-filter/upsample acceptes (avif3.inc fusion 6807 lignes, syntaxe use_filter_intra/mode CDF + prediction recursive 7.11.2.3, edge filter/upsample 7.11.2.4-12 derives sans bit par bloc, CDEF/deblock/restoration toujours refuses, MAE=0 vs dav1d corpus combine FI+edge sans CDEF/deblock, corpus reel mesure en RAPPORT-AVIF-V49.md, cache rendu 45, log navigateur-v49.log) ; v48 AVIF pixels avif3.inc 5973 lignes + av1_tables.inc (decodeur tuile AV1 intra maison, voie A, detail 72, MAE=0 vs dav1d corpus contraint + variantes smooth/CfL/angle-delta/mono jusqu a 1024x768 ; sous-ensemble profil0 8bits mono/420 1 tuile superbloc64 filter-intra+edge acceptes v49, sans CDEF/deblock/restoration/grain/alpha/lossless, hors sous-ensemble placeholder raison=7, corpus reel 0/27 decode refuse proprement, cache rendu 44) + v47 socle AVIF phase2 avif2.inc (entropie CDF, YUV420/mono->BGRA 601/709, porte couverture ; defauts PAETH egalite et bords V/H corriges spec en v48) + perf JPEG turbo bit-identique (extend/raffinement sans branche, IDCT int32 vpmulld garde debordement + adaptatif densite, cache builder multi-symbole cle exacte, ratios mesures 0,62-0,85, cache rendu 43 inchange) + v46 decodeur JP2/J2K maison (jp2.inc, voie 2, conteneur JP2 + codestream brut par extension jp2/jpx/j2k/jpf/j2c/jpc ou signature, deguise .jpg inclus, 5/3 lossless exact + 9/7 lossy, tuiles, progressions LRCP/RLCP/RPCL/PCRL/CPRL, couches, precincts, SOP/EPH, MCT, detail 70 = echec decodeur JP2 | etape<<8, retour 4 = variante non supportee raison 7) + GIF entrelace petite hauteur corrige (passes demarrant y>=hauteur sautees) + revue secu (.scr retire de la table, double-clic bloque pour 104 extensions executables/scripts securite.inc refus journalise, build.bat fail-loud) + cache rendu 43 (ancien cache rejete, pixels JP2/GIF nouveaux) ; non recursif, 343 formats reconnus, 430 extensions, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF/PCX/PSD-PDD-PSB/PSP/DXF/JP2-J2K/AVIF-sous-ensemble, v45 capture molette corrigee a la source (plus aucune API capture : watchdog v44 supprime car il liberait la capture systeme scrollbar/OLE en boucle, SetCapture clic retire, TrackMouseEvent WM_MOUSELEAVE desarme drag, butees molette silencieuses, anomalie hors butee journalisee 1 fois par episode) + perf PNG grandes images (inflate multi-symbole 10 bits <=3 litteraux+match, Paeth/Sub Jacobi adaptatif, bit-identique, ComfyUI 4096 ratio 0,66, photo 1920 ratio 0,68) + v44 extensions pnm/pes/jps (343 formats, 431 extensions), v43 perf (JPEG baseline multi-symbole 12 bits tail denom>=4, PNG copie matchs large+inflate batch+Paeth speculatif, cache v41/v42 accepte rendu gele 42, workers clamp coeurs 1-4 BELOW_NORMAL priorite visible tous dossiers, cache RAM 2048/256Mio, store temporaire), v41 formats (BMP 1/4/8/16/24/32 RLE8/RLE4 bitfields bmpfix.inc detail39, IAF dword1=1 IT020S/IT023S + BMP internes 4bpp/RLE, PCX 1/2/4/8bpp + 24/32 pcxpsd.inc detail41, PSD/PDD/PSB composite brut/RLE/ZIP detail42, PSP couches/composite/miniature/JPEG psp.inc detail43, DXF ASCII/binaire LINE/CIRCLE/ARC/POLYLINE/TEXT dxf.inc detail40, SVG texte Noto + stroke-dasharray menu.svg), v42 perf JPEG (entropie combinee, baseline tail, progressif compact+masque PDEP, scan registres, bit-identique, progressif ratio 0,59-0,70) + formats1 Netpbm P1-P7/XBM/XPM/PICON/WBMP/RAS/SGI/XWD detail50 + formats2 HDR/DDS BC1-5/PCD/PES/MNG/PICT detail60 + TIFF LZW/predictor/JPEG-comp7 + EPS texte refus detail37/2 + JXL placeholder raison7 detail71 + dispatch v41 repare (PSD/PSP/PCX joignables) + bilan detail 0-79, v40 nearest-neighbor pixelise (seuil max(w,h)<=128 ou ext ani/ico/cur/gra/pi/iaf : upscale facteur entier, downscale nearest, peinture COLORONCOLOR, cache rendu 42 ; grandes photos bilineaire/HALFTONE inchangees), v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v49.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log versionne (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF v48 pixels sous-ensemble prouve voie A detail72 hors sous-ensemble placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION," build 2026-12-25] demarrage (v56 JXL Modular maison : wrapper jxl.inc voie L detail 71|contexte<<8 (1-7 conteneur, 8 wrapper/budget, 16+detail Modular), conteneur nu/jxlc/jxlp reassemble dans le work + Modular 8 bits gris/RGB+alpha pixel-exact corpus 21 cas, VarDCT XYB SDR sous-ensemble <=512, animation/preview/16 bits/orientation/LZ77 refus retour 4 raison 7 jamais faux pixel, efforts 2/3 RGB et certains multi-groupes refus propres retour 0, jxl_entropy.inc et jxl_vardct_native.inc lies (candidat VarDCT borne), dispatch extension .jxl + signature conteneur + conteneur deguise .jpg (nu deguise non route, FF 0A trop court), cache rendu 55, JXL DC badge visible (AC non validee, cache JXDC distinct), log navigateur-v56-JXL-cache-zoom.log, RAPPORT-JXL-V56.md) ; v55 AVIF fusion SCT+grain+GBR : palette intra + intra block copy (pile DV, prediction bilineaire, var-tx), film grain synthesis 7.18 (info 8192 o, LUT gaussienne 2048, AR lag 0..3, ScalingLut, stripes 32 overlap 27/17, apres restoration), matrice identite GBR conforme cp=1/tc=13/mc=0/plein/444 plans G/B/R sans matrice, MAE=0 vs dav1d suites SCT 32/32 + grain 47 + GBR 27 + croisements, corpus reel 27/27 decodes exacts, etat tuile 1408 CDF 13048, cache rendu 51, log navigateur-v55.log, RAPPORT-AVIF-V55.md) ; v54 AVIF fusion 3 chantiers prouves : chroma 422/444 + profondeur 10/12 bits plans uint16, loop restoration 7.17 Wiener/SGRPROJ + delta_q/delta_lf, multi-tuiles<=32 + SB128 + alpha compose + lossless, ordre spec deblock puis CDEF puis restoration, MAE=0 combinaisons croisees vs dav1d, corpus reel 24/27 decodes exacts (refus SCT/grain/GBR), cache rendu 50, log navigateur-v54.log) ; v53 correctifs PSP reel v4 plans=1 canaux WORD bitmap/canal R/V/B RLE exact miniature JPEG dernier recours (psp.inc detail 43, RAPPORT-PSP-V50.md, BGRA exact 2000x1454 et 1680x1050) + SVG image data PNG/JPEG/GIF base64/percent preserveAspectRatio transforms clip mip (svg.inc, RAPPORT-SVG-IMAGE.md, appart_t 747x885 rendu reel) + script/animation/foreignObject SVG ignores switch premier enfant + extension .nc retiree G-code CNC pas image NetCDF via .cdf 342 formats 429 extensions + SAI1 thumbnail detail77 SAI2 thum jssf detail78 GRP SZDD BMP detail79 (343 formats 430 extensions), cache rendu 49, log navigateur-v53.log) ; v52 decodeur XCF GIMP maison (xcf.inc, voie G, detail 76, composite calques visibles bas->haut alpha-over premultiplie, offsets/opacite/masque, tuiles 64x64 RLE/brut, precisions u8/u16/u32/half/float/double, RGB/RGBA/gris/indexe, zlib refuse retour4 raison7, prouve Sans_titre.xcf v012 856x1374 SHA BGRA identique reference independante, cache rendu 48 fenetre corrigee, log navigateur-v52.log) ; v51 decodeurs retro Amiga/Atari/C64/MSX/CPC/Apple/MAG/CHR/GB/XGA detail 73/74/75 ; v50 AVIF deblocking 7.14 + CDEF 7.15 acceptes (fusion copies prouvees, ordre spec deblock puis CDEF, read_cdef L(cdef_bits) par bloc 64x64 apres skip, niveaux/sharpness/deltas LF, delta_lf et restoration refuses, MAE=0 vs dav1d corpus combine CDEF+deblock, corpus reel mesure en RAPPORT-AVIF-V50.md, cache rendu 46, log navigateur-v50.log) ; v49 AVIF filter-intra + intra-edge-filter/upsample acceptes (avif3.inc fusion 6807 lignes, syntaxe use_filter_intra/mode CDF + prediction recursive 7.11.2.3, edge filter/upsample 7.11.2.4-12 derives sans bit par bloc, CDEF/deblock/restoration toujours refuses, MAE=0 vs dav1d corpus combine FI+edge sans CDEF/deblock, corpus reel mesure en RAPPORT-AVIF-V49.md, cache rendu 45, log navigateur-v49.log) ; v48 AVIF pixels avif3.inc 5973 lignes + av1_tables.inc (decodeur tuile AV1 intra maison, voie A, detail 72, MAE=0 vs dav1d corpus contraint + variantes smooth/CfL/angle-delta/mono jusqu a 1024x768 ; sous-ensemble profil0 8bits mono/420 1 tuile superbloc64 filter-intra+edge acceptes v49, sans CDEF/deblock/restoration/grain/alpha/lossless, hors sous-ensemble placeholder raison=7, corpus reel 0/27 decode refuse proprement, cache rendu 44) + v47 socle AVIF phase2 avif2.inc (entropie CDF, YUV420/mono->BGRA 601/709, porte couverture ; defauts PAETH egalite et bords V/H corriges spec en v48) + perf JPEG turbo bit-identique (extend/raffinement sans branche, IDCT int32 vpmulld garde debordement + adaptatif densite, cache builder multi-symbole cle exacte, ratios mesures 0,62-0,85, cache rendu 43 inchange) + v46 decodeur JP2/J2K maison (jp2.inc, voie 2, conteneur JP2 + codestream brut par extension jp2/jpx/j2k/jpf/j2c/jpc ou signature, deguise .jpg inclus, 5/3 lossless exact + 9/7 lossy, tuiles, progressions LRCP/RLCP/RPCL/PCRL/CPRL, couches, precincts, SOP/EPH, MCT, detail 70 = echec decodeur JP2 | etape<<8, retour 4 = variante non supportee raison 7) + GIF entrelace petite hauteur corrige (passes demarrant y>=hauteur sautees) + revue secu (.scr retire de la table, double-clic bloque pour 104 extensions executables/scripts securite.inc refus journalise, build.bat fail-loud) + cache rendu 43 (ancien cache rejete, pixels JP2/GIF nouveaux) ; non recursif, 343 formats reconnus, 430 extensions, decodage 100% natif maison JPEG/PNG/GIF/BMP/TGA/PPM/QOI/IAF/GRA/TI/WEBP-lossless/WEBP-lossy-VP8/SVG/ANI/ICO/CUR/EPS-TIFF/TIFF/PCX/PSD-PDD-PSB/PSP/DXF/JP2-J2K/AVIF-sous-ensemble, v45 capture molette corrigee a la source (plus aucune API capture : watchdog v44 supprime car il liberait la capture systeme scrollbar/OLE en boucle, SetCapture clic retire, TrackMouseEvent WM_MOUSELEAVE desarme drag, butees molette silencieuses, anomalie hors butee journalisee 1 fois par episode) + perf PNG grandes images (inflate multi-symbole 10 bits <=3 litteraux+match, Paeth/Sub Jacobi adaptatif, bit-identique, ComfyUI 4096 ratio 0,66, photo 1920 ratio 0,68) + v44 extensions pnm/pes/jps (343 formats, 431 extensions), v43 perf (JPEG baseline multi-symbole 12 bits tail denom>=4, PNG copie matchs large+inflate batch+Paeth speculatif, cache v41/v42 accepte rendu gele 42, workers clamp coeurs 1-4 BELOW_NORMAL priorite visible tous dossiers, cache RAM 2048/256Mio, store temporaire), v41 formats (BMP 1/4/8/16/24/32 RLE8/RLE4 bitfields bmpfix.inc detail39, IAF dword1=1 IT020S/IT023S + BMP internes 4bpp/RLE, PCX 1/2/4/8bpp + 24/32 pcxpsd.inc detail41, PSD/PDD/PSB composite brut/RLE/ZIP detail42, PSP couches/composite/miniature/JPEG psp.inc detail43, DXF ASCII/binaire LINE/CIRCLE/ARC/POLYLINE/TEXT dxf.inc detail40, SVG texte Noto + stroke-dasharray menu.svg), v42 perf JPEG (entropie combinee, baseline tail, progressif compact+masque PDEP, scan registres, bit-identique, progressif ratio 0,59-0,70) + formats1 Netpbm P1-P7/XBM/XPM/PICON/WBMP/RAS/SGI/XWD detail50 + formats2 HDR/DDS BC1-5/PCD/PES/MNG/PICT detail60 + TIFF LZW/predictor/JPEG-comp7 + EPS texte refus detail37/2 + JXL placeholder raison7 detail71 + dispatch v41 repare (PSD/PSP/PCX joignables) + bilan detail 0-79, v40 nearest-neighbor pixelise (seuil max(w,h)<=128 ou ext ani/ico/cur/gra/pi/iaf : upscale facteur entier, downscale nearest, peinture COLORONCOLOR, cache rendu 42 ; grandes photos bilineaire/HALFTONE inchangees), v39 IAF RLE bit31 (IT023/MDEV0204/tb0000) + ANI 1re frame/ICO/CUR + EPS DOS apercu TIFF/TIFF nu maison anieps.inc (detail 36/37/38), GRA Pi/JAST fix allocation 1 page regression v32 (total+couleurs^2, 256 couleurs, .pi natif, signature offset variable), SVG linearGradient+clipPath+feGaussianBlur maison (TrixieForRil rc1, workNeeded 39 o/px + 9,1 Mio, GrowBuffer 512 Mio max), log navigateur-v49.log, v38 drag and drop OLE maison CF_HDROP copie uniquement (IDataObject/IDropSource assembleur, seuil 4 px, Echap annule, ole32 pour OleInitialize/DoDragDrop seulement, scroll molette proportionnel au delta au pixel + Ctrl+molette zoom accumule, focus grille au survol), v37 log versionne (version dans le nom) + rotation 8 Mio vers .old, v36 VP8 contexte Y2 reset skip (corruption violet corrigee), v35 VP8 intra maison bool/segmentation/modes16x16+4x4/DCT-WHT/partitions/loop-filter-normal+simple/alpha-ALPH, perf v34 PNG filtres Sub/Average/Paeth par pixel VEX + conversion AVX2 + HuffBuild rapide, JPEG skip AC hors coin DCT + raffinement progressif registres (bug pixels corrige) + skip scans denom8 + bitstream aligne gauche, qualite inchangee, DWORD octets lus/ecrits zeroés, bornes tete defensives, budget dur par fichier TOUS decodeurs detail33 placeholder raison3, JPEG DHT Kraft valide, en cours nom+phase par worker, LogLine borne, handler VEH+minimal+ExitProcess, cache store diagnostic, noms non-ANSI via nom court 8.3, SVG non supporte raison=7 detail, WEBP anime raison=7, AVIF v48 pixels sous-ensemble prouve voie A detail72 hors sous-ensemble placeholder raison=7, bilan placeholders par extension/raison + partiel, watchdog thread fichier en cours, voyant fixe si bloque, PNG/JPEG finition partielle, aucun GDI+ ni shell ni OLE pour decoder, cache disque borne, fenetre visible bornee gros dossiers, watchdog, aucun tri)",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -467,6 +467,9 @@ szFmtCacheFile db "%s%08X%08X.v18",0
 szCacheExt db ".v18",0
 szHexDigits db "0123456789ABCDEF",0
 szFmtCachePattern db "%s*.v18",0
+szDCCacheLease db "%sjxdc.lock",0
+szDCCachePattern db "%s*.jd?",0
+szDCCachePerf db "cache JXL DC : hits=%u stores=%u invalides=%u (apercu distinct)",13,10,0
 szFmtCachePath db "%s%s",0
 szFmtCacheLog db "cache disque : %s fichiers=%u taille=%u Mio purge=%u fichiers (borne 512 Mio)",13,10,0
 szFmtCacheIndex db "cache index RAM v25 : %u cles presentes, table %u slots, complet=%u (miss RAM = aucun acces disque)",13,10,0
@@ -498,6 +501,7 @@ szFmtPerfRoute db "perf us/vignette par voie : cache=%u exif=%u jpeg=%u png=%u g
 szFmtPerfRate db "perf debit par voie vignettes/s : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u (workers, hors peinture)",13,10,0
 szFmtPerf db "perf : %u vignettes decodees, %u ms, %u vignettes/s, cache RAM ~%u Mio, premier affichage %u ms",13,10,0
 szFmtScan db "scan dossier : %s",13,10,0
+szFmtZoomReuse db "zoom : inventaire reutilise, %u fichiers (generation %u)",13,10,0
 szFmtCount db "scan termine : %u reconnus, %u fichiers vus, %u dossiers, %u ms",13,10,0
 szFmtFirst db "premier fichier reconnu : %s",13,10,0
 szFmtRatio db "ratio premier fichier : %s source %ux%u vignette %ux%u route=%c",13,10,0
@@ -672,6 +676,9 @@ cacheStores resd 1
 cacheStoreFails resd 1
 cacheStoreDisabled resd 1
 cacheStoreLogDone resd 1
+dcCacheHits resd 1
+dcCacheStores resd 1
+dcCacheInvalid resd 1
 alignb 8
 usCache resq 1
 usDecode resq 1
@@ -694,6 +701,10 @@ usRouteNative resq 1
 statsEnd:
 cacheReady resd 1
 cacheDiskBytes resq 1
+dcCacheReady resd 1
+alignb 8
+dcCacheBytes resq 1
+dcCacheLease resq 1
 cacheDir resb 300
 ; v20 serialisation generations + index cache RAM
 cacheIndexReady resd 1
@@ -708,6 +719,18 @@ scanQuiesce resd 1
 scanGen resd 1
 scanThumbSize resd 1
 scanReqSize resd 1
+scanReqReuse resd 1
+scanReqAnchorIndex resd 1
+scanReqAnchorOffset resd 1
+scanReqAnchorOldH resd 1
+scanReqAnchorValid resd 1
+scanInventoryReady resd 1
+scanRefreshPending resd 1
+scanActiveDir resb 260
+zoomApplyGen resd 1
+zoomApplyIndex resd 1
+zoomApplyOffset resd 1
+zoomApplyOldH resd 1
 scanReqDir resb 260
 qpcFreq resq 1
 scanMtime resq 1
@@ -2475,6 +2498,8 @@ PruneCache:
     call LogFmt4
     leave
     ret
+
+%include "jxl_dc_cache_io.inc"
 
 ; RouteForName(rcx=nom) -> eax route 'N','G','S' ou 0 (hash, aucun appel
 ; par extension candidate ; verification exacte sur collision)
@@ -7788,6 +7813,11 @@ DecodeThumb:
     mov [rbp-24],rax
     mov rcx,[rbp-8]
     call CacheLoad
+    test rax,rax
+    jnz .cachegot
+    mov rcx,[rbp-8]
+    call DCCacheLoad
+.cachegot:
     mov [rbp-40],rax
     call NowUs
     mov [rbp-32],rax
@@ -7797,6 +7827,10 @@ DecodeThumb:
     je .miss
     mov rcx,[rbp-8]
     mov dword [rcx+336],'C'
+    cmp dword [rcx+376],DCCH_TAG
+    jne .normalhit
+    mov dword [rcx+336],'D'
+.normalhit:
     lock inc dword [cntCache]
     mov rax,[rbp-32]
     sub rax,[rbp-24]
@@ -7867,11 +7901,6 @@ DecodeThumb:
     test eax,eax
     jz .storedone
     mov rcx,[rbp-8]
-%ifdef JXL_DC_PREVIEW_EXPERIMENT
-    ; Approximate DC previews must never enter the persistent normal cache.
-    cmp dword [rcx+376],0x4a584c44
-    je .storedone
-%endif
     mov edx,5                   ; phase cache-store
     call SetPhase
     mov rax,[rbp-8]
@@ -7882,7 +7911,12 @@ DecodeThumb:
     jl .storedone               ; budget depasse : pas de store
     mov rcx,[rbp-8]
     mov rdx,[rbp-40]
+    cmp dword [rcx+376],DCCH_TAG
+    je .dcstore
     call CacheStore
+    jmp .storedone
+.dcstore:
+    call DCCacheStore
 .storedone:
     call NowUs
     sub rax,[rbp-48]
@@ -8501,6 +8535,12 @@ ThumbWorker:
     mov rdx,rax
     lea rcx,[szFmtPerf2]
     call LogFmt6
+    lea rcx,[szDCCachePerf]
+    mov edx,[dcCacheHits]
+    mov r8d,[dcCacheStores]
+    mov r9d,[dcCacheInvalid]
+    mov qword [rsp+32],0
+    call LogFmt4
     lea rcx,[szFmtPerf3]
     mov edx,[cntCache]
     mov r8d,[cntExif]
@@ -9460,6 +9500,8 @@ WatchdogThread:
     leave
     ret
 
+%include "thumb_zoom.inc"
+
 ; ScanThread(rcx=generation demandee) v20 : serialisation stricte.
 ; Cause du crash v19 : StartScan lancait un ScanThread par changement de
 ; dossier sans attendre ni l'ancien scan ni les workers. Deux scans
@@ -9521,6 +9563,14 @@ ScanThread:
     jb .copyreq
     mov eax,[scanReqSize]
     mov [rbp-56],eax
+    mov eax,[scanReqReuse]
+    mov [rbp-60],eax
+    mov eax,[scanReqAnchorIndex]
+    mov [rbp-68],eax
+    mov eax,[scanReqAnchorOffset]
+    mov [rbp-72],eax
+    mov eax,[scanReqAnchorOldH]
+    mov [rbp-76],eax
     mov dword [reqLock],0
     ; quiescence : plus de peinture, plus de worker, avant tout contact
     cmp dword [workersActive],0
@@ -9553,10 +9603,27 @@ ScanThread:
     call GetTickCount64
     mov [rbp-32],rax
     mov [scanStart],rax
+    mov dword [rbp-64],0        ; default: real scan
+    mov ecx,[rbp-60]
+    mov edx,[scanInventoryReady]
+    lea r8,[scanActiveDir]
+    lea r9,[rbp-400]
+    call ThumbZoomCanReuse
+    test eax,eax
+    jz .fullscan
+    mov dword [rbp-64],1        ; stable complete inventory, same directory
+    lea rcx,[szFmtZoomReuse]
+    mov edx,[count]
+    mov r8d,[rbp-40]
+    call LogFmt2
+    jmp .freeall
+.fullscan:
+    mov dword [scanInventoryReady],0
     lea rcx,[szFmtScan]
     lea rdx,[rbp-400]
     xor r8d,r8d
     call LogFmt2
+.freeall:
     ; liberer les vignettes du dossier precedent (cache RAM borne)
     xor r10d,r10d
 .freeold:
@@ -9571,11 +9638,19 @@ ScanThread:
     jz .freenext
     call DeleteObject
 .freenext:
+    mov rax,[rbp-48]
+    imul rax,ENTRY_SIZE
+    lea rcx,[entries]
+    add rcx,rax
+    call ThumbZoomResetEntry
     mov r10,[rbp-48]
     inc r10d
     jmp .freeold
 .freedone:
+    cmp dword [rbp-64],1
+    je .keepcount
     mov dword [count],0
+.keepcount:
     mov dword [doneCount],0
     mov dword [failCount],0
     mov dword [failLogCount],0
@@ -9611,8 +9686,11 @@ ScanThread:
     mov dword [blockedGen],0
     mov dword [blockedReports],0
     mov qword [lastBlockedTick],0
+    cmp dword [rbp-64],1
+    je .keepscanstats
     mov dword [droppedCount],0
     mov dword [longPathCount],0
+.keepscanstats:
     mov qword [queueTicket],0
     mov dword [visStart],0
     mov dword [visEnd],0
@@ -9657,15 +9735,20 @@ ScanThread:
     jmp .statstail
 .statsdone:
     vzeroupper
+    cmp dword [rbp-64],1
+    je .keepviewport
     mov dword [scrollY],0
     mov dword [selIndex],-1
     mov dword [seenCount],0
     mov dword [dirCount],0
     mov byte [firstName],0
+.keepviewport:
     mov eax,[rbp-40]
     mov [scanGen],eax
     mov eax,[rbp-56]
     mov [scanThumbSize],eax
+    cmp dword [rbp-64],1
+    je .orddone
     lea rcx,[rbp-400]
     xor edx,edx
     xor r8d,r8d
@@ -9680,6 +9763,32 @@ ScanThread:
     inc ecx
     jmp .ord
 .orddone:
+    mov eax,[generation]
+    cmp rax,[rbp-40]
+    jne .stalequiet
+    cmp dword [rbp-64],1
+    je .inventorydone
+    lea rcx,[scanActiveDir]
+    lea rdx,[rbp-400]
+    mov r8,260
+    call lstrcpynA
+    mov dword [scanInventoryReady],1
+    ; A newer explicit refresh must not be erased by this scan finishing.
+.clearrefreshlock:
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [reqLock],edx
+    je .clearrefreshgot
+    pause
+    jmp .clearrefreshlock
+.clearrefreshgot:
+    mov eax,[generation]
+    cmp rax,[rbp-40]
+    jne .clearrefreshdone
+    mov dword [scanRefreshPending],0
+.clearrefreshdone:
+    mov dword [reqLock],0
+.inventorydone:
     call GetTickCount64
     sub rax,[rbp-32]
     cmp rax,86400000
@@ -9724,11 +9833,24 @@ ScanThread:
     mov eax,[generation]
     cmp rax,[rbp-40]
     jne .stalequiet
+    ; Apply anchor only in UI thread and only for this exact generation.
+    mov dword [zoomApplyGen],0
+    cmp dword [rbp-64],1
+    jne .releasepaint
+    mov eax,[rbp-68]
+    mov [zoomApplyIndex],eax
+    mov eax,[rbp-72]
+    mov [zoomApplyOffset],eax
+    mov eax,[rbp-76]
+    mov [zoomApplyOldH],eax
+    mov eax,[rbp-40]
+    mov [zoomApplyGen],eax
+.releasepaint:
     mov dword [scanQuiesce],0
     mov rcx,[hwndMain]
     mov edx,WM_APP_SCAN_DONE
-    xor r8d,r8d
-    xor r9d,r9d
+    mov r8,[rbp-40]             ; completion tagged with generation
+    mov r9d,1
     call PostMessageA
     call GetTickCount64
     mov [decodeStart],rax
@@ -9795,9 +9917,18 @@ ScanThread:
 ; StartScan v20 : demande atomique (dossier + generation sous reqLock),
 ; le ScanThread serialise ensuite scans, workers et peinture.
 StartScan:
+    xor ecx,ecx
+    xor edx,edx
+    jmp StartScanRequest
+StartZoomScan:
+    mov edx,ecx
+    mov ecx,1
+StartScanRequest:
     push rbp
     mov rbp,rsp
     sub rsp,128
+    mov [rbp-24],ecx
+    mov [rbp-32],edx
     cmp dword [closing],0
     jne .done                   ; aucun nouveau scan pendant la fermeture
     mov dword [dragCandidate],0 ; post-v44 changement de dossier : candidat drag de l'ancien dossier desarme
@@ -9815,6 +9946,40 @@ StartScan:
     pause
     jmp .reqacq
 .reqgot:
+    mov eax,[rbp-24]
+    mov [scanReqReuse],eax
+    test eax,eax
+    jz .fullrequest
+    ; If F5/folder change has not yet finished, latest zoom does not
+    ; cancel the required refresh. It changes only the requested size.
+    cmp dword [scanRefreshPending],0
+    je .zoomcheckanchor
+    mov dword [scanReqReuse],0
+.zoomcheckanchor:
+    ; Coalesce quick wheel changes: stable anchor until the latest
+    ; generation completes. No earlier request mutates inventory.
+    cmp dword [scanReqAnchorValid],1
+    je .setzoom
+    mov ecx,[scrollY]
+    mov edx,[gridCols]
+    mov r8d,[thumbSize]
+    add r8d,CELL_H_EXTRA
+    mov r9d,[count]
+    call ThumbZoomAnchor
+    mov [scanReqAnchorIndex],eax
+    mov [scanReqAnchorOffset],edx
+    mov eax,[thumbSize]
+    add eax,CELL_H_EXTRA
+    mov [scanReqAnchorOldH],eax
+    mov dword [scanReqAnchorValid],1
+.setzoom:
+    mov eax,[rbp-32]
+    mov [thumbSize],eax
+    jmp .copybegin
+.fullrequest:
+    mov dword [scanRefreshPending],1
+    mov dword [scanReqAnchorValid],0
+.copybegin:
     lea r10,[curDir]
     lea r11,[scanReqDir]
     xor ecx,ecx
@@ -11642,8 +11807,8 @@ GridProc:
 .z3:
     cmp eax,[thumbSize]
     je .zdone
-    mov [thumbSize],eax
-    call StartScan
+    mov ecx,eax
+    call StartZoomScan
 .zdone:
 .inv:
     call UpdateScroll
@@ -12316,6 +12481,27 @@ WndProc:
     call UpdateStatus
     mov dword [logCols],-1
     call RecalcGrid
+    cmp qword [rbp-32],1        ; completion, not partial scan notification
+    jne .paintscan
+    mov eax,[generation]
+    cmp rax,[rbp-24]
+    jne .paintscan
+    cmp eax,[zoomApplyGen]
+    jne .clearanchor
+    mov ecx,[zoomApplyIndex]
+    mov edx,[gridCols]
+    mov r8d,[zoomApplyOffset]
+    mov r9d,[zoomApplyOldH]
+    mov eax,[thumbSize]
+    add eax,CELL_H_EXTRA
+    mov [rsp+32],rax
+    call ThumbZoomScroll
+    mov ecx,eax
+    call ApplyScroll
+.clearanchor:
+    mov dword [zoomApplyGen],0
+    mov dword [scanReqAnchorValid],0
+.paintscan:
     ; Async scan completion must not steal keyboard focus from tree.
     mov rcx,[hwndGrid]
     xor edx,edx
@@ -12902,6 +13088,7 @@ WinMain:
     call CreateDirectoryA
     mov dword [cacheReady],1
     call PruneCache
+    call DCCacheStartup
     ; controles communs arbre
     lea rdi,[rbp-160]
     mov dword [rdi],8
@@ -13100,6 +13287,13 @@ WinMain:
     call GetMessageA
     test eax,eax
     jle .quit
+    cmp dword [rbp-512+8],WM_KEYDOWN
+    jne .checkwheel
+    cmp qword [rbp-512+16],0x74 ; VK_F5: explicit inventory refresh
+    jne .checkwheel
+    call StartScan
+    jmp .msgloop
+.checkwheel:
     cmp dword [rbp-512+8],WM_MOUSEWHEEL
     jne .dispatch
     ; Queued wheel messages are routed to the pane under the cursor;
