@@ -775,6 +775,9 @@ mainThreadId resd 1
 scanThreadId resd 1
 workerThreadIds resd 4
 readyCount resd 1
+alignb 64
+residentBits resq MAXENT/64      ; fixed 128 KiB, stable index, atomic publish/remove
+workerWakeEvents resq 4          ; one auto-reset event per worker slot, process lifetime
 activeDecode resd 1
 windowGen resd 1
 perfLogged resd 1
@@ -8374,7 +8377,9 @@ PublishQueueBounds:
     add rax,r8
     xchg [queueTicket],rax    ; even, new cursor zero
     lock inc dword [windowGen]
-    ret
+    jmp WorkerWakeAll          ; tail call, preserve caller stack
+
+%include "resident_wake.inc"
 
 ; EvictThumbs (thread UI uniquement, jamais concurrent de la peinture) :
 ; borne le cache RAM vignettes a MAXREADY HBITMAP / CACHE_RAM_MAX octets.
@@ -8414,6 +8419,11 @@ EvictThumbs:
     cmp qword [cacheBytes],CACHE_RAM_MAX
     jbe .finish
 .check:
+    mov ecx,r10d
+    call ResidentNext
+    cmp eax,[count]
+    jae .passdone
+    mov r10d,eax
     cmp r10,[rbp-16]
     jb .candidate
     cmp r10,[rbp-24]
@@ -8442,6 +8452,9 @@ EvictThumbs:
     lock dec dword [readyCount]
     mov rax,[rbp-56]
     lock sub [cacheBytes],rax
+    lea rax,[residentBits]
+    mov rdx,[rbp-40]
+    lock btr [rax],rdx          ; before state0: no clearing a republished bit
     mov dword [rcx+E_STATE],0   ; revendicable apres retrait des compteurs
     inc qword [rbp-8]
     mov r10,[rbp-40]
@@ -8505,7 +8518,8 @@ EvictThumbs:
 ; Workers persistants par generation. Decodage limite a la fenetre
 ; WindowBounds (visible + prechargement borne ; integral si petit
 ; dossier), priorite aux visibles puis au prechargement. Fenetre
-; epuisee = attente Sleep(5) ; scroll/resize (windowGen) rearme la file.
+; epuisee = attente evenement par worker ; scroll/resize rearme la file.
+; Timeout borne de secours (et bilan fin de scan), Sleep(5) si creation echoue.
 ; Sortie uniquement sur changement de generation (nouveau dossier /
 ; fermeture). v20 decodait les 9315 entrees en phase 2 sans borne :
 ; c'est le plantage Camera corrige ici.
@@ -8649,6 +8663,9 @@ ThumbWorker:
     imul eax,[rcx+332]
     shl rax,2
     lock add [cacheBytes],rax
+    lea rax,[residentBits]
+    mov rdx,[rbp-16]
+    lock bts [rax],rdx          ; before state1: UI never misses a completed resident
     mov dword [rcx+E_STATE],1   ; publication apres compteurs et dernier acces a l'entree
     cmp dword [firstThumbMs],0
     jne .notify
@@ -8915,8 +8932,8 @@ ThumbWorker:
     xor r9d,r9d
     call PostMessageA
 .wait:
-    mov ecx,5
-    call Sleep
+    mov ecx,[rbp-8]
+    call WorkerWait
     mov eax,[generation]
     cmp rax,[rbp-72]
     jne .fin
@@ -9978,6 +9995,7 @@ ScanThread:
     inc ecx
     jmp .rstfaillog
 .rstfaillogdone:
+    call ResidentReset         ; scanner has quiesced workers and UI
     mov dword [readyCount],0
     mov dword [activeDecode],0
     mov dword [perfLogged],0
@@ -10348,6 +10366,7 @@ StartScanRequest:
     mov eax,[generation]
     mov [rbp-16],rax
     mov dword [reqLock],0
+    call WorkerWakeAll          ; generation cancelled, even idle workers leave
     mov dword [working],1
     xor ecx,ecx
     xor edx,edx
@@ -12801,6 +12820,7 @@ WndProc:
     ;    workers bloques avec le processus (aucun TerminateThread).
     mov dword [closing],1
     lock inc dword [generation]
+    call WorkerWakeAll
     mov rcx,[cacheAsyncEvent]
     test rcx,rcx
     jz .asyncstop
@@ -13514,6 +13534,7 @@ WinMain:
     call PruneCache
     call DCCacheStartup
     call CacheAsyncStart
+    call WorkerWakeInit
     ; controles communs arbre
     lea rdi,[rbp-160]
     mov dword [rdi],8

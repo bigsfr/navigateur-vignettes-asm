@@ -4,9 +4,10 @@ import tempfile,subprocess,re,os
 root=Path(__file__).resolve().parents[2]
 src=(root/'main.asm').read_text()
 a=src.index('\nWindowBounds:')
-b=src.index('; EvictThumbs (',a)
+b=src.index('%include "resident_wake.inc"',a)
 defs='\n'.join(re.findall(r'^%define (?:DECODE_ALL_MAX|WINDOW_MAX)\s+.*$',src,re.M))
 asm='bits 64\ndefault rel\n'+defs+'\nsection .text\nglobal ClaimQueueIndex,PublishQueueBounds\n'+src[a:b]+'''
+WorkerWakeAll: ret
 section .bss
 alignb 8
 global queueTicket, visStart, visEnd, count, windowGen, queueCount

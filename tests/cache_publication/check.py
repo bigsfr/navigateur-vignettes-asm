@@ -15,7 +15,8 @@ rel=evict.split('    mov qword [rcx+E_THUMB],0\n',1)[1].split('    inc qword [rb
 assert pub.index('[cacheBytes]') < pub.index('[rcx+E_STATE]')
 assert rel.index('[cacheBytes]') < rel.index('[rcx+E_STATE]')
 defs='\n'.join(re.findall(r'^%define (?:E_STATE|E_THUMB)\s+.*$',src,re.M))
-pub=pub.replace('    mov rcx,[rbp-32]\n','',1)
+pub=pub.replace('    mov rcx,[rbp-32]\n','',1).replace('mov rdx,[rbp-16]','xor edx,edx')
+rel=rel.replace('mov rdx,[rbp-40]','xor edx,edx')
 rel=rel.replace('    mov rax,[rbp-56]', '    mov eax,[rcx+328]\n    imul eax,[rcx+332]\n    shl rax,2')
 asm='bits 64\ndefault rel\n'+defs+'''
 section .text
@@ -27,10 +28,11 @@ ReleaseReady:
 '''+rel+''' ret
 section .bss
 alignb 8
-global readyCount, doneCount, cacheBytes
+global readyCount, doneCount, cacheBytes, residentBits
 readyCount: resd 1
 doneCount: resd 1
 cacheBytes: resq 1
+residentBits: resq 1
 section .note.GNU-stack noalloc noexec nowrite progbits
 '''
 offsets={k:int(v,0) for k,v in re.findall(r'^%define (E_STATE|E_THUMB)\s+(\d+)',src,re.M)}
