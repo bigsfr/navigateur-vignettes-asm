@@ -16,7 +16,7 @@ work:    resb 67108864
 outy:    resb 16777216
 outu:    resb 4194304
 outv:    resb 4194304
-trace:   resb 262144*32
+trace:   resb 1048576*32
 params:  resb 80
 hdr:     resb 16
 
@@ -77,7 +77,7 @@ _start:
     mov [params+56],rax
     lea rax,[trace]
     mov [params+64],rax
-    mov dword [params+72],262144
+    mov dword [params+72],1048576
     mov dword [params+76],0
     lea rcx,[params]
     sub rsp,40

@@ -89,8 +89,13 @@
 ; 1064 tiles[32] : paires (off q, len q) relatives aux donnees de l'item
 ;      (32 premieres tuiles ; tiles_located compte le total localise)
 ; 1576 mi_col_starts[65] dwords   1836 mi_row_starts[65] dwords
-; 2096..4095 zone de travail interne (bit reader, operating points,
+; 2096..3911 zone de travail interne (bit reader, operating points,
 ;      table proprietes ipco[32], table items[64]) - ne pas lire.
+; 3912 lf_ref_deltas[8] signes (defauts spec [1,0,0,0,-1,0,-1,-1]
+;      avant update ; exacts si primary_ref=7/lossless, seuls cas
+;      acceptes par avif3)  3944 lf_mode_deltas[2] signes
+; 3952 delta_lf_present 3956 delta_lf_res 3960 delta_lf_multi
+; 3964 lf_delta_update  3968 delta_q_res   (v50 deblock)
 ; ============================================================================
 
 %define AV_INFO_SIZE 4096
@@ -252,6 +257,13 @@
 %define AV_DIAG_END 3888
 %define AV_BUDGET 3896
 %define AV_DEADLINE 3904
+%define AV_LF_REF_DELTAS 3912
+%define AV_LF_MODE_DELTAS 3944
+%define AV_DELTA_LF_PRESENT 3952
+%define AV_DELTA_LF_RES 3956
+%define AV_DELTA_LF_MULTI 3960
+%define AV_LF_DELTA_UPDATE 3964
+%define AV_DELTA_Q_RES 3968
 
 ; Macros bit-reader : r12 = info dans toutes les fonctions de parsing OBU.
 %macro AVF 1
@@ -2539,21 +2551,49 @@ AvSegmentation:
     leave
     ret
 
-; AvLoopFilter() ; br initialise
+; AvLoopFilter() ; br initialise (spec 5.11.?? loop_filter_params)
+; v50 : niveaux/sharpness/delta_enabled deja stockes, deltas ref/mode
+; desormais stockes (defauts setup_past_independence poses d'abord :
+; exacts pour primary_ref=7 et coded_lossless/intrabc, seuls cas
+; acceptes en aval ; un frame a primary_ref != 7 heriterait des
+; deltas du frame precedent, hors sous-ensemble et refuse par avif3).
 AvLoopFilter:
     push rbp
     mov rbp,rsp
     sub rsp,64
+    ; defauts spec : ref [1,0,0,0,-1,0,-1,-1], mode [0,0]
+    mov dword [r12+AV_LF_REF_DELTAS],1
+    mov dword [r12+AV_LF_REF_DELTAS+4],0
+    mov dword [r12+AV_LF_REF_DELTAS+8],0
+    mov dword [r12+AV_LF_REF_DELTAS+12],0
+    mov dword [r12+AV_LF_REF_DELTAS+16],-1
+    mov dword [r12+AV_LF_REF_DELTAS+20],0
+    mov dword [r12+AV_LF_REF_DELTAS+24],-1
+    mov dword [r12+AV_LF_REF_DELTAS+28],-1
+    mov dword [r12+AV_LF_MODE_DELTAS],0
+    mov dword [r12+AV_LF_MODE_DELTAS+4],0
+    mov dword [r12+AV_LF_DELTA_UPDATE],0
     cmp dword [r12+AV_CODED_LOSSLESS],0
-    jne .done
+    jne .lossless
     cmp dword [r12+AV_ALLOW_INTRABC],0
-    jne .done
+    je .read
+.lossless:
+    mov dword [r12+AV_LF_LEVEL],0
+    mov dword [r12+AV_LF_LEVEL+4],0
+    mov dword [r12+AV_LF_LEVEL+8],0
+    mov dword [r12+AV_LF_LEVEL+12],0
+    mov dword [r12+AV_LF_SHARPNESS],0
+    mov dword [r12+AV_LF_DELTA_ENABLED],0
+    jmp .done
+.read:
     AVF 6
     mov [r12+AV_LF_LEVEL],eax
     mov [rbp-8],rax
     AVF 6
     mov [r12+AV_LF_LEVEL+4],eax
     or rax,[rbp-8]
+    mov dword [r12+AV_LF_LEVEL+8],0
+    mov dword [r12+AV_LF_LEVEL+12],0
     cmp dword [r12+AV_NUM_PLANES],1
     jbe .sharp
     test rax,rax
@@ -2567,7 +2607,7 @@ AvLoopFilter:
     AVFS AV_LF_DELTA_ENABLED,1
     cmp eax,0
     je .done
-    AVF 1
+    AVFS AV_LF_DELTA_UPDATE,1
     test eax,eax
     jz .done
     mov qword [rbp-16],0
@@ -2580,6 +2620,8 @@ AvLoopFilter:
     mov rcx,r12
     mov edx,7
     call AvBrSu
+    mov rcx,[rbp-16]
+    mov [r12+AV_LF_REF_DELTAS+rcx*4],eax
 .refnext:
     inc qword [rbp-16]
     jmp .refloop
@@ -2594,6 +2636,8 @@ AvLoopFilter:
     mov rcx,r12
     mov edx,7
     call AvBrSu
+    mov rcx,[rbp-16]
+    mov [r12+AV_LF_MODE_DELTAS+rcx*4],eax
 .modenext:
     inc qword [rbp-16]
     jmp .modeloop
@@ -3360,22 +3404,26 @@ AvParseFrameHdr:
     call AvQuantization
     call AvSegmentation
     mov dword [r12+AV_DELTA_Q_PRESENT],0
+    mov dword [r12+AV_DELTA_Q_RES],0
     cmp dword [r12+AV_BASE_Q],0
     je .deltalf
     AVFS AV_DELTA_Q_PRESENT,1
     cmp eax,0
     je .deltalf
-    AVF 2                       ; delta_q_res
+    AVFS AV_DELTA_Q_RES,2       ; delta_q_res
 .deltalf:
+    mov dword [r12+AV_DELTA_LF_PRESENT],0
+    mov dword [r12+AV_DELTA_LF_RES],0
+    mov dword [r12+AV_DELTA_LF_MULTI],0
     cmp dword [r12+AV_DELTA_Q_PRESENT],0
     je .lossless
     cmp dword [r12+AV_ALLOW_INTRABC],0
     jne .lossless
-    AVF 1                       ; delta_lf_present
+    AVFS AV_DELTA_LF_PRESENT,1  ; delta_lf_present (v50 : stocke, refuse en aval)
     test eax,eax
     jz .lossless
-    AVF 2
-    AVF 1
+    AVFS AV_DELTA_LF_RES,2
+    AVFS AV_DELTA_LF_MULTI,1
 .lossless:
     mov dword [r12+AV_CODED_LOSSLESS],1
     mov qword [rbp-64],0        ; segmentId

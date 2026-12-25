@@ -10,7 +10,7 @@ Chaque fichier : flags verifies par ref_avif.py, MAE=0 contre
 ffmpeg/libdav1d, traces type6 (blocs filter-intra) et type9
 (tx directionnels edge) comptabilisees.
 
-Negatifs : CDEF actif, deblock actif, restoration => refus code 1.
+CDEF et deblock actifs decode exact v50 ; restoration => refus.
 Corpus reel 27 : decode exact ou refus propre, compte des
 debloques et masques diag1 des refuses (wrapper DecodeAvifNative).
 Fuzz mutations/troncatures sur un fichier combine, sans crash.
@@ -132,12 +132,23 @@ def main():
         assert r['bgra'] == ref_bgra(fi_mod.ffmpeg_yuv(p), *r['src']), 'BGRA'
         print(f'  {os.path.basename(p)}: wrapper code=1 BGRA exact')
 
-        print('== negatifs CDEF/deblock/restoration (refus code 1) ==')
+        print('== CDEF/deblock v50 exact + negatif restoration ==')
+        p = fi_mod.encode(tmp, 'comb_cdef', 'sinus', 128, 96, 15,
+                          COMB_FULL.replace('enable-cdef=0',
+                                            'enable-cdef=1'), amp=10)
+        ref = fi_mod.ffmpeg_yuv(p)
+        code, w, h, yuv, trace = fi_mod.run_asm(exe, p, tmp)
+        assert code == 0 and yuv == ref, ('comb_cdef', code)
+        print('comb_cdef: MAE=0 (CDEF accepte v50)')
+        p = fi_mod.encode(tmp, 'comb_deblock', 'sinus', 128, 96, 15,
+                          COMB_FULL.replace('loopfilter-control=0',
+                                            'loopfilter-control=1'),
+                          amp=10)
+        ref = fi_mod.ffmpeg_yuv(p)
+        code, w, h, yuv, trace = fi_mod.run_asm(exe, p, tmp)
+        assert code == 0 and yuv == ref, ('comb_deblock', code)
+        print('comb_deblock: MAE=0 (deblock accepte v50)')
         for name, opts in [
-                ('neg_cdef', COMB_FULL.replace('enable-cdef=0',
-                                               'enable-cdef=1')),
-                ('neg_deblock', COMB_FULL.replace('loopfilter-control=0',
-                                                  'loopfilter-control=1')),
                 ('neg_resto', COMB_FULL.replace('enable-restoration=0',
                                                 'enable-restoration=1'))]:
             p = fi_mod.encode(tmp, name, 'sinus', 128, 96, 15, opts, amp=10)

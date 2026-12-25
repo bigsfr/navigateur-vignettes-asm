@@ -1,4 +1,4 @@
-# Navigateur de vignettes — v49 (AVIF filter-intra + edge-filter, sur v48 AVIF pixels)
+# Navigateur de vignettes — v50 (AVIF deblock + CDEF, sur v49 filter-intra + edge)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell** (AVX2/BMI2/CRC32 exigés,
@@ -7,11 +7,55 @@ décodage** : tous les décodeurs sont maison. Aucun GDI+, aucun
 fournisseur de vignettes de l'Explorateur, aucune icône de repli :
 un format sans décodeur affiche un placeholder honnête.
 
-Log : `navigateur-v49.log` (titre, log et exe en v49, source
-unique `APP_VERSION "v49"` dans `main.asm`).
-Cache rendu **`RENDER_VERSION` 45** : les AVIF filter-intra/edge
-sont nouveaux, le cache 44 est rejeté et les vignettes
-redécodées une fois.
+Log : `navigateur-v50.log` (titre, log et exe en v50, source
+unique `APP_VERSION "v50"` dans `main.asm`).
+Cache rendu **`RENDER_VERSION` 46** : les AVIF deblock/CDEF sont
+nouveaux, le cache 45 est rejeté et les vignettes redécodées
+une fois.
+
+## Nouveautés v50
+
+- **Deblocking (loop filter 7.14) ET CDEF (7.15) AV1 intégrés
+  ensemble** (`avif3.inc` 8 977 lignes, fusion sans perte des
+  copies prouvées `avif-v50-deblock` et `avif-v50-cdef`, voie
+  `A`, detail 72, `RAPPORT-AVIF-V50.md`) : ordre spec deblock
+  puis CDEF, restoration toujours refusée. Deblock : niveaux[4]/
+  sharpness/delta_enabled/ref+mode deltas du frame header
+  (`avif.inc` 4 237 lignes), bords tx verticaux puis horizontaux
+  luma/chroma, filterSize 4/8/16, force adaptive ref intra
+  (mode deltas parsés/stockés, sans effet en intra spec 7.14.5).
+  CDEF : `read_cdef` (spec 5.11.55) après `skip`, `cdef_idx` par
+  cellule 64×64 en `L(cdef_bits)` (littéral entropique, pas de
+  CDF dédiée), direction/variance 8×8, ajustement pri par var,
+  damping luma/chroma, taps pri/sec, constrain, clip min/max,
+  chroma 4:2:0 et mono. **`delta_lf` par bloc refusé**
+  explicitement (masque diag1 bit 131072), comme loop
+  restoration et le reste hors sous-ensemble v49 : placeholder
+  honnête raison=7, detail 72, jamais de faux pixel.
+- **Preuves MAE = 0 contre ffmpeg/libdav1d**
+  (`tests/avif/test_avif_v50.py`) : corpus combiné libaom CDEF on
+  + `loopfilter-control=1` 12 fichiers (mono/impairs/crf
+  15–55/512×384), 182 idx CDEF, 10 987 blocs 8×8 directions
+  0–7, 28 133 bords deblock plans/passes/filterSize complets ;
+  chirurgie LF (niveaux 1 vs 63, sharpness 7, asymétrique) sur
+  fichier combiné MAE=0, différentiel 31 069 octets ; négatifs
+  restoration et `delta_lf` refusés code 1 ; wrapper BGRA exact ;
+  fuzz 500. Rejoués aussi : CDEF seul 21 générés + 8 stockés
+  `corpus_cdef/`, deblock seul 16 naturels + chirurgies
+  sharpness 0–7/deltas (dont −64) + 9 stockés `corpus_deblock/`,
+  régressions v48/v49 (FI 319 blocs, edge 22 cas, combiné
+  FI+edge 18), phase1/phase2, `tests/run_tests.py` 6/6.
+- **Corpus réel : 7/27 décodés exacts, 20/27 refusés
+  proprement** (mesuré via wrapper) : 1024×768, 640×480,
+  333×257, 127×63, 64×48 (420 et gray), 8×800 — tous CDEF +
+  deblock actifs, MAE=0 vs dav1d. Le 8e fichier bloqué par le
+  seul deblock au masque (800×8) a `enable_restoration=1` en
+  séquence : refusé, restoration refusée. Blocages restants des
+  refusés (masques diag1) : chroma 8, profondeur 5, tuiles 2,
+  SCT/grain/alpha 1 chacun, plus portes renforcées
+  (restoration séquence, lossless).
+- **Cache** : `RENDER_VERSION` 45 → **46** ; fenêtre de lecture
+  46 seule.
 
 ## Nouveautés v49
 

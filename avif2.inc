@@ -52,9 +52,10 @@
 %define AV2_BLK_SUPERRES   16       ; superres actif
 %define AV2_BLK_GRAIN      32       ; film grain a appliquer
 %define AV2_BLK_SEG        64       ; segmentation active
-%define AV2_BLK_CDEF       128      ; CDEF avec forces non nulles
+%define AV2_BLK_CDEF       128      ; historique : CDEF accepte v50, bit jamais pose
 %define AV2_BLK_LR         256      ; loop restoration utilisee
-%define AV2_BLK_DEBLOCK    512      ; niveaux loop filter non nuls
+%define AV2_BLK_DEBLOCK    512      ; historique : deblock accepte v50, bit jamais pose
+%define AV2_BLK_DELTA_LF   131072   ; delta_lf_present (syntaxe par bloc non implementee)
 %define AV2_BLK_SCT        1024     ; screen content tools (palette/intrabc)
 %define AV2_BLK_ALPHA      2048     ; item alpha present (non compose)
 %define AV2_BLK_QMATRIX    4096     ; qmatrix utilisee
@@ -407,8 +408,10 @@ Av1EcExitCheck:
 ; Porte de couverture phase 2.
 ; Avif2Coverage(rcx=info phase1 4096 o) -> eax masque AV2_BLK_*.
 ; 0 = fichier dans le sous-ensemble vise (8 bits, mono/420, keyframe,
-; 1 tuile, sans superres/grain/seg/CDEF/LR/deblock/SCT/alpha/qmatrix/
-; resize/intrabc ; filter-intra ET intra-edge-filter acceptes v49).
+; 1 tuile, sans superres/grain/seg/LR/SCT/alpha/qmatrix/
+; resize/intrabc/delta-lf ; filter-intra, intra-edge-filter (v49),
+; CDEF et deblocking loop filter (v50) acceptes ; restoration
+; refusee, delta_lf refuse (bit 131072).
 ; ============================================================================
 Avif2Coverage:
     push rbx
@@ -457,33 +460,19 @@ Avif2Coverage:
     je .c7
     or eax,AV2_BLK_SEG
 .c7:
-    cmp dword [rbx+AV_ENABLE_CDEF],0
-    je .c8
-    xor ecx,ecx                 ; forces CDEF : 32 dwords a +580
-.cdefloop:
-    cmp ecx,32
-    jae .c8
-    cmp dword [rbx+AV_CDEF_STRENGTHS+rcx*4],0
-    jne .cdefnz
-    inc ecx
-    jmp .cdefloop
-.cdefnz:
-    or eax,AV2_BLK_CDEF
+    ; v50 : CDEF accepte (read_cdef + filtre 7.15 dans avif3.inc),
+    ; aucun blocage pose ici, bit 128 jamais pose. Deblock (c9)
+    ; accepte aussi v50.
 .c8:
     cmp dword [rbx+AV_USES_LR],0
     je .c9
     or eax,AV2_BLK_LR
 .c9:
-    xor ecx,ecx                 ; loop filter levels[4] a +548
-.lfloop:
-    cmp ecx,4
-    jae .c10
-    cmp dword [rbx+AV_LF_LEVEL+rcx*4],0
-    jne .lfnz
-    inc ecx
-    jmp .lfloop
-.lfnz:
-    or eax,AV2_BLK_DEBLOCK
+    ; v50 : loop filter (deblocking) accepte, aucun blocage pose ici.
+    ; delta_lf par bloc refuse explicitement (bit dedie).
+    cmp dword [rbx+AV_DELTA_LF_PRESENT],0
+    je .c10
+    or eax,AV2_BLK_DELTA_LF
 .c10:
     cmp dword [rbx+AV_ALLOW_SCT],0
     je .c11
@@ -521,7 +510,7 @@ Avif2Coverage:
 .c15:
     ; v49 : enable_filter_intra (bit0) et enable_intra_edge_filter
     ; (bit1) acceptes, aucun blocage pose ici. CDEF (c7) et
-    ; deblock (c9) restent refuses.
+    ; deblock (c9) acceptes v50, delta_lf refuse.
 .c16:
     cmp dword [rbx+AV_ALLOW_INTRABC],0
     je .done

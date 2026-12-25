@@ -1,19 +1,22 @@
 @echo off
-rem Navigateur de vignettes v49 - assembleur x64 Haswell uniquement
+rem Navigateur de vignettes v50 - assembleur x64 Haswell uniquement
 rem Decodage 100% natif maison : aucun gdiplus.dll.
 rem shell32 uniquement pour ShellExecute (double-clic, garde
 rem securite.inc anti-executable), pas pour decoder.
 rem ole32 uniquement pour le drag and drop source (OleInitialize,
 rem DoDragDrop), pas pour decoder : IDataObject/IDropSource maison,
 rem CF_HDROP, effet copie uniquement.
+rem v50 : AVIF deblocking 7.14 + CDEF 7.15 acceptes (fusion copies
+rem prouvees, ordre spec deblock puis CDEF, delta_lf/restoration
+rem refuses, voie A detail 72, MAE=0 corpus combine, reel 7/27,
+rem cache rendu 46).
 rem v49 : AVIF filter-intra + intra-edge-filter/upsample acceptes
-rem (avif3.inc fusion, CDEF/deblock toujours refuses, voie A detail 72,
-rem MAE=0 corpus combine sans CDEF/deblock, cache rendu 45).
+rem (avif3.inc fusion, voie A detail 72, cache rendu 45).
 rem v48 : AVIF pixels maison sous-ensemble prouve, cache rendu 44.
 rem v47 : perf JPEG turbo bit-identique + socle AVIF phase2.
 rem v46 : decodeur JP2/J2K maison (jp2.inc, voie 2,
 rem detail 70) + GIF entrelace petite hauteur corrige + revue secu
-rem (.scr retire, garde double-clic). Log navigateur-v49.log
+rem (.scr retire, garde double-clic). Log navigateur-v50.log
 rem
 rem Prerequis : NASM et GoLink dans le PATH (where nasm / where
 rem golink doivent repondre, voir README section Compilation), ou
@@ -27,7 +30,7 @@ setlocal
 cd /d "%~dp0"
 if not defined NASM set "NASM=nasm"
 if not defined GOLINK set "GOLINK=golink"
-set "TARGET=navigateur-vignettes-v49.exe"
+set "TARGET=navigateur-vignettes-v50.exe"
 if "%NASM%"=="nasm" where nasm >nul 2>nul
 if errorlevel 1 goto :err_nasm
 if "%GOLINK%"=="golink" where golink >nul 2>nul

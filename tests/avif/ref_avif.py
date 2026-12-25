@@ -157,7 +157,11 @@ class Parser:
             allow_intrabc=0, disable_cdf=0, primary_ref=7,
             refresh_flags=0, order_hint=0, error_resilient=0,
             uniform_tiles=0, use128=0, enable_cdef=0, enable_restoration=0,
-            enable_filter_intra=0, enable_intra_edge_filter=0, lf_levels=[0,0,0,0], cdef_strengths=[],
+            enable_filter_intra=0, enable_intra_edge_filter=0, lf_levels=[0,0,0,0], cdef_strengths=[], cdef_bits=0, cdef_damping=3,
+            lf_sharpness=0, lf_delta_enabled=0, lf_delta_update=0,
+            lf_ref_deltas=[1,0,0,0,-1,0,-1,-1], lf_mode_deltas=[0,0],
+            delta_q_res=0, delta_lf_present=0, delta_lf_res=0,
+            delta_lf_multi=0,
             enable_superres=0, film_grain_present=0, apply_grain=0,
             seg_enabled=0, delta_q_present=0, tx_mode=0, reference_select=0,
             skip_mode_present=0, allow_warped=0, reduced_tx_set=0,
@@ -599,6 +603,9 @@ class Parser:
             elif typ == 6:
                 if not seen_frame_header:
                     seen_frame_header = 1
+                    r['_frame_obu_rel'] = pos
+                    r['_frame_obu_hdr_len'] = p - pos
+                    r['_frame_obu_size'] = size
                     self.parse_frame_header(payload, is_frame_obu=True,
                                             item_rel=p)
                     r['frame_seen'] = 1
@@ -806,6 +813,7 @@ class Parser:
         if s is None:
             raise AvifError(11)
         br = BR(payload)
+        r['_frame_item_rel'] = item_rel
         id_len = s['add_frame_id_len_m1'] + s['delta_frame_id_len_m2'] + 3
         if s['reduced']:
             r['show_existing'] = 0
@@ -894,14 +902,21 @@ class Parser:
         self.segmentation(br)
         # delta_q / delta_lf
         r['delta_q_present'] = 0
+        r['delta_q_res'] = 0
+        r['delta_lf_present'] = 0
+        r['delta_lf_res'] = 0
+        r['delta_lf_multi'] = 0
         if r['base_q'] > 0:
             r['delta_q_present'] = br.f(1)
             if r['delta_q_present']:
-                br.f(2)
+                r['delta_q_res'] = br.f(2)
         if r['delta_q_present']:
             if not r['allow_intrabc']:
-                if br.f(1):
-                    br.f(2); br.f(1)
+                r['delta_lf_bitpos'] = (r['item_off'] + r.get('_frame_item_rel', 0)) * 8 + br.pos
+                r['delta_lf_present'] = br.f(1)
+                if r['delta_lf_present']:
+                    r['delta_lf_res'] = br.f(2)
+                    r['delta_lf_multi'] = br.f(1)
         # coded / all lossless
         seg_q = getattr(self, 'seg_feature_q', [0] * 8)
         coded = 1
@@ -928,6 +943,7 @@ class Parser:
         if br.err:
             raise AvifError(11)
         if is_frame_obu:
+            r['_frame_header_bits'] = br.pos
             if not br.byte_align():
                 raise AvifError(13)
             hdr_bytes = br.pos // 8
@@ -1113,33 +1129,49 @@ class Parser:
 
     def loop_filter(self, br):
         r, s = self.r, self.seq
+        # defauts setup_past_independence (primary_ref=7 / lossless)
+        r['lf_ref_deltas'] = [1, 0, 0, 0, -1, 0, -1, -1]
+        r['lf_mode_deltas'] = [0, 0]
+        r['lf_delta_update'] = 0
         if r['coded_lossless'] or r['allow_intrabc']:
+            r['lf_levels'] = [0, 0, 0, 0]
+            r['lf_sharpness'] = 0
+            r['lf_delta_enabled'] = 0
             return
+        # position bit des niveaux (pour chirurgie de corpus v50)
+        r['lf_bitpos'] = (r['item_off'] + r.get('_frame_item_rel', 0)) * 8 + br.pos
         lv0, lv1 = br.f(6), br.f(6)
         r['lf_levels'] = [lv0, lv1, 0, 0]
         if s['num_planes'] > 1 and (lv0 or lv1):
             r['lf_levels'][2] = br.f(6); r['lf_levels'][3] = br.f(6)
-        br.f(3)
-        if br.f(1):
-            if br.f(1):
-                for _ in range(8):
+        r['lf_sharpness'] = br.f(3)
+        r['lf_delta_enabled'] = br.f(1)
+        if r['lf_delta_enabled']:
+            r['lf_delta_update'] = br.f(1)
+            if r['lf_delta_update']:
+                for i in range(8):
                     if br.f(1):
-                        br.su(7)
-                for _ in range(2):
+                        r['lf_ref_deltas'][i] = br.su(7)
+                for i in range(2):
                     if br.f(1):
-                        br.su(7)
+                        r['lf_mode_deltas'][i] = br.su(7)
 
     def cdef(self, br):
         r, s = self.r, self.seq
         if r['coded_lossless'] or r['allow_intrabc'] or not s['enable_cdef']:
             return
-        br.f(2)
+        r['cdef_damping'] = br.f(2) + 3
         cdef_bits = br.f(2)
+        r['cdef_bits'] = cdef_bits
+        # paires (pri, sec) par jeu : Y puis UV si >1 plan ; sec brut
+        # 3 remappe en 4 (spec cdef_params), comme avif.inc
         r['cdef_strengths'] = []
         for _ in range(1 << cdef_bits):
-            r['cdef_strengths'].append((br.f(4), br.f(2)))
+            pri, sec = br.f(4), br.f(2)
+            r['cdef_strengths'].append((pri, 4 if sec == 3 else sec))
             if s['num_planes'] > 1:
-                r['cdef_strengths'].append((br.f(4), br.f(2)))
+                pri, sec = br.f(4), br.f(2)
+                r['cdef_strengths'].append((pri, 4 if sec == 3 else sec))
 
     def lr(self, br):
         r, s = self.r, self.seq

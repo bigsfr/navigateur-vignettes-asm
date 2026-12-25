@@ -309,9 +309,10 @@ def expected_mask(info):
     if d(108) != 8: m |= 16
     if d(280) != 0: m |= 32
     if d(284) != 0: m |= 64
-    if d(264) != 0 and any(d(580 + 4 * i) for i in range(32)): m |= 128
+    # v50 : CDEF accepte, bit 128 jamais pose
     if d(728) != 0: m |= 256
-    if any(d(548 + 4 * i) for i in range(4)): m |= 512
+    # v50 : deblock accepte, bit 512 jamais pose ; delta_lf refuse
+    if d(3952) != 0: m |= 131072
     if d(144) != 0: m |= 1024
     if d(64) != 0: m |= 2048
     if d(532) != 0: m |= 4096
@@ -322,10 +323,11 @@ def expected_mask(info):
     return m
 
 BLK = [(1, 'depth'), (2, 'chroma'), (4, 'non-key'), (8, 'tuiles'),
-       (16, 'superres'), (32, 'grain'), (64, 'seg'), (128, 'CDEF'),
-       (256, 'restoration'), (512, 'deblock'), (1024, 'SCT'),
+       (16, 'superres'), (32, 'grain'), (64, 'seg'), (128, 'CDEF (v50 accepte)'),
+       (256, 'restoration'), (512, 'deblock (v50 accepte)'), (1024, 'SCT'),
        (2048, 'alpha'), (4096, 'qmatrix'), (8192, 'resize'),
-       (16384, 'dims'), (32768, 'filter-intra/edge (v49 accepte)'), (65536, 'intrabc')]
+       (16384, 'dims'), (32768, 'filter-intra/edge (v49 accepte)'), (65536, 'intrabc'),
+       (131072, 'delta-lf')]
 
 def test_coverage():
     files = sorted(os.listdir(CORPUS))

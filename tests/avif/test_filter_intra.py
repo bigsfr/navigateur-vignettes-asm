@@ -11,7 +11,7 @@ use_filter_intra=1 reellement decodes (mode + taille de bloc),
 pour prouver que la syntaxe est exercee, pas seulement acceptee.
 
 Controles : edge-filter=1 combine (FI+edge) decode MAE=0 ;
-CDEF actif, deblock actif => refus propre code 1. Regression : corpus_phase2 MAE=0,
+CDEF et deblock actifs => decode exact v50 (fusion). Regression : corpus_phase2 MAE=0,
 corpus reel exact-ou-refus. Fuzz 300 mutations sur un fichier
 filter-intra, sans crash.
 
@@ -26,6 +26,8 @@ PROJ = os.path.join(HERE, '..', '..')
 NASM = os.environ.get('NASM') or shutil.which('nasm') or \
     os.path.expanduser('~/workspace/tools/nasm/nasm')
 QUICK = '--quick' in sys.argv
+sys.path.insert(0, HERE)
+from ref_avif import parse_avif  # noqa: E402
 
 FI_FULL = ('enable-cdef=0:enable-restoration=0:enable-filter-intra=1:'
            'enable-intra-edge-filter=0:loopfilter-control=0')
@@ -211,17 +213,24 @@ def main():
         assert r['code'] == 1 and r['src'] == (128, 96), r
         assert r['bgra'] == ref_bgra(ffmpeg_yuv(p), 128, 96), 'BGRA FI'
         print(f"  fi_sinus_128: wrapper code=1 BGRA exact detail={r['detail']}")
-        print('== combine FI+edge (decode exact) + negatifs CDEF/deblock ==')
+        print('== combine FI+edge (decode exact) + CDEF/deblock v50 ==')
         p = encode(tmp, 'fi_edge_combined', 'sinus', 128, 96, 15,
                    FI_FULL.replace('enable-intra-edge-filter=0',
                                    'enable-intra-edge-filter=1'), amp=10)
         check_mae0(exe, p, tmp)
-        neg = [
-            ('neg_cdef', FI_FULL.replace('enable-cdef=0',
-                                         'enable-cdef=1')),
-            ('neg_deblock', FI_FULL.replace('loopfilter-control=0',
-                                            'loopfilter-control=1')),
-        ]
+        # v50 : CDEF actif decode exact (preuve complete test_avif_cdef.py)
+        p = encode(tmp, 'fi_cdef', 'sinus', 128, 96, 15,
+                   FI_FULL.replace('enable-cdef=0', 'enable-cdef=1'),
+                   amp=10)
+        check_mae0(exe, p, tmp)
+        print('fi_cdef: MAE=0 (CDEF accepte v50)')
+        # v50 fusion : deblock actif decode exact aussi
+        p = encode(tmp, 'fi_deblock', 'sinus', 128, 96, 15,
+                   FI_FULL.replace('loopfilter-control=0',
+                                   'loopfilter-control=1'), amp=10)
+        check_mae0(exe, p, tmp)
+        print('fi_deblock: MAE=0 (deblock accepte v50)')
+        neg = []
         for name, opts in neg:
             p = encode(tmp, name, 'sinus', 128, 96, 15, opts, amp=10)
             code, w, h, yuv, trace = run_asm(exe, p, tmp)
@@ -239,7 +248,8 @@ def main():
             if code != 0:
                 ref += 1
                 continue
-            r = ffmpeg_yuv(p)
+            pr = parse_avif(open(p, 'rb').read())[0]
+            r = ffmpeg_yuv(p, 'gray' if pr['mono'] else 'yuv420p')
             assert yuv == r, (p, 'faux pixel corpus reel')
             dec += 1
         print(f'corpus reel: {dec} decodes exacts, {ref} refuses propres')
