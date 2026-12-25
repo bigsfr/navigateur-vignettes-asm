@@ -12274,6 +12274,11 @@ SvgFlattenCubic:
     mov [rbp-112],rax
     cmp qword [rbx+CTX_ERRFLAG],0
     jne .done
+    mov edx,1024                  ; charge every subdivision node, not just opcode
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
+    mov rax,[rbp-112]
     cmp rax,12
     jae .leaf
     ; corde
@@ -12816,6 +12821,12 @@ SvgArcTo:
     ret
 
 ; SvgParsePath : rcx=ptr, rdx=len (attribut d)
+; Budget des paths : distinguer opcode et groupe NUMERIQUE (1..7
+; arguments). Les groupes repetes sans opcode paient le meme cout. Le
+; parcours des separateurs avance dans l'attribut borne par SVG_MAX_FILE.
+; Chaque noeud de subdivision cubique est facture dans SvgFlattenCubic.
+; Les plafonds de points/sous-ensembles, profondeur, raster, memoire,
+; budget global et deadline restent inchanges.
 SvgParsePath:
     push rbp
     mov rbp,rsp
@@ -12837,10 +12848,6 @@ SvgParsePath:
 .cmdloop:
     cmp qword [rbx+CTX_ERRFLAG],0
     jne .done
-    mov edx,4096
-    call SvgBudgetCharge
-    test eax,eax
-    jz .done
     call SvgSkipSepV
     mov rax,[rbx+CTX_VPTR]
     cmp rax,[rbx+CTX_VEND]
@@ -12862,6 +12869,11 @@ SvgParsePath:
     mov qword [rbp-56],0
 .cmdhave:
     mov [rbp-48],rax
+    mov edx,1024                  ; actual opcode, not a second argument group
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
+    mov rax,[rbp-48]
     inc qword [rbx+CTX_VPTR]
     cmp eax,'Z'
     je .close
@@ -12902,10 +12914,6 @@ SvgParsePath:
 .grouploop:
     cmp qword [rbx+CTX_ERRFLAG],0
     jne .done
-    mov edx,2048
-    call SvgBudgetCharge
-    test eax,eax
-    jz .done
     call SvgSkipSepV
     mov rax,[rbx+CTX_VPTR]
     cmp rax,[rbx+CTX_VEND]
@@ -12920,6 +12928,10 @@ SvgParsePath:
     cmp eax,'z'
     jbe .cmdloop
 .groupdo:
+    mov edx,2048                  ; actual argument group only
+    call SvgBudgetCharge
+    test eax,eax
+    jz .done
     mov rax,[rbp-48]
     cmp rax,'M'
     je .gM
