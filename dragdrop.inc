@@ -707,24 +707,10 @@ StartDrag:
     sub rsp,96
     cmp dword [oleReady],0
     je .done
-    cmp dword [scanQuiesce],0
-    jne .done
-    mov eax,[selIndex]
-    cmp eax,0
-    jl .done
-    cmp eax,[count]
-    jae .done
-    imul rax,ENTRY_SIZE
-    lea rcx,[entries]
-    add rcx,rax
-    lea rax,[rcx+E_PATH]
-    mov [rbp-8],rax             ; chemin du fichier selectionne
-    ; copie du chemin : entries peut etre reutilise si un scan demarre
-    ; pendant la boucle modale DoDragDrop (messages pompes par OLE)
-    ; copie dans dragPath statique
     lea rcx,[dragPath]
-    mov rdx,[rbp-8]
-    call lstrcpyA
+    call InventoryCopySelectedPath
+    test eax,eax
+    jz .done
     lea rcx,[dragPath]
     call BuildHDrop
     test rax,rax

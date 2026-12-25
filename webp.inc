@@ -98,6 +98,10 @@ wl_dist_table db 0,1, 1,0, 1,1, -1,1, 0,2, 2,0, 1,2, -1,2, 2,1, -2,1
               db 7,3, -7,3, 5,6, -5,6, 6,5, -6,5, 8,0, 4,7, -4,7, 7,4
               db -7,4, 8,1, 8,2, 6,6, -6,6, 8,3, 5,7, -5,7, 7,5, -7,5
               db 8,4, 6,7, -6,7, 7,6, -7,6, 8,5, 7,7, -7,7, 8,6, 8,7
+align 32
+wl_subgreen_shuffle:
+    db 1,0x80,1,0x80,5,0x80,5,0x80,9,0x80,9,0x80,13,0x80,13,0x80
+    db 1,0x80,1,0x80,5,0x80,5,0x80,9,0x80,9,0x80,13,0x80,13,0x80
 section .text
 
 ; ----------------------------------------------------------------------------
@@ -1236,6 +1240,47 @@ WlPredict:
     pop rbp
     ret
 
+; rcx=ARGB/BGRA memory, rdx=pixel count. Restore R and B by adding G
+; modulo 256; G/A stay unchanged. No reads past the last full vector.
+WlInverseSubtractGreen:
+    cmp rdx,8
+    jb .tail
+    vmovdqu ymm2,[wl_subgreen_shuffle]
+.vec:
+    vmovdqu ymm0,[rcx]
+    vpshufb ymm1,ymm0,ymm2
+    vpaddb ymm0,ymm0,ymm1
+    vmovdqu [rcx],ymm0
+    add rcx,32
+    sub rdx,8
+    cmp rdx,8
+    jae .vec
+    vzeroupper
+.tail:
+    test rdx,rdx
+    jz .done
+    mov eax,[rcx]
+    mov r8d,eax
+    shr r8d,8
+    and r8d,255
+    mov r9d,eax
+    add r9d,r8d
+    and r9d,255
+    mov r10d,eax
+    shr r10d,16
+    add r10d,r8d
+    and r10d,255
+    shl r10d,16
+    and eax,0xff00ff00
+    or eax,r9d
+    or eax,r10d
+    mov [rcx],eax
+    add rcx,4
+    dec rdx
+    jmp .tail
+.done:
+    ret
+
 ; WlInverseTransforms -> eax 1 ok, 3 work insuffisant (workNeeded pose), 0
 ; Descripteurs @rbx-408, 40 octets : +0 type +8 bits +16 data +24 aux
 ; +32 aux2. Inversion en ordre inverse de lecture.
@@ -1277,34 +1322,13 @@ WlInverseTransforms:
     cmp rax,3
     je .colorindex
     jmp .fail
-    ; ---------- subtract-green
+    ; ---------- subtract-green (eight ARGB pixels per AVX2 lane pair)
 .subgreen:
-    mov rax,[rbx-120]
-    imul rax,[rbx-112]
-    mov r13,rax                 ; nombre pixels
-    mov rsi,[rbx-160]
-    xor r14d,r14d
-.sgloop:
-    cmp r14,r13
-    jae .tloop
-    mov eax,[rsi+r14*4]
-    mov edx,eax
-    shr edx,8
-    and edx,255                 ; green
-    mov ecx,eax
-    shr ecx,16
-    add ecx,edx
-    and ecx,255                 ; red+green
-    mov r8d,eax
-    add r8d,edx
-    and r8d,255                 ; blue+green
-    and eax,0xff00ff00
-    shl ecx,16
-    or eax,ecx
-    or eax,r8d
-    mov [rsi+r14*4],eax
-    inc r14
-    jmp .sgloop
+    mov rdx,[rbx-120]
+    imul rdx,[rbx-112]
+    mov rcx,[rbx-160]
+    call WlInverseSubtractGreen
+    jmp .tloop
     ; ---------- cross-color
 .cross:
     xor r14d,r14d               ; y

@@ -16,12 +16,14 @@ int main(void){
  char dir[260]="C:\\fixture",other[260]="C:\\other",casechange[260]="c:\\fixture";
  assert(ThumbZoomCanReuse(1,1,dir,dir)==1&&!ThumbZoomCanReuse(0,1,dir,dir)&&!ThumbZoomCanReuse(1,0,dir,dir)&&!ThumbZoomCanReuse(1,1,dir,other)&&!ThumbZoomCanReuse(1,1,dir,casechange));
  memset(other,'X',260);assert(!ThumbZoomCanReuse(1,1,other,other));
- for(int i=0;i<10000;i++){uint32_t count=1+rnd()%16384,oldh=104+(rnd()%13)*16,newh=104+(rnd()%13)*16,oldcols=1+rnd()%32,newcols=1+rnd()%32;
+ for(int i=0;i<10000;i++){uint32_t count=1+rnd()%1048576,oldh=104+(rnd()%13)*16,newh=104+(rnd()%13)*16,oldcols=1+rnd()%32,newcols=1+rnd()%32;
   uint32_t scroll=rnd()%(((count+oldcols-1)/oldcols)*oldh);uint64_t q=AnchorPair(scroll,oldcols,oldh,count);
   uint32_t ix=scroll/oldh*oldcols,off=scroll%oldh;if(ix>=count){ix=count-1;off=0;}
   assert((uint32_t)q==ix&&(uint32_t)(q>>32)==off);
   assert(ThumbZoomScroll(ix,newcols,off,oldh,newh)==ix/newcols*newh+off*newh/oldh);
  }
+ assert((uint32_t)AnchorPair((1048576u-1)*296u,1,296,1048576)==1048575u);
+ assert(ThumbZoomScroll(1048575u,1,295,296,296)==1048576u*296u-1);
  assert(!AnchorPair(1,0,100,100)&&!AnchorPair(1,5,0,100)&&!AnchorPair(1,5,100,0));
  uint8_t sample[384];for(int i=0;i<384;i++)sample[i]=i%255+1;
  uint8_t orig[384];memcpy(orig,sample,384);ThumbZoomResetEntry(sample);
@@ -29,5 +31,5 @@ int main(void){
  assert(!ThumbJobMatches(sample,7,160));
  size_t total=16384*384;uint8_t*a=malloc(total);memset(a,0x55,total);
  double t=tm();for(int rep=0;rep<100;rep++)for(int i=0;i<16384;i++)ThumbZoomResetEntry(a+i*384);
- printf("10000 anchor pairs, reuse gates, stale reset/metadata preservation; 16384 entries reset %.3f ms/run (100 runs, memory only, excludes GDI/quiescence/UI)\n",(tm()-t)/100);free(a);
+ printf("10000 anchor pairs up to 1048576, last index at single column, reuse gates, stale reset/metadata preservation; 16384 entries reset %.3f ms/run (100 runs, memory only, excludes GDI/quiescence/UI)\n",(tm()-t)/100);free(a);
 }
