@@ -13,4 +13,4 @@ with tempfile.TemporaryDirectory() as d:
 assert 'lea rcx,[rax+CA_ENTRY]\n    call ThumbJobCurrent' in s
 assert 'lea rdx,[rax+CA_SCRATCH]' in s
 assert 'call CacheAsyncPush' in s and 'call SetEvent' in s
-assert 'mov dword [closing],1\n    lock inc dword [generation]\n    mov rcx,[cacheAsyncEvent]' in s
+assert 'mov dword [closing],1\n    lock inc dword [generation]\n    call WorkerWakeAll\n    mov rcx,[cacheAsyncEvent]' in s
