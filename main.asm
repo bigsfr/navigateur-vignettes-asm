@@ -8013,10 +8013,10 @@ EvictThumbs:
     call DeleteObject
     mov rcx,[rbp-48]
     mov qword [rcx+E_THUMB],0
-    mov dword [rcx+E_STATE],0
     lock dec dword [readyCount]
     mov rax,[rbp-56]
     lock sub [cacheBytes],rax
+    mov dword [rcx+E_STATE],0   ; revendicable apres retrait des compteurs
     inc qword [rbp-8]
     mov r10,[rbp-40]
 .next:
@@ -8210,13 +8210,6 @@ ThumbWorker:
     mov eax,[rbp-192+8]
     mov [rcx+332],eax
 .dimsok:
-    mov dword [rcx+E_STATE],1
-    lock inc dword [doneCount]
-    lock inc dword [readyCount]
-    mov eax,[rcx+328]
-    imul eax,[rcx+332]
-    shl rax,2
-    lock add [cacheBytes],rax
     cmp qword [rbp-16],0
     jne .firstdone
     mov rcx,[rbp-32]
@@ -8234,6 +8227,14 @@ ThumbWorker:
     lea rcx,[szFmtRatio]
     call LogFmt6
 .firstdone:
+    mov rcx,[rbp-32]
+    lock inc dword [doneCount]
+    lock inc dword [readyCount]
+    mov eax,[rcx+328]
+    imul eax,[rcx+332]
+    shl rax,2
+    lock add [cacheBytes],rax
+    mov dword [rcx+E_STATE],1   ; publication apres compteurs et dernier acces a l'entree
     cmp dword [firstThumbMs],0
     jne .notify
     call GetTickCount64
