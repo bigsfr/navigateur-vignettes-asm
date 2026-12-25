@@ -3196,97 +3196,47 @@ MakeThumb:
     lea rcx,[rdi+rax*4]            ; ligne dst
     mov [rbp-136],rcx
     xor r11d,r11d                  ; x
+    ; huit mots : 4 canaux de la ligne du haut, puis du bas.
+    ; 255*256+128 <= 65535 : les produits/sommes 16 bits sont exacts.
+    mov eax,128
+    vmovd xmm4,eax
+    vpbroadcastw xmm4,xmm4
+    mov eax,[rbp-128]
+    mov edx,256
+    sub edx,eax
+    vmovd xmm5,edx
+    vpbroadcastw xmm5,xmm5
+    vmovd xmm1,eax
+    vpbroadcastw xmm1,xmm1
+    vpunpcklqdq xmm5,xmm5,xmm1    ; poids verticaux [haut*4,bas*4]
 .xloop:
     cmp r11,[rbp-32]
     jae .xdone
     lea rdx,[rbp-4096]
-    mov eax,[rdx+r11*4]            ; x0
-    mov esi,[rdx+r11*4+1024]       ; x1
-    mov edi,[rdx+r11*4+2048]       ; fx
-    ; coins
-    mov edx,[r8+rax*4]             ; p00
-    mov [rbp-160],rdx
-    mov edx,[r8+rsi*4]             ; p10
-    mov [rbp-168],rdx
-    mov edx,[r9+rax*4]             ; p01
-    mov [rbp-176],rdx
-    mov edx,[r9+rsi*4]             ; p11
-    mov [rbp-184],rdx
-    ; horizontal haut B/R packes
-    mov eax,[rbp-160]
-    and eax,0x00FF00FF
-    mov edx,256
-    sub edx,edi
-    imul eax,edx
-    mov esi,[rbp-168]
-    and esi,0x00FF00FF
-    imul esi,edi
-    add eax,esi
-    add eax,0x00800080
-    shr eax,8
-    and eax,0x00FF00FF
-    mov [rbp-200],rax              ; BR haut
-    mov eax,[rbp-176]
-    and eax,0x00FF00FF
-    imul eax,edx
-    mov esi,[rbp-184]
-    and esi,0x00FF00FF
-    imul esi,edi
-    add eax,esi
-    add eax,0x00800080
-    shr eax,8
-    and eax,0x00FF00FF
-    mov [rbp-208],rax              ; BR bas
-    ; vertical B/R
-    mov rax,[rbp-128]              ; fy
-    mov edx,256
-    sub edx,eax
-    mov eax,[rbp-200]
-    imul eax,edx
-    mov esi,[rbp-208]
-    imul esi,[rbp-128]
-    add eax,esi
-    add eax,0x00800080
-    shr eax,8
-    and eax,0x00FF00FF
-    mov [rbp-192],rax
-    ; G scalaire
-    mov eax,[rbp-160]
-    shr eax,8
-    and eax,255
-    mov edx,256
-    sub edx,edi
-    imul eax,edx
-    mov esi,[rbp-168]
-    shr esi,8
-    and esi,255
-    imul esi,edi
-    add eax,esi
-    add eax,128
-    shr eax,8
-    mov [rbp-200],rax
-    mov eax,[rbp-176]
-    shr eax,8
-    and eax,255
-    imul eax,edx
-    mov esi,[rbp-184]
-    shr esi,8
-    and esi,255
-    imul esi,edi
-    add eax,esi
-    add eax,128
-    shr eax,8
-    mov edx,256
-    sub rdx,[rbp-128]
-    imul rax,[rbp-128]
-    mov rsi,[rbp-200]
-    imul rsi,rdx
-    add rax,rsi
-    add rax,128
-    shr rax,8
-    shl eax,8
-    or rax,[rbp-192]
-    or eax,0xFF000000
+    mov eax,[rdx+r11*4]           ; x0
+    mov esi,[rdx+r11*4+1024]      ; x1
+    vpbroadcastw xmm2,[rdx+r11*4+2048]
+    vpsllw xmm3,xmm4,1
+    vpsubw xmm3,xmm3,xmm2         ; 256-fx
+    vmovd xmm0,[r8+rax*4]         ; exact 4 octets meme aux bords
+    vpinsrd xmm0,xmm0,[r9+rax*4],1
+    vmovd xmm1,[r8+rsi*4]
+    vpinsrd xmm1,xmm1,[r9+rsi*4],1
+    vpmovzxbw xmm0,xmm0
+    vpmovzxbw xmm1,xmm1
+    vpmullw xmm0,xmm0,xmm3
+    vpmullw xmm1,xmm1,xmm2
+    vpaddw xmm0,xmm0,xmm1
+    vpaddw xmm0,xmm0,xmm4
+    vpsrlw xmm0,xmm0,8            ; premier arrondi horizontal
+    vpmullw xmm0,xmm0,xmm5
+    vpsrldq xmm1,xmm0,8
+    vpaddw xmm0,xmm0,xmm1
+    vpaddw xmm0,xmm0,xmm4
+    vpsrlw xmm0,xmm0,8            ; second arrondi vertical (identique)
+    vpackuswb xmm0,xmm0,xmm0
+    vmovd eax,xmm0
+    or eax,0xFF000000             ; alpha opaque, comportement historique
     mov rcx,[rbp-136]
     mov [rcx+r11*4],eax
     inc r11
@@ -3295,6 +3245,7 @@ MakeThumb:
     inc r10
     jmp .yloop
 .ydone:
+    vzeroupper
     call NowUs
     sub rax,[rbp-264]
     lock add [usResize],rax
