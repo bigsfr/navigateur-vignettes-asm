@@ -303,6 +303,7 @@ default rel
 ; RAPPORT-JXL-V56.md.
 ; Candidat VarDCT SDR : ajout borne via jxl_vardct_native.inc,
 ; cache rendu 53 ; rapport RAPPORT-JXL-VARDCT-NATIVE.md.
+%define PROFILE_BUILD 1
 %define MAXENT 1048576 ; pointer-stable inventory, explicit 1M safety ceiling
 %define INVENTORY_BATCH 4096
 %define INVENTORY_DEPTH 64
@@ -411,6 +412,7 @@ default rel
 %define CACHE_DISK_MAX 536870912
 
 extern GetModuleHandleA, ExitProcess, CreateFileA, ReadFile, WriteFile
+extern GetEnvironmentVariableA, GetProcAddress, GetCurrentProcess, GetGuiResources
 extern CloseHandle, FindFirstFileA, FindNextFileA, FindClose
 extern lstrlenA, lstrcpyA, lstrcatA, lstrcmpiA, lstrcpynA
 extern GetTickCount64, GetLastError, SetUnhandledExceptionFilter
@@ -1643,6 +1645,8 @@ NowUs:
     leave
     ret
 
+%include "profile.inc"
+
 ; ScratchBuf(rcx=entree) -> rax buffer 256 Kio du thread (tid en +340)
 ScratchBuf:
     mov eax,[rcx+340]
@@ -2599,10 +2603,20 @@ CacheAsyncWriter:
     test rax,rax
     jz .wait
     mov [rbp-8],rax
+%ifdef PROFILE_BUILD
+    mov qword [rbp-16],0
+%endif
     lea rcx,[rax+CA_ENTRY]
     call ThumbJobCurrent
     test eax,eax
     jz .release
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_writer_off
+    call NowUs
+    mov [rbp-16],rax
+.profile_writer_off:
+%endif
     mov rax,[rbp-8]
     lea rcx,[rax+CA_ENTRY]
     lea rdx,[rax+CA_SCRATCH]
@@ -2613,6 +2627,15 @@ CacheAsyncWriter:
 .dc:
     call DCCacheStore
 .release:
+%ifdef PROFILE_BUILD
+    cmp qword [rbp-16],0
+    je .profile_writer_done
+    call NowUs
+    sub rax,[rbp-16]
+    lock add [profileWriterUs],rax
+    lock inc qword [profileWriterCount]
+.profile_writer_done:
+%endif
     mov rcx,[rbp-8]
     call CacheAsyncRelease
     lock inc dword [cacheAsyncCompleted]
@@ -3040,6 +3063,9 @@ MakeThumb:
     mov [rbp-16],rdx
     mov [rbp-24],r8
     mov [rbp-88],r9
+%ifdef PROFILE_BUILD
+    mov qword [rbp-272],0
+%endif
     mov eax,[thumbSize]
     test r9,r9
     jz .jobsize
@@ -3508,8 +3534,23 @@ MakeThumb:
 .ydone:
     vzeroupper
     call NowUs
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_resize_off
+    mov [rbp-272],rax
+.profile_resize_off:
+%endif
     sub rax,[rbp-264]
     lock add [usResize],rax
+%ifdef PROFILE_BUILD
+    cmp qword [rbp-272],0
+    je .profile_resize_done
+    mov rcx,[rbp-88]
+    mov edx,1
+    mov r8,rax
+    call ProfileAccumulate
+.profile_resize_done:
+%endif
     lock inc qword [resizeCount]
     ; BITMAPINFO a [rbp-256]
     lea rdi,[rbp-256]
@@ -3564,8 +3605,7 @@ MakeThumb:
     call VirtualFree
 .noscratchfree:
     mov rax,[rbp-80]
-    leave
-    ret
+    jmp .profile_thumb_return
 .dcfail:
     cmp qword [rbp-88],0
     jne .fail
@@ -3575,6 +3615,20 @@ MakeThumb:
     call VirtualFree
 .fail:
     xor eax,eax
+    jmp .profile_thumb_return
+
+
+.profile_thumb_return:
+%ifdef PROFILE_BUILD
+    cmp qword [rbp-272],0
+    je .profile_thumb_done
+    mov r9,rax
+    mov rcx,[rbp-88]
+    mov edx,2
+    mov r8,[rbp-272]
+    call ProfileEnd
+.profile_thumb_done:
+%endif
     leave
     ret
 
@@ -3585,6 +3639,16 @@ ReadWhole:
     sub rsp,160
     mov [rbp-8],rcx
     mov [rbp-16],rdx
+%ifdef PROFILE_BUILD
+    mov [rbp-64],r8
+    mov qword [rbp-72],0
+    cmp dword [profileEnabled],0
+    je .profile_io_started
+    call NowUs
+    mov [rbp-72],rax
+.profile_io_started:
+%endif
+
     mov rcx,[rbp-8]
     mov edx,GENERIC_READ
     mov r8,FILE_SHARE_READ
@@ -3633,8 +3697,7 @@ ReadWhole:
     cmp rax,[rbp-32]
     jne .freefail               ; v33 lecture courte = echec, pas de buffer partiel
     mov rax,[rbp-40]
-    leave
-    ret
+    jmp .profile_io_return
 .freefail:
     mov rcx,[rbp-40]
     xor edx,edx
@@ -3642,12 +3705,25 @@ ReadWhole:
     call VirtualFree
 .fail:
     xor eax,eax
-    leave
-    ret
+    jmp .profile_io_return
 .closefail:
     mov rcx,[rbp-24]
     call CloseHandle
     xor eax,eax
+    jmp .profile_io_return
+
+
+.profile_io_return:
+%ifdef PROFILE_BUILD
+    cmp qword [rbp-72],0
+    je .profile_io_done
+    mov r9,rax
+    mov rcx,[rbp-64]
+    xor edx,edx
+    mov r8,[rbp-72]
+    call ProfileEnd
+.profile_io_done:
+%endif
     leave
     ret
 
@@ -3669,6 +3745,7 @@ DecodeNative:
     mov [rbp-8],rcx
     lea rcx,[rcx+E_PATH]
     lea rdx,[rbp-16]
+    mov r8,[rbp-8]              ; profiling owner
     call ReadWhole
     test rax,rax
     jz .fail
@@ -6237,6 +6314,16 @@ OpenHeadReuse:
     mov [rbp-32],r9
     mov rax,[rbp+48]
     mov [rbp-40],rax
+%ifdef PROFILE_BUILD
+    mov qword [rbp-88],0
+    cmp dword [profileEnabled],0
+    je .profile_io_started
+    call NowUs
+    mov [rbp-88],rax
+    mov rcx,[rbp-8]
+.profile_io_started:
+%endif
+
     lea rcx,[rcx+E_PATH]
     mov edx,GENERIC_READ
     mov r8d,FILE_SHARE_READ
@@ -6298,8 +6385,7 @@ OpenHeadReuse:
     mov rcx,[rbp-24]
     mov [rcx],rax
     mov rax,[rbp-64]
-    leave
-    ret
+    jmp .profile_io_return
 .closefail:
     mov rcx,[rbp-8]
     cmp dword [rcx+348],0
@@ -6310,6 +6396,20 @@ OpenHeadReuse:
     call CloseHandle
 .fail:
     xor eax,eax
+    jmp .profile_io_return
+
+
+.profile_io_return:
+%ifdef PROFILE_BUILD
+    cmp qword [rbp-88],0
+    je .profile_io_done
+    mov r9,rax
+    mov rcx,[rbp-8]
+    xor edx,edx
+    mov r8,[rbp-88]
+    call ProfileEnd
+.profile_io_done:
+%endif
     leave
     ret
 
@@ -6328,6 +6428,15 @@ ReadRestReuse:
     lea rcx,[threadFileBufPtr]
     mov rax,[rcx+rax*8]
     mov [rbp-40],rax
+%ifdef PROFILE_BUILD
+    mov qword [rbp-56],0
+    cmp dword [profileEnabled],0
+    je .profile_io_started
+    call NowUs
+    mov [rbp-56],rax
+.profile_io_started:
+%endif
+
 .loop:
     mov rax,[rbp-32]
     cmp rax,[rbp-24]
@@ -6352,14 +6461,27 @@ ReadRestReuse:
     mov rcx,[rbp-16]
     call CloseHandle
     mov eax,1
-    leave
-    ret
+    jmp .profile_io_return
 .fail:
     mov rcx,[rbp-8]
     mov dword [rcx+348],6
     mov rcx,[rbp-16]
     call CloseHandle
     xor eax,eax
+    jmp .profile_io_return
+
+
+.profile_io_return:
+%ifdef PROFILE_BUILD
+    cmp qword [rbp-56],0
+    je .profile_io_done
+    mov r9,rax
+    mov rcx,[rbp-8]
+    xor edx,edx
+    mov r8,[rbp-56]
+    call ProfileEnd
+.profile_io_done:
+%endif
     leave
     ret
 
@@ -8039,6 +8161,15 @@ DecodeThumb:
     mov [rbp-8],rcx
     mov [rbp-16],rdx
     mov [rcx+340],edx
+%ifdef PROFILE_BUILD
+    mov qword [rbp-64],0
+    cmp dword [profileEnabled],0
+    je .profile_job_off
+    call ProfileJobReset
+    mov rcx,[rbp-8]
+    mov edx,[rbp-16]
+.profile_job_off:
+%endif
     mov dword [rcx+336],0
     mov dword [rcx+348],0       ; raison echec
     mov dword [rcx+352],0       ; erreur systeme
@@ -8087,6 +8218,18 @@ DecodeThumb:
     mov rax,[rbp-32]
     sub rax,[rbp-24]
     call HistoAdd
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_hit_done
+    mov rcx,[rbp-8]
+    mov edx,1
+    mov r8,[rbp-32]
+    sub r8,[rbp-24]
+    xor r9d,r9d
+    mov qword [rsp+32],0
+    call ProfileCommit
+.profile_hit_done:
+%endif
     mov rax,[rbp-40]
     leave
     ret
@@ -8175,10 +8318,29 @@ DecodeThumb:
     call NowUs
     sub rax,[rbp-48]
     lock add [usStore],rax
+%ifdef PROFILE_BUILD
+    mov [rbp-64],rax
+%endif
 .done:
     mov rcx,[rbp-8]
     mov edx,6
     call SetPhase
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_miss_done
+    mov rcx,[rbp-8]
+    xor edx,edx
+    cmp qword [rbp-40],0
+    setnz dl
+    mov r8,[rbp-32]
+    sub r8,[rbp-24]
+    mov r9,[rbp-48]
+    sub r9,[rbp-32]
+    mov rax,[rbp-64]
+    mov [rsp+32],rax
+    call ProfileCommit
+.profile_miss_done:
+%endif
     mov rax,[rbp-40]
     leave
     ret
@@ -8377,6 +8539,14 @@ PublishQueueBounds:
     add rax,r8
     xchg [queueTicket],rax    ; even, new cursor zero
     lock inc dword [windowGen]
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_window_off
+    sub rsp,40
+    call ProfileWindowStart
+    add rsp,40
+.profile_window_off:
+%endif
     jmp WorkerWakeAll          ; tail call, preserve caller stack
 
 %include "resident_wake.inc"
@@ -9929,6 +10099,13 @@ ScanThread:
     mov eax,[generation]
     cmp rax,[rbp-40]
     jne .stalequiet
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_scan_off
+    call ProfileLog
+    call ProfileReset
+.profile_scan_off:
+%endif
     call GetTickCount64
     mov [rbp-32],rax
     mov [scanStart],rax
@@ -11421,6 +11598,13 @@ PaintGrid:
 .setw:
     mov [rbp-224],rax
 .fitdone:
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_cell_off
+    call NowUs
+    mov [rbp-480],rax
+.profile_cell_off:
+%endif
     mov rax,[thumbDC]
     mov [rbp-160],rax
     mov rcx,rax
@@ -11494,6 +11678,15 @@ PaintGrid:
     mov rcx,[rbp-160]
     mov rdx,[rbp-168]
     call SelectObject
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_cell_done
+    call NowUs
+    sub rax,[rbp-480]
+    add [profilePaintCellUs],rax
+    inc qword [profilePaintCells]
+.profile_cell_done:
+%endif
     mov rcx,[rbp-152]
     cmp dword [rcx+376],0x4a584c44
     jne .name
@@ -11697,6 +11890,12 @@ PaintGrid:
     jbe .paintmaxok
     mov [paintMaxUs],rax
 .paintmaxok:
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_paint_off
+    call ProfilePaint
+.profile_paint_off:
+%endif
     ; v25 : log coordonnees cellules quand la geometrie a change
     ; (paintCellsLogged=1 pose par la boucle, remis a 0 apres log ;
     ; le reset ci-dessus a .paintlog arme le prochain log)
@@ -12870,6 +13069,18 @@ WndProc:
     call Sleep
     jmp .waitclose
 .waitdone:
+%ifdef PROFILE_BUILD
+    cmp dword [profileEnabled],0
+    je .profile_close_off
+    cmp dword [workersActive],0
+    jne .profile_close_off
+    cmp dword [scanLock],0
+    jne .profile_close_off
+    cmp dword [paintActive],0
+    jne .profile_close_off
+    call ProfileLog
+.profile_close_off:
+%endif
     mov eax,[watchdogDone]
     cmp dword [watchdogStarted],0
     jne .watchflag
@@ -13503,6 +13714,7 @@ WinMain:
     ; v18 : aucun GDI+/COM, decodage 100% natif maison
     lea rcx,[qpcFreq]
     call QueryPerformanceFrequency
+    call ProfileInit
     call BuildExtHash
     ; cache disque a cote de l'exe
     xor ecx,ecx
