@@ -52,7 +52,7 @@ puts("actual NASM key + job policy: zoom, stale generation, preview refusal, reo
   assert 'call ThumbJobCacheable' in main[main.index('CacheStore:'):main.index('CacheStore:')+650]
   assert 'mov eax,[r9+E_JOB_SIZE]' in main and 'mov r8d,[r8+E_JOB_SIZE]' in main
   assert 'cmp eax,[rcx+E_JOB_SIZE]' in main and 'cmp dword [rax+16],RENDER_VERSION' in main
-  assert 'call StartScan\n.zdone:' in main and 'call ThumbJobCurrent\n    test eax,eax\n    jz .stalejob' in main
+  assert 'call StartZoomScan\n.zdone:' in main and 'call ThumbZoomCanReuse' in main and 'call ThumbJobCurrent\n    test eax,eax\n    jz .stalejob' in main
   assert 'szJxlDCBadge' in main and 'szJxlZoomRefusal' in main and 'cmp dword [rcx+376],0x4a584c44' in main
   # Full PR11 baseline with no reduced route.
   h.HARNESS_ASM=h.HARNESS_ASM.replace('%include "jxl.inc"','%include "jxl_vardct_native.inc"\n%include "jxl.inc"');base=h.build_harness(bd)
