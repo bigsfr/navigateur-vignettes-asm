@@ -571,8 +571,8 @@ gdiToken resq 1
 count resd 1
 doneCount resd 1
 failCount resd 1
-queuePos resd 1
-queuePos2 resd 1
+alignb 8
+queueTicket resq 1             ; high: sequence (odd = publication), low: cursor
 visStart resd 1
 visEnd resd 1
 firstThumbMs resd 1
@@ -7926,6 +7926,70 @@ WindowBounds:
 .done:
     ret
 
+; ClaimQueueIndex -> eax = index or -1 (empty/retry).
+; CAS verifies the same even generation and cursor used for WindowBounds.
+; The publisher marks the ticket odd before changing bounds; CAS on an
+; old ticket can never consume a cursor from the new window.
+ClaimQueueIndex:
+    push rbp
+    mov rbp,rsp
+    sub rsp,96
+.retry:
+    mov rax,[queueTicket]
+    bt rax,32
+    jc .empty
+    mov [rbp-8],rax
+    call WindowBounds
+    mov [rbp-16],rax
+    mov [rbp-24],rdx
+    mov ecx,[visStart]
+    cmp rcx,rax
+    cmovb rcx,rax
+    cmp rcx,rdx
+    cmova rcx,rdx
+    mov r8,rdx
+    sub r8,rax
+    mov r9d,[rbp-8]
+    cmp r9,r8
+    jae .empty
+    sub rdx,rcx
+    cmp r9,rdx
+    jae .preload
+    add r9,rcx
+    jmp .index
+.preload:
+    sub r9,rdx
+    add r9,[rbp-16]
+.index:
+    mov rax,[rbp-8]
+    lea rdx,[rax+1]
+    lock cmpxchg [queueTicket],rdx
+    jne .retry
+    mov eax,r9d
+    leave
+    ret
+.empty:
+    mov eax,-1
+    leave
+    ret
+
+; PublishQueueBounds(ecx=visible start, edx=visible end)
+; Single UI writer; scanner resets only after paint/workers quiesce.
+PublishQueueBounds:
+    mov r8,[queueTicket]
+    shr r8,32
+    inc r8d
+    shl r8,32
+    mov rax,r8
+    xchg [queueTicket],rax    ; odd; invalidate all previous tickets
+    mov [visStart],ecx
+    mov [visEnd],edx
+    mov rax,0x100000000
+    add rax,r8
+    xchg [queueTicket],rax    ; even, new cursor zero
+    lock inc dword [windowGen]
+    ret
+
 ; EvictThumbs (thread UI uniquement, jamais concurrent de la peinture) :
 ; borne le cache RAM vignettes a MAXREADY HBITMAP / CACHE_RAM_MAX octets.
 ; Evince d'abord hors fenetre de decodage, puis (pression RAM seulement)
@@ -8092,38 +8156,9 @@ ThumbWorker:
     mov eax,[generation]
     cmp rax,[rbp-72]
     jne .fin
-    call WindowBounds
-    mov [rbp-80],rax            ; winStart
-    mov [rbp-88],rdx            ; winEnd
-    mov eax,[visStart]
-    mov [rbp-136],rax
-    mov eax,[visEnd]
-    mov [rbp-144],rax
-    mov eax,1
-    lock xadd [queuePos],eax
-    mov [rbp-96],rax            ; offset dans la fenetre
-    mov rax,[rbp-88]
-    sub rax,[rbp-80]            ; taille fenetre
-    cmp [rbp-96],rax
-    jae .idle
-    ; priorite visible : offsets [0, winEnd-visStart) = visStart..winEnd,
-    ; puis [winEnd-visStart, taille) = winStart..visStart
-    ; v43 priorite visible aussi petits dossiers
-    mov rax,[rbp-88]
-    sub rax,[rbp-136]
-    cmp [rbp-96],rax
-    jae .preidx
-    mov rax,[rbp-136]
-    add rax,[rbp-96]
-    jmp .haveidx
-.preidx:
-    mov rax,[rbp-96]
-    mov rcx,[rbp-88]
-    sub rcx,[rbp-136]
-    sub rax,rcx
-    add rax,[rbp-80]
-    jmp .haveidx
-.haveidx:
+    call ClaimQueueIndex
+    cmp eax,-1
+    je .idle
     cmp eax,[count]
     jae .loop
     mov [rbp-16],rax            ; index
@@ -8451,18 +8486,7 @@ ThumbWorker:
     mov eax,[generation]
     cmp rax,[rbp-72]
     jne .fin
-    mov eax,[windowGen]
-    cmp rax,[rbp-120]
-    je .waitcheck
-    mov [rbp-120],rax
-    jmp .loop
-.waitcheck:
-    ; file rearmee sans windowGen (securite) ou fenetre elargie
-    call WindowBounds
-    sub rdx,rax
-    cmp [queuePos],edx
-    jb .loop
-    jmp .wait
+    jmp .loop                   ; cursor never advances on an empty window
 .fin:
     lea rcx,[threadIdx]
     mov rdx,[rbp-8]
@@ -9503,8 +9527,7 @@ ScanThread:
     mov qword [lastBlockedTick],0
     mov dword [droppedCount],0
     mov dword [longPathCount],0
-    mov dword [queuePos],0
-    mov dword [queuePos2],0
+    mov qword [queueTicket],0
     mov dword [visStart],0
     mov dword [visEnd],0
     mov dword [needPaint],0
@@ -10610,14 +10633,9 @@ PaintGrid:
     cmp eax,[visEnd]
     je .visdone
 .vischg:
-    mov eax,[rbp-96]
-    mov [visStart],eax
-    mov eax,[rbp-104]
-    mov [visEnd],eax
-    ; v21 : nouvelle fenetre visible (scroll/resize) = file rearmee,
-    ; les workers persistants decodent la nouvelle zone + prechargement
-    mov dword [queuePos],0
-    lock inc dword [windowGen]
+    mov ecx,[rbp-96]
+    mov edx,[rbp-104]
+    call PublishQueueBounds
 .visdone:
     mov rax,[rbp-96]
     mov [rbp-112],rax
