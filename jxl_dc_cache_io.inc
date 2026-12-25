@@ -373,6 +373,7 @@ DCCacheStore:
     mov rbp,rsp
     sub rsp,896
     mov [rbp-8],rcx
+    mov [rbp-16],rdx           ; independent writer-owned scratch
     cmp dword [dcCacheReady],0
     je .done
     call ThumbJobCurrent
@@ -388,10 +389,7 @@ DCCacheStore:
     test eax,eax
     jz .done
     mov rcx,[rbp-8]
-    call ScratchBuf
-    mov [rbp-16],rax
-    mov rcx,[rbp-8]
-    mov rdx,rax
+    mov rdx,[rbp-16]
     mov r8d,270336
     call DCCachePack
     test eax,eax
