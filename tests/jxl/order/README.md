@@ -1,0 +1,6 @@
+# Scan to frequency positions
+Natural-order generation handles all power-of-two 8×8-unit axis sizes up to 32. For adaptive Lehmer order, the prototype is bounded to 4096 coefficients; default order uses up to 65536. The caller must pass disjoint correctly sized buffers, a valid natural order from the first routine, and independently validated group geometry. Not yet linked into the application.
+
+12 transform geometries tested with exact independent Python diagonal-order and permutation comparisons, both default and adaptive where bounded. On the private sample, all 192000 integer coefficient scan locations were scattered into DCT frequency planes; each position agrees with the independent Python permutation calculation. This does not independently validate the numerical coefficient decoding against libjxl internals and is not a full image output comparison. No private input or coefficients exported. Source reference libjxl 0.11.1 ac_strategy.cc and coeff_order.cc.
+
+Run tests/jxl/order/run.sh (NASM, C compiler, Python). The sample integration harness test_sample_order.py additionally takes the path to precompiled probe executables and the privately supplied sample. Remaining: correct quantization weights and transforms, including 64×64 and rectangular 32×64, adaptive DC smoothing, color conversion, Gaborish/EPF and reference pixel validation.
