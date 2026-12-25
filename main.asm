@@ -360,6 +360,7 @@ default rel
 %define TVM_DELETEITEM 0x1101
 %define TVM_GETNEXTITEM 0x110A
 %define TVGN_CHILD 4
+%define TVN_DELETEITEMA (-409)
 %define TVN_SELCHANGEDA 0xFFFFFE6E
 %define TVN_ITEMEXPANDINGA 0xFFFFFE6B ; -405 (TVN_FIRST-5) ; v3 avait -403=GETDISPINFO, expansion jamais traitee
 %define BS_AUTOCHECKBOX 0x0003
@@ -2355,18 +2356,18 @@ PruneCache:
     lea rax,[rbp-1024]
     test dword [rax],FILE_ATTRIBUTE_DIRECTORY
     jnz .countnext
-    inc qword [rbp-16]
-    mov eax,[rax+32]
-    mov edx,[rbp-1024+28]
-    shl rdx,32
-    or rax,rdx
-    add [rbp-8],rax
     lea rcx,[rbp-1024+44]
     call ParseCacheName
     test edx,edx
     jz .countnext
-    mov rcx,rax
+    mov rcx,rax                 ; cache key (zero is valid)
     call CacheIndexInsert
+    inc qword [rbp-16]
+    mov eax,[rbp-1024+32]
+    mov edx,[rbp-1024+28]
+    shl rdx,32
+    or rax,rdx
+    add [rbp-8],rax
 .countnext:
     mov rcx,[rbp-32]
     lea rdx,[rbp-1024]
@@ -2393,8 +2394,9 @@ PruneCache:
     jnz .purgenext
     lea rcx,[rbp-1024+44]
     call ParseCacheName
+    test edx,edx
+    jz .purgenext
     mov [rbp-40],rax
-    mov [rbp-48],rdx
     lea rcx,[rbp-1720]
     lea rdx,[szFmtCachePath]
     lea r8,[cacheDir]
@@ -2404,11 +2406,8 @@ PruneCache:
     call DeleteFileA
     test eax,eax
     jz .purgenext
-    cmp qword [rbp-48],0
-    je .purgeremoved
     mov rcx,[rbp-40]
     call CacheIndexRemove
-.purgeremoved:
     inc qword [rbp-24]
     lea rax,[rbp-1024]
     mov eax,[rax+32]
@@ -9792,30 +9791,36 @@ TreeInsert:
     mov rdx,[rbp-24]
     call lstrcpyA
     ; TVINSERTSTRUCTA a [rbp-256], zero AVX2
-    lea rdi,[rbp-256]
+    lea r10,[rbp-256]
     vpxor ymm0,ymm0,ymm0
-    vmovdqu [rdi],ymm0
-    vmovdqu [rdi+32],ymm0
-    vmovdqu [rdi+64],ymm0
+    vmovdqu [r10],ymm0
+    vmovdqu [r10+32],ymm0
+    vmovdqu [r10+64],ymm0
     vzeroupper
     mov rax,[rbp-8]
-    mov [rdi],rax
-    mov qword [rdi+8],-0x0FFFE
-    mov dword [rdi+16],TVIF_TEXT|TVIF_PARAM|TVIF_CHILDREN
+    mov [r10],rax
+    mov qword [r10+8],-0x0FFFE
+    mov dword [r10+16],TVIF_TEXT|TVIF_PARAM|TVIF_CHILDREN
     mov rax,[rbp-16]
-    mov [rdi+16+24],rax
-    mov dword [rdi+16+44],1
+    mov [r10+16+24],rax
+    mov dword [r10+16+44],1
     mov rax,[rbp-40]
-    mov [rdi+16+48],rax
+    mov [r10+16+48],rax
     mov rcx,[hwndTree]
     mov edx,TVM_INSERTITEMA
     xor r8d,r8d
     lea r9,[rbp-256]
     call SendMessageA
-    leave
-    ret
+    test rax,rax
+    jnz .inserted               ; tree now owns lParam
+    call GetProcessHeap
+    mov rcx,rax
+    xor edx,edx
+    mov r8,[rbp-40]
+    call HeapFree
 .fail:
     xor eax,eax
+.inserted:
     leave
     ret
 
@@ -9825,18 +9830,18 @@ TreeDummy:
     mov rbp,rsp
     sub rsp,192
     mov [rbp-8],rcx
-    lea rdi,[rbp-128]
+    lea r10,[rbp-128]
     vpxor ymm0,ymm0,ymm0
-    vmovdqu [rdi],ymm0
-    vmovdqu [rdi+32],ymm0
-    vmovdqu [rdi+64],ymm0
+    vmovdqu [r10],ymm0
+    vmovdqu [r10+32],ymm0
+    vmovdqu [r10+64],ymm0
     vzeroupper
     mov rax,[rbp-8]
-    mov [rdi],rax
-    mov qword [rdi+8],-0x0FFFE
-    mov dword [rdi+16],TVIF_TEXT
+    mov [r10],rax
+    mov qword [r10+8],-0x0FFFE
+    mov dword [r10+16],TVIF_TEXT
     lea rax,[szEmpty]
-    mov [rdi+16+24],rax
+    mov [r10+16+24],rax
     mov rcx,[hwndTree]
     mov edx,TVM_INSERTITEMA
     xor r8d,r8d
@@ -11954,6 +11959,7 @@ WndProc:
     push rbp
     mov rbp,rsp
     sub rsp,576
+    mov [rbp-440],rdi           ; preserve across all callback paths
     mov [rbp-8],rcx
     mov [rbp-16],rdx
     mov [rbp-24],r8
@@ -11989,12 +11995,10 @@ WndProc:
     xor r8d,r8d
     call InvalidateRect
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .erase:
     mov eax,1
-    leave
-    ret
+    jmp .return
 .wheelmain:
     mov rcx,[hwndGrid]
     mov edx,WM_MOUSEWHEEL
@@ -12002,8 +12006,7 @@ WndProc:
     mov r9,[rbp-32]
     call SendMessageA
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .destroy:
     ; fermeture propre meme avec workers bloques, ordre garanti :
     ; 1. closing pose d'abord : watchdog et scan cessent d'emettre,
@@ -12069,8 +12072,7 @@ WndProc:
     xor ecx,ecx
     call PostQuitMessage
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .size:
     mov rcx,[rbp-8]
     call Layout
@@ -12081,15 +12083,13 @@ WndProc:
     xor r8d,r8d
     call InvalidateRect
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .blockedmsg:
     ; declaration/levee de blocage par le watchdog : statut immediat,
     ; voyant recalcule au prochain timer 500 ms au plus tard.
     call UpdateStatus
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .scandone:
     call UpdateStatus
     mov dword [logCols],-1
@@ -12101,8 +12101,7 @@ WndProc:
     xor r8d,r8d
     call InvalidateRect
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .timer:
     ; v10 auto-correction geometrie : toutes les 500 ms, verifier que la
     ; fenetre grille occupe bien client-304 x client-64 ; sinon relancer
@@ -12347,8 +12346,7 @@ WndProc:
     cmp qword [rbp-424],VOYANT_BLINK
     je .invvoyant
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .invvoyant:
     mov eax,[rbp-424]
     mov [lastVoyantState],eax
@@ -12375,8 +12373,7 @@ WndProc:
     xor r8d,r8d
     call InvalidateRect
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .paint:
     mov rcx,[rbp-8]
     lea rdx,[rbp-128]
@@ -12436,16 +12433,34 @@ WndProc:
     lea rdx,[rbp-128]
     call EndPaint
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .notify:
     mov rax,[rbp-32]
+    mov rcx,[rax]               ; NMHDR.hwndFrom
+    cmp rcx,[hwndTree]
+    jne .def
     mov eax,[rax+16]
+    cmp eax,TVN_DELETEITEMA
+    je .tree_deleted
     cmp eax,TVN_ITEMEXPANDINGA
     je .expand
     cmp eax,TVN_SELCHANGEDA
     je .selchanged
     jmp .def
+.tree_deleted:
+    mov rax,[rbp-32]
+    mov rax,[rax+80]            ; NMTREEVIEWA.itemOld.lParam, Win64
+    test rax,rax
+    jz .deleted_done            ; dummy nodes have no path
+    mov [rbp-40],rax
+    call GetProcessHeap
+    mov rcx,rax
+    xor edx,edx
+    mov r8,[rbp-40]
+    call HeapFree
+.deleted_done:
+    xor eax,eax
+    jmp .return
 .expand:
     mov rax,[rbp-32]
     cmp dword [rax+24],2
@@ -12462,8 +12477,7 @@ WndProc:
     mov r8,[rbp-48]
     call LogFmt2
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .selchanged:
     mov rax,[rbp-32]
     mov rax,[rax+136]
@@ -12476,14 +12490,15 @@ WndProc:
     call lstrcpynA
     call StartScan
     xor eax,eax
-    leave
-    ret
+    jmp .return
 .def:
     mov rcx,[rbp-8]
     mov rdx,[rbp-16]
     mov r8,[rbp-24]
     mov r9,[rbp-32]
     call DefWindowProcA
+.return:
+    mov rdi,[rbp-440]
     leave
     ret
 
