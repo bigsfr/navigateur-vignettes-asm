@@ -1,9 +1,14 @@
 ; ============================================================================
 ; jxl.inc - wrapper JPEG XL v56, 100% assembleur maison Haswell, aucune
 ; librairie. Inclure APRES decoders.inc (INF_*, BudgetInit/BudgetCharge),
-; jxl_container.inc et jxl_modular.inc (seuls modules JXL lies dans l'exe :
-; jxl_entropy.inc et jxl_vardct.inc restent des sources prouvees NON liees,
-; aucun de leurs symboles n'est reference ici).
+; jxl_container.inc et jxl_modular.inc, puis jxl_vardct_native.inc
+; pour activer le candidat VarDCT SDR dans cette copie.
+;
+; Candidat VarDCT SDR : si JXL_VARDCT_NATIVE est defini, le refus Modular
+; est examine par JxlVarDctProbe. Une geometrie et un en-tete compatibles
+; declenchent le chemin VarDCT borne, 48 Mio de work + reassemblage/pad.
+; Les etapes diagnostiques VarDCT sont en contexte 64+stage. Les variantes
+; non prises en charge ne produisent pas de vignette. Voir RAPPORT-JXL-VARDCT-NATIVE.md.
 ;
 ; ABI projet :
 ;   DecodeJxlNative(rcx=buf, rdx=len, r8d=thumb, r9=info128) -> eax
@@ -70,6 +75,7 @@ DecodeJxlNative:
     mov [rbp-16],rdx
     mov [rbp-24],r8
     mov [rbp-32],r9
+    mov [rbp-1400],rdi          ; preserve Win64 nonvolatile REP destination
     test r9,r9
     jz .ret0
     mov rcx,r9
@@ -237,7 +243,11 @@ DecodeJxlNative:
     cmp eax,3
     je .modwork
     cmp eax,4
+%ifdef JXL_VARDCT_NATIVE
+    je .tryvardct
+%else
     je .modunsup
+%endif
     ; retour 0 (ou inconnu) : echec decodeur, raison 3, detail distinct
     mov eax,ecx
     add eax,16
@@ -293,6 +303,96 @@ DecodeJxlNative:
     mov [rdx+INF_WORKNEED],rax
     mov eax,3
     jmp .ret
+%ifdef JXL_VARDCT_NATIVE
+.tryvardct:
+    ; Keep original Modular refusal unless the separate header probe identifies
+    ; a supported SDR XYB VarDCT shape. No alteration to Modular decoding.
+    mov [rbp-1408],ecx
+    cmp dword [rdx+INF_SRCW],512
+    ja .vardctoriginal
+    cmp dword [rdx+INF_SRCH],512
+    ja .vardctoriginal
+    mov eax,[rdx+INF_SRCW]
+    or eax,[rdx+INF_SRCH]
+    test eax,7
+    jnz .vardctoriginal
+    cmp qword [rbp-1360],0x1000000
+    ja .vardctoriginal
+    mov rcx,[rbp-1352]
+    mov rdx,[rbp-1360]
+    mov r8,[rbp-192+24]
+    mov r9d,32832
+    call JxlVarDctProbe
+    cmp eax,1
+    jne .vardctoriginal
+    mov rax,[rbp-192+24]
+    cmp dword [rax+8],8
+    jne .vardctoriginal
+    cmp dword [rax+20],1
+    jne .vardctoriginal
+    cmp dword [rax+16],2
+    jb .vardctoriginal
+    cmp dword [rax+16],4
+    ja .vardctoriginal
+    cmp dword [rax+36],1
+    ja .vardctoriginal
+    mov rcx,[rbp-32]
+    mov rax,JVW_NEED
+    add rax,[rbp-1368]
+    cmp rax,[rcx+INF_WORKSIZE]
+    ja .workneed
+    ; Bound the cost before entering the complete pixel path and check again
+    ; on return. Only bounded images (<=512 squared) reach this branch.
+    mov rdx,[rbp-1376]
+    shl rdx,8
+    call BudgetCharge
+    test eax,eax
+    jz .ret0
+    mov rax,[rbp-32]
+    mov rcx,[rax+INF_OUTCAP]
+    mov [rbp-1464+8],rcx
+    mov rcx,[rbp-192+24]
+    mov [rbp-1464+16],rcx
+    mov rcx,[rbp-192+32]
+    mov [rbp-1464+24],rcx
+    mov r8,[rax+INF_OUTPTR]
+    mov rcx,[rbp-1352]
+    mov rdx,[rbp-1360]
+    lea r9,[rbp-1464]
+    call JxlVarDctDecodeRaw
+    mov rdx,[rbp-32]
+    mov ecx,[rbp-1464+40]
+    mov [rdx+INF_DIAG1],ecx
+    cmp eax,1
+    jne .vardctfail
+    mov eax,[rbp-1464]
+    cmp eax,[rdx+INF_SRCW]
+    jne .mismatch
+    mov eax,[rbp-1464+4]
+    cmp eax,[rdx+INF_SRCH]
+    jne .mismatch
+    mov rcx,rdx
+    mov edx,1048576
+    call BudgetCharge
+    test eax,eax
+    jz .ret0
+    mov rdx,[rbp-32]
+    mov dword [rdx+INF_DETAIL],71
+    mov dword [rdx+INF_DIAG1],0
+    mov eax,1
+    jmp .ret
+.vardctfail:
+    mov eax,ecx
+    add eax,64
+    shl eax,8
+    or eax,71
+    mov [rdx+INF_DETAIL],eax
+    mov eax,4
+    jmp .ret
+.vardctoriginal:
+    mov ecx,[rbp-1408]
+    mov rdx,[rbp-32]
+%endif
 .modunsup:
     mov eax,ecx
     add eax,16
@@ -377,5 +477,6 @@ DecodeJxlNative:
 .ret0:
     xor eax,eax
 .ret:
+    mov rdi,[rbp-1400]
     leave
     ret
