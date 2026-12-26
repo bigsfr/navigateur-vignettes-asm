@@ -135,4 +135,4 @@ Les rapports sont historiques et documentent leur périmètre à la date du test
 - [Rapport d’intégration](V84-INTEGRATION.md) · [AVIF](AVIF-QMATRIX-V84.md) · [Photo/GDI](V84-PHOTOS.md) · [SVG](SVG-V84.md) · [Inventaire](INVENTAIRE-COLLISIONS-V84.md)
 - [PNG Sub optimisé](PNG-SUB-V84.md) · [Refus WebP anticipé](V84-REFUS-ANTICIPE.md)
 
-- [PNG Paeth et Average](PNG-PAETH-V84.md)
+- [PNG Paeth et Average](PNG-PAETH-V84.md) · [Banc comparatif natif V82/V84](V84-BANC-NATIF.md)
