@@ -1,10 +1,27 @@
-# Navigateur de vignettes — v56 (JXL Modular, sur v55 AVIF SCT + grain + GBR, v54 AVIF fusion, v53 PSP/SVG, v52 XCF, v51 rétro)
+# Navigateur de vignettes — v64 (candidat)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell**, **sans aucune librairie de
 décodage** : tous les décodeurs sont maison.
 
-Log : `navigateur-v56.log`. Cache rendu **`RENDER_VERSION` 52**.
+Log : `navigateur-v64-bmp-partial.log`. Cache rendu **`RENDER_VERSION` 55** (inchangé). Le cache JXL DC séparé utilise son propre format JXDC.
+
+## Nouveautés v64 (candidat, non publié)
+
+- BMP 24/32 bits BI_RGB 8–64 Mio : lecture partielle des seules paires de lignes nécessaires aux vignettes, sans changement des pixels. Fichier non admissible, lecture lente/incomplète ou stratégie ambiguë : retour au décodeur précédent. Une lecture lente peut entraîner une tentative partielle puis une lecture complète.
+- Sur le i5-4590 et le SSD SATA Samsung 870 EVO (C:), à 160 px : BMP 4K 24 bits 13,946 → 3,165 ms ; portrait 32 bits 19,670 → 4,518 ms. Cinq répétitions alternées, charge système 69,8 %, cache OS non vidé. 91,7 % d’octets en moins demandés à ReadFile. Pas de mesure HDD.
+- Le lecteur de cache précédent est conservé : la modification expérimentale n'a pas montré un gain suffisamment robuste. CRC et séparation JXDC conservés.
+- Voir [rapport V64](RAPPORT-BMP-PARTIEL-V64.md) pour protocole, limites et résultats.
+
+## Évolutions depuis v56
+
+- JXL : VarDCT SDR natif limité ; miniatures DC rapides avec indication JXLD (hautes fréquences AC non validées), cache dédié. [Rapport](RAPPORT-JXL-THUMB-RAPIDE.md).
+- Inventaire pointer-stable jusqu'à 1 048 576 images ; sous-dossiers en option, désactivés par défaut. Pas de suivi des jonctions. Priorité aux images visibles, écritures de cache asynchrones. [V58](RAPPORT-PERFORMANCE-V58.md).
+- Zoom sans rescan lorsque l'inventaire est complet ; F5 rescan. Molette routée selon le panneau sous le pointeur. Éviction des seules vignettes résidentes, réveil des workers par événements. [V60](RAPPORT-DEFILEMENT-V60.md).
+- PNG : chemin miniature sélectif et streaming sans gros buffer brut sur les cas compatibles ; Adam7 reste sur le chemin complet. Profilage optionnel `NAV_PROFILE=1`. [V61](RAPPORT-PNG-STREAM-PROFIL-V61.md).
+- V62 : conversion WebP optimisée AVX2, libération des gros buffers au repos ; V63 : échantillonnage BMP depuis fichier chargé et conversion JXL DC AVX2.
+
+Les sections ci-dessous constituent l'historique des versions, et non les limites actuelles exhaustives.
 
 ## Nouveautés v56
 
@@ -398,7 +415,7 @@ Log : `navigateur-v56.log`. Cache rendu **`RENDER_VERSION` 52**.
 
 ## Usage
 
-1. Lancer `navigateur-vignettes-v56.exe` (voir Compilation).
+1. Lancer `navigateur-vignettes-v64.exe` (voir Compilation).
 2. Choisir un dossier dans l'arbre à gauche : les vignettes du
    dossier s'affichent en grille, **non récursif**, sans tri.
 3. Molette : défilement ; **Ctrl+molette : zoom** des vignettes.

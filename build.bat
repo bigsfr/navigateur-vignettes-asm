@@ -1,5 +1,6 @@
 @echo off
-rem Navigateur de vignettes v56 - assembleur x64 Haswell uniquement
+rem Navigateur de vignettes v64 candidat - assembleur x64 Haswell uniquement
+rem Voir README.md et RAPPORT-BMP-PARTIEL-V64.md pour etat courant; historique ci-dessous.
 rem Decodage 100% natif maison : aucun gdiplus.dll.
 rem shell32 uniquement pour ShellExecute (double-clic, garde
 rem securite.inc anti-executable), pas pour decoder.
@@ -55,7 +56,7 @@ setlocal
 cd /d "%~dp0"
 if not defined NASM set "NASM=nasm"
 if not defined GOLINK set "GOLINK=golink"
-set "TARGET=navigateur-vignettes-v56.exe"
+set "TARGET=navigateur-vignettes-v64.exe"
 if "%NASM%"=="nasm" where nasm >nul 2>nul
 if errorlevel 1 goto :err_nasm
 if "%GOLINK%"=="golink" where golink >nul 2>nul
