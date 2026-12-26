@@ -5,7 +5,8 @@ global ProfileInit,ProfileLog,ProfileReset,ProfileJobReset,ProfileAccumulate,Pro
 global profileEnabled,profileStats,profileJobs,profileViews,profileFirstN,profileFullN
 global qpcFreq,generation,scanGen,thumbSize,threadWorkCap,threadPixCap,threadFileBufCap,cacheReady,dcCacheReady,cacheDir,cacheHits,dcCacheHits,cacheStores,dcCacheStores
 global hLog,visStart,visEnd,paintVisReady,paintVisTotal
-global TestDecode, TestStore, TestRoute
+global TestDecode, TestStore, TestRoute, TestDiagEntry
+global ThumbCheckerBgra,ThumbAlphaMix4
 %include "main.asm"
 section .text
 %macro BEGIN 0
@@ -61,6 +62,30 @@ TestDecode:
  BEGIN
  call DecodeThumb
  END
+; Synthetic refusing decoder: leaves source dimensions unset. Arg5
+; must point to a real extension, never occupy info[0..7].
+TestDiagEntry:
+ BEGIN
+ mov r8,rcx
+ lea rcx,[rel diagDummy]
+ mov edx,4
+ mov r9d,'V'
+ lea rax,[rel TestRefuse]
+ mov [rsp+32],rax
+ call DecodeViaDecoder
+ END
+TestRefuse:
+ mov rax,[rsp+40]
+ cmp dword [rax],0x007a7a7a
+ jne .bad
+ mov dword [r9+64],19
+ xor eax,eax
+ ret
+.bad:
+ mov dword [r9+64],99
+ xor eax,eax
+ ret
+diagDummy: dd 0
 TestStore:
  BEGIN
  mov [rsp+200],rcx

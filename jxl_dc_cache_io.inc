@@ -1,6 +1,6 @@
 ; Dedicated JXL DC cache I/O. Only worker threads call load/store.
-; A per-cache exclusive lease prevents competing instances from writing
-; or pruning this namespace. At most 128 Mio of .jdc/.jdt data, conservative
+; A per-cache exclusive lease prevents competing current instances from writing
+; or pruning both namespaces. At most 128 Mio of .jdc/.jdt data, conservative
 ; reservation prevents concurrent workers exceeding the cap. No normal
 ; cache slot, header or filename can be mistaken for this partial preview.
 %define DC_CACHE_MAX (128*1024*1024)
@@ -44,7 +44,7 @@ DCCacheSourceSame:
 
 ; CachePathKey generates the same exact hash prefix but normal suffix.
 ; Replace only its last four chars in the private buffer.
-; rcx hash, rdx buffer, r8d kind 0=final, 1=temp.
+; rcx hash, rdx buffer, r8d kind 0=DC final, 1=DC temp, 2=normal temp.
 DCCachePath:
     push rbp
     mov rbp,rsp
@@ -64,6 +64,9 @@ DCCachePath:
     cmp dword [rbp-16],0
     je .write
     mov edx,0x74646a2e         ; ".jdt"
+    cmp dword [rbp-16],2
+    jne .write
+    mov edx,0x74636e2e         ; ".nct", reserved normal temp
 .write:
     mov [rcx+rax-4],edx
     leave
@@ -164,6 +167,21 @@ DCCacheStartup:
     cmp rax,INVALID_HANDLE_VALUE
     je .done
     mov [dcCacheLease],rax     ; held until process exit
+    ; One known normal temporary name. Remove only regular owned temp
+    ; after acquiring the exclusive lease, never while another writer runs.
+    xor ecx,ecx
+    lea rdx,[rbp-400]
+    mov r8d,2
+    call DCCachePath
+    lea rcx,[rbp-400]
+    call GetFileAttributesA
+    cmp eax,-1
+    je .normalcleaned
+    test eax,FILE_ATTRIBUTE_DIRECTORY|DC_CACHE_ATTR_REPARSE
+    jnz .normalcleaned
+    lea rcx,[rbp-400]
+    call DeleteFileA
+.normalcleaned:
     lea rcx,[rbp-400]
     lea rdx,[szDCCachePattern]
     lea r8,[cacheDir]
@@ -330,6 +348,7 @@ DCCacheLoad:
     mov edx,[rcx+24]
     mov r8d,[rcx+28]
     add rcx,DCCH_SIZE
+    xor r9d,r9d                ; DC subset is opaque
     call BgraToBitmap
     test rax,rax
     jz .miss

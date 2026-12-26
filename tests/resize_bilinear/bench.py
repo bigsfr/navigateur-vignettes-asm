@@ -4,7 +4,7 @@ The old version is supplied by git show of the pinned parent.
 from pathlib import Path
 import tempfile,subprocess,os,sys
 root=Path(__file__).resolve().parents[2]
-base='684bc2f94b745cdd5bc3977bd5ef49a1a90194c1'
+base=os.environ.get('NAV_BILINEAR_BASE','684bc2f94b745cdd5bc3977bd5ef49a1a90194c1')
 old=subprocess.check_output(['git','show',base+':main.asm'],cwd=root,text=True)
 new=(root/'main.asm').read_text()
 def extract(s,name):
@@ -16,6 +16,7 @@ def extract(s,name):
  sub rsp,4352
  mov [rbp-270],rsi
  mov [rbp-278],rdi
+ mov qword [rbp-88],0
  mov [rbp-8],rcx
  mov [rbp-16],rdx
  mov [rbp-24],r8
@@ -32,7 +33,8 @@ def extract(s,name):
  leave
  ret
 '''
-asm='bits 64\ndefault rel\nsection .text\n'+extract(old,'old_bl')+extract(new,'new_bl')+'\nsection .note.GNU-stack noalloc noexec nowrite progbits\n'
+helper=(root/'decoders.inc').read_text().split('\nThumbAlphaMix4:',1)[1].split('\n; PngThumbAxis',1)[0]
+asm='bits 64\ndefault rel\n%define E_ALPHA 300\nsection .text\nThumbAlphaMix4:'+helper+'\n'+extract(old,'old_bl')+extract(new,'new_bl')+'\nsection .note.GNU-stack noalloc noexec nowrite progbits\n'
 with tempfile.TemporaryDirectory() as tmp:
     (Path(tmp)/'test.asm').write_text(asm)
     subprocess.run([os.environ.get('NASM','nasm'),'-f','elf64','test.asm','-o','test.o'],cwd=tmp,check=True)

@@ -9,6 +9,9 @@
 #include <unistd.h>
 #define MS __attribute__((ms_abi))
 #define N 2000
+#ifndef SLOTS
+#define SLOTS 128
+#endif
 extern MS int CacheAsyncPush(void*,void*);
 extern MS void* CacheAsyncTake(void);
 extern MS void CacheAsyncRelease(void*);
@@ -55,8 +58,8 @@ static void *consumer(void *unused){
 static double sec(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}
 int main(void){
  uint8_t e[384]={0},p[270336]={0};put32(e,328,256);put32(e,332,256);
- for(int i=0;i<8;i++)assert(CacheAsyncPush(e,p));
- assert(!CacheAsyncPush(e,p));for(int i=0;i<8;i++){void *q=CacheAsyncTake();assert(q);CacheAsyncRelease(q);}
+ for(int i=0;i<SLOTS;i++)assert(CacheAsyncPush(e,p));
+ assert(!CacheAsyncPush(e,p));for(int i=0;i<SLOTS;i++){void *q=CacheAsyncTake();assert(q);CacheAsyncRelease(q);}
  assert(!CacheAsyncTake());
  double begin=sec();for(int i=0;i<10000;i++){assert(CacheAsyncPush(e,p));void*q=CacheAsyncTake();assert(q);CacheAsyncRelease(q);}
  printf("256x256 owned snapshot + claim/release: %.3f us/op (single-thread hot synthetic, no I/O)\n",(sec()-begin)*100.0);
@@ -72,5 +75,5 @@ int main(void){
  assert(!pthread_join(writer,0));double all=sec()-start;
  assert(accepted==processed&&accepted==cacheAsyncQueued&&accepted+cacheAsyncDrops==4*N);
  assert(stale+normal+dc==processed&&processed>0&&cacheAsyncDrops>0);
- printf("PASS 8 slots + full drop, oversize refused, 4 producers: %u exact snapshots, %u bounded drops, %u stale dropped, %u normal/%u DC, producer %.3f s / drain %.3f s (simulated IO)\n",accepted,cacheAsyncDrops,stale,normal,dc,prod,all);
+ printf("PASS %d slots + full drop, oversize refused, 4 producers: %u exact snapshots, %u bounded drops, %u stale dropped, %u normal/%u DC, producer %.3f s / drain %.3f s (simulated IO)\n",SLOTS,accepted,cacheAsyncDrops,stale,normal,dc,prod,all);
 }

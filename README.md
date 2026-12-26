@@ -1,12 +1,33 @@
-# Navigateur de vignettes — v64 (candidat)
+# Navigateur de vignettes — v67 (candidat)
 
 Navigateur de vignettes d'images pour Windows, écrit **100 % en
 assembleur x64 NASM, optimisé Haswell**, **sans aucune librairie de
 décodage** : tous les décodeurs sont maison.
 
-Log : `navigateur-v64-bmp-partial.log`. Cache rendu **`RENDER_VERSION` 55** (inchangé). Le cache JXL DC séparé utilise son propre format JXDC.
+Log : `navigateur-v67-alpha-grid.log`. Cache rendu **`RENDER_VERSION` 57** (alpha sémantique et interpolation, régénération du cache normal). Le cache JXL DC séparé utilise son propre format JXDC.
 
-## Nouveautés v64 (candidat, non publié)
+## Nouveautés v67 (candidat, non publié)
+
+- Damier gris 8 px (176/224) uniquement sous alpha réel, noir opaque inchangé. Composition AVX2 à l'envoi GDI, tampon de 256 Kio par worker, brut BGRA inchangé pour le cache.
+- Réduction bilinéaire des pixels mixtes en espace prémultiplié sans halo ; calcul opaque historique inchangé. PNG streaming conserve l'alpha, y compris palette/tRNS.
+- Cache normal v57 distinct des v55/v56, qui sont ignorés (pas de suppression automatique par ce changement) et régénérés à la demande ; cache JXL DC inchangé, opaque.
+- Routes validées : SVG, PNG, GIF, WebP lossless, ICO et BMP opaque. Autres routes à alpha droit connues (BMP bitfields, JXL Modular 8 bits, XCF, PSP, PSD, JP2, QOI RGBA et TGA 32 bits à 8 bits d'attribut) : damier conditionnel, limites des décodeurs d'origine inchangées. Les formats sans contrat alpha explicite n'utilisent pas le damier.
+
+## Nouveautés v66 (candidat, non publié)
+
+- SVG : dégradés radiaux natifs, centre/rayon/focus, espace objet ou utilisateur, transformations affines et href interne de même type. Rayon focal SVG2 non nul non supporté.
+- Motifs SVG rectangulaires répétés : userSpaceOnUse, origine 0, dimensions numériques, transformation et href de même type, un rectangle plein sans bord ; couverture 4×4 combinée au masque de forme. Autres motifs refusés avec détail 5, sans faux aperçu.
+- Fix du cadre Win64 de DecodeViaDecoder : le cinquième argument extension ne peut plus écraser les dimensions diagnostiques.
+- 3 SVG fournis décodés par DecodeThumb à froid, 3/3 relectures depuis cache identiques. La précision des plans complexes dépend du filtrage/anti-aliasing (voir [rapport V66](RAPPORT-SVG-PAINT-V66.md)).
+- Rendu normal 56 : cache 55 non utilisé, recomputation initiale ; cache JXDC inchangé.
+
+## Nouveautés v65 (candidat précédent)
+
+- File d’écriture asynchrone agrandie de 8 à 128 snapshots (33,05 Mio maximum réservés), écrivain à priorité normale. Les producteurs n’attendent jamais le disque ; saturation = seule écriture différée abandonnée, vignette affichée intacte.
+- Cache `.v18` publié par remplacement atomique après contrôle de la source et de la génération. Un bail exclusif commun aux deux espaces de cache évite les écritures concurrentes entre instances V65 ; seconde instance en lecture seule du cache normal. JXDC reste séparé.
+- Format, clé, CRC32C et version de rendu 55 inchangés ; quota normal 512 Mio et JXDC 128 Mio. Un temporaire réservé est nettoyé au démarrage sous bail. Pas de modification des pixels. Voir [rapport V65](RAPPORT-CACHE-V65.md).
+
+## Nouveautés v64 (fusionnée)
 
 - BMP 24/32 bits BI_RGB 8–64 Mio : lecture partielle des seules paires de lignes nécessaires aux vignettes, sans changement des pixels. Fichier non admissible, lecture lente/incomplète ou stratégie ambiguë : retour au décodeur précédent. Une lecture lente peut entraîner une tentative partielle puis une lecture complète.
 - Sur le i5-4590 et le SSD SATA Samsung 870 EVO (C:), à 160 px : BMP 4K 24 bits 13,946 → 3,165 ms ; portrait 32 bits 19,670 → 4,518 ms. Cinq répétitions alternées, charge système 69,8 %, cache OS non vidé. 91,7 % d’octets en moins demandés à ReadFile. Pas de mesure HDD.
@@ -415,7 +436,7 @@ Les sections ci-dessous constituent l'historique des versions, et non les limite
 
 ## Usage
 
-1. Lancer `navigateur-vignettes-v64.exe` (voir Compilation).
+1. Lancer `navigateur-vignettes-v67.exe` (voir Compilation).
 2. Choisir un dossier dans l'arbre à gauche : les vignettes du
    dossier s'affichent en grille, **non récursif**, sans tri.
 3. Molette : défilement ; **Ctrl+molette : zoom** des vignettes.
@@ -529,7 +550,7 @@ la preuve finale.
 ## Cache et `RENDER_VERSION`
 
 Le cache disque est versionné par `RENDER_VERSION`
-(actuellement **50**). **Règle** : bumper `RENDER_VERSION` dès
+(actuellement **57**). **Règle** : bumper `RENDER_VERSION` dès
 qu'un changement modifie les **pixels** produits pour un même
 fichier (décodeur corrigé/ajouté, redimensionnement,
 placeholder, orientation) ; ne pas bumper pour une perf

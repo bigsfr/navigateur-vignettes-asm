@@ -27,6 +27,7 @@ extern MS void CacheStore(void*,void*);
 extern MS void* CacheLoad(void*);
 static _Alignas(32) uint8_t scratch[270336],bitmap[262144];
 static uint64_t bitmap_size;
+static int fail_write,fail_move,change_gen_on_write;
 extern MS void DCCacheStartup(void),DCCacheStore(void*,void*);
 extern MS void* DCCacheLoad(void*);
 extern MS int CacheAsyncPush(void*,void*);
@@ -46,10 +47,10 @@ MS int64_t CreateFileA(char*p,uint32_t flags,uint32_t share,void*sec,uint32_t di
 MS unsigned GetFileType(int64_t fd){struct stat s;return !fstat(fd,&s)&&S_ISREG(s.st_mode)?1:0;}
 MS int GetFileSizeEx(int64_t fd,uint64_t*n){struct stat s;if(fstat(fd,&s))return 0;*n=s.st_size;return 1;}
 MS int ReadFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){ssize_t a=read(fd,p,n);if(a<0)return 0;*got=a;return 1;}
-MS int WriteFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){ssize_t a=write(fd,p,n);if(a<0)return 0;*got=a;return 1;}
+MS int WriteFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){ssize_t a=write(fd,p,fail_write?n-1:n);if(a<0)return 0;*got=a;if(change_gen_on_write)generation++;return 1;}
 MS int CloseHandle(int64_t fd){return close(fd)==0;}
 MS int DeleteFileA(char*p){return unlink(p)==0;}
-MS int MoveFileExA(char*a,char*b,uint32_t flags){return rename(a,b)==0;}
+MS int MoveFileExA(char*a,char*b,uint32_t flags){return !fail_move&&rename(a,b)==0;}
 MS int wsprintfA(char*out,const char*fmt,const char*a,const char*b){return !strcmp(fmt,"%s%s")?sprintf(out,fmt,a,b):sprintf(out,fmt,a);}
 struct F{DIR*d;};
 MS int FindNextFileA(struct F*f,void*out){struct dirent*e;while((e=readdir(f->d))){size_t n=strlen(e->d_name);if(n<4||strncmp(e->d_name+n-4,".jd",3))continue;char p[640];snprintf(p,sizeof p,"%s%s",cacheDir,e->d_name);struct stat s;if(lstat(p,&s))continue;memset(out,0,592);u32(out,0,attr(&s));u32(out,28,(uint64_t)s.st_size>>32);u32(out,32,s.st_size);snprintf((char*)out+44,260,"%s",e->d_name);return 1;}return 0;}
@@ -82,6 +83,19 @@ int main(int argc,char**argv){
  slot=CacheAsyncTake();assert(slot);CacheStore(slot+64,slot+448);CacheAsyncRelease(slot);
  assert(cacheStores==1);char nr[640];snprintf(nr,sizeof nr,"%s%016llx.v18",cacheDir,(unsigned long long)CacheKey(en));
  assert(CacheLoad(en)==bitmap&&bitmap_size==bytes&&!memcmp(bitmap,out,bytes));
+ char nt[640];snprintf(nt,sizeof nt,"%s0000000000000000.nct",cacheDir);
+ fail_write=1;memcpy(scratch+32,out,bytes);scratch[32]^=255;CacheStore(en,scratch);fail_write=0;
+ assert(access(nt,F_OK)&&CacheLoad(en)==bitmap&&!memcmp(bitmap,out,bytes));
+ fail_move=1;memcpy(scratch+32,out,bytes);scratch[32]^=255;CacheStore(en,scratch);fail_move=0;
+ assert(access(nt,F_OK)&&CacheLoad(en)==bitmap&&!memcmp(bitmap,out,bytes));
+ change_gen_on_write=1;memcpy(scratch+32,out,bytes);scratch[32]^=255;CacheStore(en,scratch);change_gen_on_write=0;generation--;
+ assert(access(nt,F_OK)&&CacheLoad(en)==bitmap&&!memcmp(bitmap,out,bytes));
+ writefile(nt,"orphan",6);close(dcCacheLease);DCCacheStartup();assert(dcCacheReady&&access(nt,F_OK));
+ uint64_t oldcharge=cacheDiskBytes;cacheDiskBytes=(512ull<<20)-1;memcpy(scratch+32,out,bytes);scratch[32]^=255;CacheStore(en,scratch);
+ assert(access(nt,F_OK)&&CacheLoad(en)==bitmap&&!memcmp(bitmap,out,bytes));cacheDiskBytes=oldcharge;
+ dcCacheReady=0;memcpy(scratch+32,out,bytes);scratch[32]^=255;CacheStore(en,scratch);
+ assert(access(nt,F_OK)&&CacheLoad(en)==bitmap&&!memcmp(bitmap,out,bytes));dcCacheReady=1;
+ printf("normal atomic replacement: short write, failed rename, stale generation, orphan cleanup, quota and no-lease refusal passed\n");
  FILE *nf=fopen(nr,"rb");assert(nf);uint8_t *nb=malloc(bytes+33);assert(nb&&fread(nb,1,bytes+32,nf)==bytes+32);fclose(nf);
  nb[bytes+31]^=1;writefile(nr,nb,bytes+32);assert(!CacheLoad(en));nb[bytes+31]^=1;
  memset(nb+24,0,8);writefile(nr,nb,bytes+32);assert(CacheLoad(en)==bitmap&&!memcmp(bitmap,out,bytes)); // old cache accepted

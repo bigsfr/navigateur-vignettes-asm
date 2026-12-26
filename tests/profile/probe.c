@@ -19,6 +19,7 @@ extern uint32_t generation,scanGen,thumbSize,cacheReady,dcCacheReady,cacheHits,d
 extern uint32_t profileEnabled,visStart,visEnd,paintVisReady,paintVisTotal;
 extern uint64_t profileStats[],profileJobs[],profileViews,profileFirstN,profileFullN;
 extern char cacheDir[];
+extern MS void* TestDiagEntry(void*);
 extern MS void ProfileInit(void),ProfileLog(void),ProfileReset(void),BuildExtHash(void),ProfileJobReset(void*),ProfileAccumulate(void*,unsigned,uint64_t),ProfileCommit(void*,unsigned,uint64_t,uint64_t,uint64_t),ProfileWindowStart(void),ProfilePaint(void);
 extern MS int ProfileFormat(void*),ProfileQuantile(void*,unsigned),TestRoute(const char*);
 extern MS void *TestDecode(void*,unsigned),TestStore(void*);
@@ -109,6 +110,9 @@ int main(int argc,char**argv){
  setvbuf(stdout,NULL,_IONBF,0);assert(argc>=4);generation=scanGen=1;thumbSize=160;qpcFreq=1000000000;hLog=1;
  snprintf(cacheDir,300,"%s/",argv[1]);cacheReady=dcCacheReady=1;
  BuildExtHash();ProfileInit();if(profileEnabled){known();stress();}
+ uint8_t diag[384]={0};strcpy((char*)diag+32,"synthetic.zzz");p32(diag,292,thumbSize);p32(diag,296,generation);
+ assert(!TestDiagEntry(diag)&&g32(diag,348)==3&&g32(diag,368)==19&&g32(diag,356)==0&&g32(diag,360)==0);
+ puts("refusal before dimensions: argument-5 extension and zero dimensions exact");
  uint64_t combined=0;unsigned good=0,bad=0;
  double starts[2];uint8_t *saved[128]={0};size_t lens[128]={0};uint32_t widths[128]={0},heights[128]={0};
  assert(argc-2<128);

@@ -17,6 +17,7 @@ def run():
     s=(R/'main.asm').read_text();b=s.split('\nMakeThumb:',1)[1].split('\n.ydone:',1)[0].split('\n.table:',1)[1]
     a='''bits 64
 default rel
+%define E_ALPHA 300
 global DecodePngNative,DecodePngThumbNative,DecodeJpegNative
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc"
@@ -29,6 +30,9 @@ legacy_resize:
  sub rsp,4352
  mov [rbp-270],rsi
  mov [rbp-278],rdi
+ lea rax,[rbp-800]
+ mov [rbp-88],rax
+ mov dword [rax+E_ALPHA],1
  mov [rbp-8],rcx
  mov [rbp-16],rdx
  mov [rbp-24],r8

@@ -1,6 +1,6 @@
-; Eight owned buffers. Producer never waits for disk or lends GDI handles.
+; 128 bounded owned buffers (33.05 MiB address space; touched pages only). Producer never waits for disk or lends GDI handles.
 ; State 0 free, 1 filling, 2 ready, 3 writer-owned. x86 TSO + locked claims.
-%define CA_SLOTS 8
+%define CA_SLOTS 128
 %define CA_ENTRY 64
 %define CA_SCRATCH 448
 %define CA_STRIDE 270784
@@ -35,10 +35,13 @@ CacheAsyncPush:
     lea r10,[cacheAsyncSlots]
     mov ecx,CA_SLOTS
 .scan:
+    cmp dword [r10],0       ; no locked traffic for already busy slots
+    jne .busy
     xor eax,eax
     mov edx,1
     lock cmpxchg [r10],edx
     je .copy
+.busy:
     add r10,CA_STRIDE
     dec ecx
     jnz .scan
@@ -77,10 +80,13 @@ CacheAsyncTake:
     imul r10,CA_STRIDE
     lea rdx,[cacheAsyncSlots]
     add r10,rdx
+    cmp dword [r10],2       ; claim only ready slots
+    jne .next
     mov eax,2
     mov edx,3
     lock cmpxchg [r10],edx
     je .got
+.next:
     inc r8d
     and r8d,CA_SLOTS-1
     dec ecx
