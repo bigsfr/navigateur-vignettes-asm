@@ -267,16 +267,21 @@ WlReadBits:
 
 ; WlHuffDecode(rsi=code) -> eax symbole ; err pose si tronque/invalide
 WlHuffDecode:
+    mov eax,[rsi+WL_CODE_SINGLE]
+    test eax,eax
+    js .many
+    ret
+.many:
     push rbp
     mov rbp,rsp
     push r12
     push r13
     sub rsp,32
     mov r12,rsi
-    mov eax,[r12+WL_CODE_SINGLE]
-    test eax,eax
-    jns .ret                    ; symbole unique : zero bit consomme
+    cmp qword [rbx-72],10
+    jae .peek10
     call WlRefill
+.peek10:
     mov rax,[rbx-64]
     and eax,1023
     mov eax,[r12+rax*4]         ; entree sym | len<<16

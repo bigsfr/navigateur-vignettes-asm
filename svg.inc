@@ -12,6 +12,7 @@
 ;          +40 scaleDenom (=1) +44 format (='S') +48 outCap
 ;          +56 workNeeded (pose dans tous les cas ou les dims sont connues)
 ;          +64 detail (code raison SVG ci-dessous, 0 si ok)
+;          +88 diag0 (racine/encodage, voir docs/SVG-V84.md : 1..5)
 ;   Retour eax : 1 ok, 0 echec (parse/limite/dims), 2 outCap insuffisant
 ;                (srcW/H et outW/H poses), 3 workSize insuffisant
 ;                (workNeeded pose, reessayer depuis le debut),
@@ -27,7 +28,7 @@
 ;              embarque inconnu (WebP...), corrompue ou trop grande
 ;              (data decodee > 6 Mio, > 4 Mpx, work decodeur > 18 Mio),
 ;            8 use externe/introuvable/cycle/trop profond,
-;            9 element <style> non vide (CSS en feuille),
+;            9 feuille CSS hors du sous-ensemble de classes V84,
 ;            10 historique : animation/script/foreignObject/switch
 ;              sont desormais rendus statiquement (voir Couvert),
 ;              ce detail n'est plus emis,
@@ -118,7 +119,7 @@
 ; que feGaussianBlur (detail 6), filtre imbrique dans un element
 ; deja filtre (6), clip/filter sur enfant de clipPath (6), clip
 ; objectBoundingBox sur conteneur sans bbox (6), use externe,
-; <style> non vide.
+; feuilles de style hors du sous-ensemble V84 (voir docs/SVG-V84.md).
 ; Approximations assumees : texte sans hinting ni kerning, une seule
 ; famille (sans), anchor par premier run du chunk, letter-spacing et
 ; textLength ignores, jointure dash aux coutures de sous-chemin
@@ -167,7 +168,7 @@
 %define SVG_MAX_SUB2   16384
 %define SVG_MAX_DEPTH  63
 %define SVG_MAX_IDS    1024
-%define SVG_SLOT_SIZE  1136
+%define SVG_SLOT_SIZE  1152
 %define SVG_IMG_DATA_CAP 6291456
 %define SVG_IMG_PIX_CAP 16777216
 %define SVG_IMG_WORK_CAP 18874368
@@ -329,6 +330,13 @@
 %define CTX_GRADFX   1960
 %define CTX_GRADFY   1968
 %define CTX_GRADFDEN 1976
+%define CTX_CSSTAB84  2016
+%define CTX_CSSNDECL84 2024
+%define CTX_CSSREADY84 2032
+%define CTX_CSSBAD84 2040
+%define CTX_CSSNSHEET84 2048
+%define CTX_CSSSHEET84 2056 ; 16 qwords
+%define CTX_ROOTNSBAD84 2184
 %define CTX_PATRECT 1984 ; normalized x0,y0,x1,y1
 
 ; etat graphique (pile d'etats dans work, 256 o par niveau)
@@ -440,6 +448,7 @@
 %define SL_PATUNITS 68
 %define SL_PATCONTENT 69
 %define SL_PATTR 70
+%define SL_CLASS84 71
 
 section .data
 align 8
@@ -716,6 +725,7 @@ svg_attr_table:
     dq svg_s_patunits, SL_PATUNITS
     dq svg_s_patcontent, SL_PATCONTENT
     dq svg_s_pattr, SL_PATTR
+    dq svg_css_class84, SL_CLASS84
     dq 0,0
 ; table slots de presentation a appliquer : (slot, nom canonique)
 ; color d'abord (currentColor du meme element), transform avant style
@@ -14409,6 +14419,722 @@ SvgAssignSlot:
     pop rbp
     ret
 
+; CSS V84: an explicitly limited local class cascade. Collection/validation
+; precedes painting, including sheets that follow the matching geometry.
+; No imports, URLs, external CSS, scripts or delegated rendering.
+section .data
+svg_css_class84 db 'class',0
+svg_css_nz84 db 'nonzero',0
+svg_namespace84 db 'http://www.w3.org/2000/svg'
+svg_htmlns84 db 'http://www.w3.org/1999/xhtml'
+align 8
+svg_css_props84:
+    dq svg_s_fill, SL_FILL, 0
+    dq svg_s_stroke, SL_STROKE, 0
+    dq svg_s_op, SL_OP, 1
+    dq svg_s_fop, SL_FOP, 1
+    dq svg_s_sop, SL_SOP, 1
+    dq svg_s_sw, SL_SW, 1
+    dq svg_s_rule, SL_RULE, 2
+    dq svg_s_cliprule, SL_CLIPRULE, 2
+    dq svg_s_stopcolor, SL_STOPCOLOR, 0
+    dq svg_s_stopop, SL_STOPOP, 1
+    dq svg_s_cap, SL_CAP, 3
+    dq svg_s_join, SL_JOIN, 4
+    dq 0,0,0
+section .text
+
+ ; rcx=attribute name, rdx=len, r8=URI, r9=len. Match the root QName's
+; *own* binding (default namespace for an unprefixed root, otherwise the
+; prefix declared on the root). No declaration remains accepted for legacy SVG.
+SvgCheckRootNamespace84:
+    cmp rdx,5
+    jb .done
+    cmp dword [rcx],'xmln'
+    jne .done
+    cmp byte [rcx+4],'s'
+    jne .done
+    mov r10,[rbx+CTX_TAGPOS]
+    add r10,[rbx+CTX_BUF]
+    inc r10
+    mov r11,[rbx+CTX_NAMEPTR]
+    sub r11,r10
+    jnz .prefixed
+    cmp rdx,5
+    jne .done
+    jmp .uri
+.prefixed:
+    lea rax,[r11+5]
+    cmp rax,rdx
+    jne .done
+    cmp byte [rcx+5],':'
+    jne .done
+    dec r11                  ; root prefix length without colon
+    add rcx,6
+    xor eax,eax
+.pref:
+    cmp rax,r11
+    jae .uri
+    mov dl,[r10+rax]
+    cmp dl,[rcx+rax]
+    jne .done
+    inc rax
+    jmp .pref
+.uri:
+    test r9,r9
+    jz .done
+    lea r10,[svg_namespace84]
+    mov r11d,svg_htmlns84-svg_namespace84
+    cmp r9,r11
+    jne .htmluri
+    xor eax,eax
+.match:
+    mov dl,[r8+rax]
+    cmp dl,[r10+rax]
+    jne .htmluri
+    inc rax
+    cmp rax,r11
+    jb .match
+    ret
+.htmluri:
+    mov ecx,2
+    cmp r9,28
+    jne .bad
+    lea r10,[svg_htmlns84]
+    xor eax,eax
+.xhtml:
+    mov dl,[r8+rax]
+    cmp dl,[r10+rax]
+    jne .bad
+    inc eax
+    cmp eax,28
+    jb .xhtml
+    mov ecx,5
+.bad:
+    mov [rbx+CTX_ROOTNSBAD84],ecx
+.done:
+    ret
+
+; XML/CSS ASCII whitespace (no escapes). rbX and all nonvolatiles preserved.
+; rcx=cursor, rdx=end; returns rcx.
+SvgCssWhitespace84:
+    cmp rcx,rdx
+    jae .done
+    movzx eax,byte [rcx]
+    cmp al,32
+    je .more
+    cmp al,9
+    je .more
+    cmp al,10
+    je .more
+    cmp al,13
+    jne .done
+.more:
+    inc rcx
+    jmp SvgCssWhitespace84
+.done:
+    ret
+
+; Sheet text only: allow /* ... */ between tokens, not inside values.
+; CF=1 for unclosed comments, never searches beyond end.
+SvgCssSkip84:
+    sub rsp,40
+    call SvgCssWhitespace84
+    add rsp,40
+    lea rax,[rcx+2]
+    cmp rax,rdx
+    ja .ok
+    cmp word [rcx],0x2a2f
+    jne .ok
+    add rcx,2
+.seek:
+    lea rax,[rcx+2]
+    cmp rax,rdx
+    ja .bad
+    cmp word [rcx],0x2f2a
+    je .next
+    inc rcx
+    jmp .seek
+.next:
+    add rcx,2
+    jmp SvgCssSkip84
+.ok:
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; ASCII class identifiers and property names. rcx advances, eax=len (0/fail).
+SvgCssIdent84:
+    mov r10,rcx
+    cmp rcx,rdx
+    jae .no
+    movzx eax,byte [rcx]
+    cmp al,'_'
+    je .inc
+    or al,32
+    sub al,'a'
+    cmp al,25
+    ja .no
+.inc:
+    inc rcx
+    cmp rcx,rdx
+    jae .done
+    movzx eax,byte [rcx]
+    cmp al,'_'
+    je .inc
+    cmp al,'-'
+    je .inc
+    mov r11d,eax
+    sub al,'0'
+    cmp al,9
+    jbe .inc
+    mov eax,r11d
+    or al,32
+    sub al,'a'
+    cmp al,25
+    jbe .inc
+.done:
+    mov rax,rcx
+    sub rax,r10
+    cmp rax,63
+    ja .no
+    ret
+.no:
+    xor eax,eax
+    ret
+
+; Read style collected only directly below svg or a direct child defs.
+; Returns eax=1 on complete supported sheet, 0 otherwise. 64KiB body,
+; max 16 sheets and 128 total declarations, 32 bytes/declaration.
+SvgCssCollectSheet84:
+    push rbp
+    mov rbp,rsp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,256
+    mov rax,[rbx+CTX_CSSNSHEET84]
+    cmp rax,16
+    jae .no
+    mov r12,[rbx+CTX_BUF]
+    mov r13,[rbx+CTX_POS]
+    add r13,r12      ; first byte after >
+    mov r14,[rbx+CTX_LEN]
+    add r14,r12      ; file end
+    mov rcx,r13
+    lea rdx,[r13+65536]
+    cmp rdx,r14
+    cmova rdx,r14
+    call SvgCssWhitespace84
+    lea rax,[rcx+8]
+    cmp rax,rdx
+    ja .checkheader
+    cmp dword [rcx],'</st'
+    jne .checkheader
+    cmp dword [rcx+4],'yle>'
+    je .done                   ; empty sheet, metadata cannot affect pixels
+.checkheader:
+    mov rcx,[rbx+CTX_TAGPOS]
+    lea rax,[r12+rcx+512]
+    cmp r13,rax
+    ja .no
+    lea rcx,[r12+rcx+1]
+    cmp rcx,[rbx+CTX_NAMEPTR]
+    jne .no          ; no implicit interpretation of foreign prefixes
+    add rcx,5         ; opening literal style checked by caller
+    lea rdx,[r13-1]
+    call SvgCssWhitespace84
+    cmp rcx,rdx
+    je .headerok
+    lea rax,[rcx+4]
+    cmp rax,rdx
+    ja .no
+    cmp dword [rcx],'type'
+    jne .no
+    add rcx,4
+    call SvgCssWhitespace84
+    cmp rcx,rdx
+    jae .no
+    cmp byte [rcx],'='
+    jne .no
+    inc rcx
+    call SvgCssWhitespace84
+    lea rax,[rcx+10]
+    cmp rax,rdx
+    ja .no
+    mov al,[rcx]
+    cmp al,39
+    je .qtype
+    cmp al,34
+    jne .no
+.qtype:
+    cmp [rcx+9],al
+    jne .no
+    cmp dword [rcx+1],'text'
+    jne .no
+    cmp dword [rcx+5],'/css'
+    jne .no
+    add rcx,10
+    call SvgCssWhitespace84
+    cmp rcx,rdx
+    jne .no
+.headerok:
+    ; Preserve body start for a size cap inclusive of leading whitespace.
+    lea r15,[r13+65536]
+    cmp r15,r14
+    cmova r15,r14
+    mov rcx,r13
+    mov rdx,r15
+    call SvgCssWhitespace84
+    mov r12,rcx
+    lea rax,[rcx+9]
+    cmp rax,r15
+    ja .plain
+    cmp dword [rcx],'<![C'
+    jne .plain
+    cmp dword [rcx+4],'DATA'
+    jne .plain
+    cmp byte [rcx+8],'['
+    jne .plain
+    add r12,9
+    mov r13,r12
+.cdataseek:
+    lea rax,[r13+3]
+    cmp rax,r15
+    ja .no
+    cmp word [r13],']]'
+    jne .cdnext
+    cmp byte [r13+2],'>'
+    je .cdfound
+.cdnext:
+    inc r13
+    jmp .cdataseek
+.cdfound:
+    lea rcx,[r13+3]
+    mov rdx,r15
+    call SvgCssWhitespace84
+    jmp .closecheck
+.plain:
+    mov r13,r12
+.seek:
+    cmp r13,r15
+    jae .no
+    cmp byte [r13],'<'
+    je .found
+    inc r13
+    jmp .seek
+.found:
+    mov rcx,r13
+.closecheck:
+    lea rax,[rcx+7]
+    cmp rax,r14
+    ja .no
+    cmp dword [rcx],'</st'
+    jne .no
+    cmp word [rcx+4],'yl'
+    jne .no
+    cmp byte [rcx+6],'e'
+    jne .no
+    add rcx,7
+    mov rdx,r14
+    call SvgCssWhitespace84
+    cmp rcx,rdx
+    jae .no
+    cmp byte [rcx],'>'
+    jne .no
+    ; r12/r13 exact CSS byte span.
+    mov rdx,r13
+    sub rdx,r12
+    lea rdx,[rdx*2+32]
+    call SvgBudgetCharge
+    test eax,eax
+    jz .no
+.rule:
+    mov rcx,r12
+    mov rdx,r13
+    call SvgCssSkip84
+    jc .no
+    mov r12,rcx
+    cmp r12,r13
+    jae .done
+    mov qword [rbp-80],0      ; comma-separated list (up to 8 class selectors)
+.selector:
+    cmp byte [r12],'.'
+    jne .no
+    cmp qword [rbp-80],8
+    jae .no
+    inc r12
+    mov [rbp-40],r12          ; exact selector (case sensitive)
+    mov rcx,r12
+    mov rdx,r13
+    call SvgCssIdent84
+    test eax,eax
+    jz .no
+    mov r11,[rbp-80]
+    shl r11,4
+    mov r10,[rbp-40]
+    mov [rbp+r11-240],r10
+    mov [rbp+r11-232],rax
+    inc qword [rbp-80]
+    call SvgCssSkip84
+    jc .no
+    cmp rcx,r13
+    jae .no
+    cmp byte [rcx],','
+    jne .openrule
+    inc rcx
+    call SvgCssSkip84
+    jc .no
+    cmp rcx,r13
+    jae .no
+    mov r12,rcx
+    jmp .selector
+.openrule:
+    cmp byte [rcx],'{'
+    jne .no
+    lea r12,[rcx+1]
+.decl:
+    mov rcx,r12
+    mov rdx,r13
+    call SvgCssSkip84
+    jc .no
+    cmp rcx,r13
+    jae .no
+    mov r12,rcx
+    cmp byte [r12],'}'
+    je .nextrule
+    cmp byte [r12],';'
+    je .nextdecl
+    mov r14,r12
+    call SvgCssIdent84
+    test eax,eax
+    jz .no
+    mov r12,rcx
+    mov [rbp-56],rax
+    ; The supported renderer/reference common subset uses lowercase names.
+    xor ecx,ecx
+.lowerprop:
+    cmp rcx,rax
+    jae .lowerok
+    mov dl,[r14+rcx]
+    sub dl,'A'
+    cmp dl,25
+    jbe .no
+    inc ecx
+    jmp .lowerprop
+.lowerok:
+    lea r15,[svg_css_props84]
+.prop:
+    mov r8,[r15]
+    test r8,r8
+    jz .no
+    mov rcx,r14
+    mov rdx,[rbp-56]
+    call SvgStrEqCI
+    test eax,eax
+    jnz .propok
+    add r15,24
+    jmp .prop
+.propok:
+    mov rcx,r12
+    mov rdx,r13
+    call SvgCssSkip84
+    jc .no
+    cmp rcx,r13
+    jae .no
+    cmp byte [rcx],':'
+    jne .no
+    inc rcx
+    call SvgCssSkip84
+    jc .no
+    mov r14,rcx
+    ; Values are deliberately strict single tokens, max 32 bytes.
+    ; No parentheses, escapes, imports, "!important" or entity references.
+.val:
+    cmp rcx,r13
+    jae .no
+    movzx eax,byte [rcx]
+    cmp al,';'
+    je .valend
+    cmp al,'}'
+    je .valend
+    cmp al,32
+    jbe .valend
+    cmp al,'/'
+    je .valend
+    cmp al,'#'
+    je .valnext
+    cmp al,'.'
+    je .valnext
+    mov edx,eax
+    sub al,'0'
+    cmp al,9
+    jbe .valnext
+    mov eax,edx
+    or al,32
+    sub al,'a'
+    cmp al,25
+    ja .no
+.valnext:
+    inc rcx
+    jmp .val
+.valend:
+    mov r12,rcx
+    mov rax,rcx
+    sub rax,r14
+    test rax,rax
+    jz .no
+    cmp rax,32
+    ja .no
+    mov [rbp-64],rax
+    mov rcx,r14
+    mov rdx,rax
+    cmp qword [r15+16],1
+    je .number
+    cmp qword [r15+16],2
+    je .fillrule
+    cmp qword [r15+16],3
+    je .capword
+    cmp qword [r15+16],4
+    je .joinword
+    call SvgParseColor
+    test eax,eax
+    jnz .no
+    cmp qword [rbx+CTX_COLKIND],1   ; none / plain colour
+    ja .no
+    jmp .store
+.capword:
+    lea r8,[svg_s_square]
+    call SvgStrEqCI
+    test eax,eax
+    jnz .store
+    mov rcx,r14
+    mov rdx,[rbp-64]
+    lea r8,[svg_s_butt]
+    jmp .orround
+.joinword:
+    lea r8,[svg_s_miter]
+    call SvgStrEqCI
+    test eax,eax
+    jnz .store
+    mov rcx,r14
+    mov rdx,[rbp-64]
+    lea r8,[svg_s_bevel]
+.orround:
+    call SvgStrEqCI
+    test eax,eax
+    jnz .store
+    mov rcx,r14
+    mov rdx,[rbp-64]
+    lea r8,[svg_s_round]
+    call SvgStrEqCI
+    test eax,eax
+    jz .no
+    jmp .store
+.fillrule:
+    lea r8,[svg_s_evenodd]
+    call SvgStrEqCI
+    test eax,eax
+    jnz .store
+    mov rcx,r14
+    mov rdx,[rbp-64]
+    lea r8,[svg_css_nz84]
+    call SvgStrEqCI
+    test eax,eax
+    jz .no
+    jmp .store
+.number:
+    ; unsigned decimal, optionally a decimal point. No units/percent.
+    xor r8d,r8d         ; digits
+    xor r9d,r9d         ; dots
+.numloop:
+    cmp rcx,r12
+    jae .numdone
+    movzx eax,byte [rcx]
+    inc rcx
+    cmp al,'.'
+    jne .numdigit
+    inc r9d
+    cmp r9d,1
+    ja .no
+    jmp .numloop
+.numdigit:
+    sub al,'0'
+    cmp al,9
+    ja .no
+    inc r8d
+    jmp .numloop
+.numdone:
+    test r8d,r8d
+    jz .no
+.store:
+    xor r8d,r8d
+.storeeach:
+    cmp r8,[rbp-80]
+    jae .stored
+    mov rax,[rbx+CTX_CSSNDECL84]
+    cmp rax,128
+    jae .no
+    shl rax,5
+    add rax,[rbx+CTX_CSSTAB84]
+    mov rcx,r8
+    shl rcx,4
+    mov rdx,[rbp+rcx-240]
+    mov [rax],rdx
+    mov ecx,[rbp+rcx-232]
+    mov [rax+8],ecx
+    mov ecx,[r15+8]
+    mov [rax+12],ecx
+    mov [rax+16],r14
+    mov rcx,[rbp-64]
+    mov [rax+24],rcx
+    inc qword [rbx+CTX_CSSNDECL84]
+    inc r8d
+    jmp .storeeach
+.stored:
+    mov rcx,r12
+    mov rdx,r13
+    call SvgCssSkip84
+    jc .no
+    cmp rcx,r13
+    jae .no
+    mov r12,rcx
+    cmp byte [rcx],'}'
+    je .nextrule
+    cmp byte [rcx],';'
+    jne .no
+.nextdecl:
+    inc r12
+    jmp .decl
+.nextrule:
+    inc r12
+    jmp .rule
+.done:
+    mov rax,[rbx+CTX_CSSNSHEET84]
+    mov rcx,[rbx+CTX_TAGPOS]
+    mov [rbx+CTX_CSSSHEET84+rax*8],rcx
+    inc qword [rbx+CTX_CSSNSHEET84]
+    mov eax,1
+    jmp .out
+.no:
+    xor eax,eax
+.out:
+    add rsp,256
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    ret
+
+; Applying matching records in stylesheet order implements equal specificity;
+; matching tokens must have equal bytes/length (neither prefix nor substring).
+; Inline styles are evaluated later by the existing renderer.
+SvgCssApply84:
+    push rbp
+    mov rbp,rsp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,64
+    mov r12,[rbx+CTX_CURSLOTS]
+    test r12,r12
+    jz .ok
+    mov r13,[r12+SL_CLASS84*16]
+    test r13,r13
+    jz .ok
+    mov rdx,[rbx+CTX_CSSNDECL84]
+    test rdx,rdx
+    jz .ok                ; unstyled class metadata never affects historical SVG
+    mov r14,[r12+SL_CLASS84*16+8]
+    cmp r14,512
+    ja .unsupported
+    lea rax,[r14+24]
+    imul rdx,rax
+    call SvgBudgetCharge
+    test eax,eax
+    jz .out
+    ; XML entity substitution in class names is not implemented.
+    xor ecx,ecx
+.ent:
+    cmp rcx,r14
+    jae .start
+    cmp byte [r13+rcx],'&'
+    je .unsupported
+    inc rcx
+    jmp .ent
+.start:
+    mov r15,[rbx+CTX_CSSTAB84]
+    mov rax,[rbx+CTX_CSSNDECL84]
+    shl rax,5
+    add rax,r15
+    mov [rbp-40],rax
+.decl:
+    cmp r15,[rbp-40]
+    jae .ok
+    xor ecx,ecx
+.token:
+    cmp rcx,r14
+    jae .advance
+    cmp byte [r13+rcx],32
+    ja .word
+    inc rcx
+    jmp .token
+.word:
+    mov r8,rcx
+.endword:
+    inc rcx
+    cmp rcx,r14
+    jae .match
+    cmp byte [r13+rcx],32
+    ja .endword
+.match:
+    mov rax,rcx
+    sub rax,r8
+    cmp eax,[r15+8]
+    jne .token
+    lea r8,[r13+r8]
+    mov r9,[r15]
+    xor edx,edx
+.cmp:
+    cmp rdx,rax
+    jae .apply
+    mov r10b,[r8+rdx]
+    cmp r10b,[r9+rdx]
+    jne .token
+    inc rdx
+    jmp .cmp
+.apply:
+    mov eax,[r15+12]
+    shl eax,4
+    mov rdx,[r15+16]
+    mov [r12+rax],rdx
+    mov rdx,[r15+24]
+    mov [r12+rax+8],rdx
+.advance:
+    add r15,32
+    jmp .decl
+.ok:
+    mov eax,1
+    jmp .out
+.unsupported:
+    mov eax,4
+    mov edx,9
+    call SvgSetErr
+    xor eax,eax
+.out:
+    add rsp,64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    ret
+
 ; SvgClearSlots : rcx=ptr slots
 SvgClearSlots:
     xor eax,eax
@@ -14671,6 +15397,18 @@ SvgParseTag:
 .qdone:
     inc qword [rbp-48]         ; guillemet fermant
 .assign:
+    ; Validate only the explicit namespace binding of the root QName.
+    ; Unknown metadata and unrelated xmlns:prefix declarations remain inert.
+    lea rax,[rbx+CTX_ROOTSLOTS]
+    cmp [rbx+CTX_CURSLOTS],rax
+    jne .assignedns84
+    mov rcx,[rbx+CTX_BUF]
+    add rcx,[rbp-56]
+    mov rdx,[rbp-64]
+    mov r8,[rbp-80]
+    mov r9,[rbp-88]
+    call SvgCheckRootNamespace84
+.assignedns84:
     ; nom local (apres ':')
     mov rcx,[rbx+CTX_BUF]
     add rcx,[rbp-56]
@@ -14690,14 +15428,22 @@ SvgParseTag:
     jne .parseerr
     mov qword [rbx+CTX_SELFCLOSE],1
     lea rax,[rax+1]
-    mov [rbx+CTX_POS],rax
-    xor eax,eax
-    jmp .out
+    jmp .startcomplete
 .tagdone:
     mov rax,[rbp-48]
     inc rax
+.startcomplete:
     mov [rbx+CTX_POS],rax
+    cmp qword [rbx+CTX_CSSREADY84],0
+    je .startok
+    call SvgCssApply84
+    test eax,eax
+    jz .csserr
+.startok:
     xor eax,eax
+    jmp .out
+.csserr:
+    mov eax,2
     jmp .out
 .endtag:
     mov qword [rbx+CTX_ENDTAG],1
@@ -17241,6 +17987,16 @@ SvgRenderElement:
 .style:
     test r14,r14
     jnz .popdone
+    xor ecx,ecx
+    mov rdx,[rbx+CTX_TAGPOS]
+.csssheet84:
+    cmp rcx,[rbx+CTX_CSSNSHEET84]
+    jae .oldstyle84
+    cmp rdx,[rbx+CTX_CSSSHEET84+rcx*8]
+    je .styleempty
+    inc rcx
+    jmp .csssheet84
+.oldstyle84:
     ; contenu non blanc avant '<' -> CSS non supporte
     mov rax,[rbx+CTX_POS]
 .styleloop:
@@ -17469,6 +18225,8 @@ SvgCollectIds:
     mov [rbp-48],rax
     mov qword [rbx+CTX_POS],0
     mov qword [rbx+CTX_NIDS],0
+    mov qword [rbp-64],0        ; XML nesting level
+    mov qword [rbp-72],0        ; inside direct root defs
 .loop:
     mov edx,4096
     call SvgBudgetCharge
@@ -17492,7 +18250,58 @@ SvgCollectIds:
     cmp eax,0
     jne .loopcheck
     cmp qword [rbx+CTX_ENDTAG],0
+    je .open84
+    cmp qword [rbp-64],0
+    je .done
+    dec qword [rbp-64]
+    cmp qword [rbp-64],2
+    jae .loop
+    mov qword [rbp-72],0
+    cmp qword [rbp-64],0
     jne .loop
+    jmp .done                   ; ignore markup beyond the SVG root
+.open84:
+    mov rax,[rbp-64]
+    cmp qword [rbx+CTX_SELFCLOSE],0
+    jne .id84
+    inc qword [rbp-64]
+    cmp rax,1
+    je .direct84
+    cmp rax,2
+    jne .id84
+    cmp qword [rbp-72],1
+    jne .id84
+    jmp .maybe84
+.direct84:
+    cmp qword [rbx+CTX_NAMELEN],4
+    jne .maybe84
+    mov rcx,[rbx+CTX_NAMEPTR]
+    cmp dword [rcx],'defs'
+    jne .id84
+    mov rdx,[rbx+CTX_TAGPOS]
+    add rdx,[rbx+CTX_BUF]
+    inc rdx
+    cmp rcx,rdx
+    jne .id84
+    mov qword [rbp-72],1
+    jmp .id84
+.maybe84:
+    cmp qword [rbx+CTX_NAMELEN],5
+    jne .id84
+    mov rcx,[rbx+CTX_NAMEPTR]
+    cmp dword [rcx],'styl'
+    jne .id84
+    cmp byte [rcx+4],'e'
+    jne .id84
+    call SvgCssCollectSheet84
+    test eax,eax
+    jnz .id84
+    mov qword [rbx+CTX_CSSBAD84],9
+    cmp qword [rbx+CTX_ERRDET],33
+    jne .done
+    mov qword [rbx+CTX_CSSBAD84],33
+    jmp .done
+.id84:
     cmp qword [rbx+CTX_NIDS],SVG_MAX_IDS
     jae .loop
     mov eax,SL_ID
@@ -17568,7 +18377,416 @@ SvgRegionAssign:
     ret
 
 ; DecodeSvgNative(rcx=buf, rdx=len, r8d=thumbSize, r9=info) -> eax
+; UTF-16 BOM route, the ordinary UTF-8 path is allocation/copy-free.
+; Input, UTF-8 output and scratch are all bounded. Input is never changed.
 DecodeSvgNative:
+    test rcx,rcx
+    jz DecodeSvgUtf8Native
+    test r9,r9
+    jz DecodeSvgUtf8Native
+    cmp rdx,2
+    jb DecodeSvgUtf8Native
+    movzx eax,word [rcx]
+    cmp ax,0xfeff
+    je SvgUtf16Native84
+    cmp ax,0xfffe
+    jne DecodeSvgUtf8Native
+
+SvgUtf16Native84:
+    push rbp
+    mov rbp,rsp
+    sub rsp,112
+    mov [rbp-8],r9
+    mov [rbp-16],r8
+    mov [rbp-24],rdx
+    lea r10,[rcx+2]
+    mov [rbp-32],r10
+    lea r10,[rcx+rdx]
+    mov [rbp-40],r10
+    xor r8d,r8d
+    cmp word [rcx],0xfffe
+    sete r8b
+    mov [rbp-48],r8
+    mov qword [r9+0],0
+    mov qword [r9+8],0
+    mov dword [r9+40],1
+    mov dword [r9+44],'S'
+    mov qword [r9+56],0
+    mov dword [r9+64],0
+    mov dword [r9+88],0
+    cmp rdx,SVG_MAX_FILE
+    ja .large
+    test dl,1
+    jnz .encoding
+    mov rcx,r9
+    call BudgetInit
+    mov rdx,[rbp-24]
+    shl rdx,2
+    call BudgetCharge
+    test eax,eax
+    jz .budget
+    mov rcx,[rbp-32]
+    mov rdx,[rbp-40]
+    mov r8,[rbp-48]
+    xor r9d,r9d
+    call SvgUtf16Pass84
+    test rax,rax
+    js .encoding
+    cmp rax,SVG_MAX_FILE
+    ja .large
+    test rax,rax
+    jz .encoding
+    mov [rbp-56],rax
+    add rax,63
+    and rax,-64
+    mov [rbp-64],rax
+    mov r10,[rbp-8]
+    mov rcx,[r10+24]
+    mov [rbp-72],rcx
+    mov rdx,[r10+32]
+    mov [rbp-80],rdx
+    test rcx,rcx
+    jz .small
+    cmp rdx,rax
+    jb .small
+    mov r9,rcx
+    mov rcx,[rbp-32]
+    mov rdx,[rbp-40]
+    mov r8,[rbp-48]
+    call SvgUtf16Pass84
+    cmp rax,[rbp-56]
+    jne .encoding
+    mov rcx,[rbp-72]
+    mov rdx,[rbp-56]
+    mov r8,[rbp-48]
+    call SvgUtf16Decl84
+    test eax,eax
+    jz .encoding
+    mov r9,[rbp-8]
+    mov rcx,[rbp-72]
+    mov rdx,[rbp-64]
+    lea rax,[rcx+rdx]
+    mov [r9+24],rax
+    mov rax,[rbp-80]
+    sub rax,rdx
+    mov [r9+32],rax
+    mov rdx,[rbp-56]
+    mov r8,[rbp-16]
+    call DecodeSvgUtf8Native
+    mov r10,[rbp-8]
+    mov rcx,[rbp-72]
+    mov [r10+24],rcx
+    mov rcx,[rbp-80]
+    mov [r10+32],rcx
+    mov rcx,[rbp-64]
+    add [r10+56],rcx
+    leave
+    ret
+.small:
+    mov [r10+56],rax
+    mov eax,3
+    leave
+    ret
+.large:
+    mov r9,[rbp-8]
+    mov dword [r9+64],3
+    xor eax,eax
+    leave
+    ret
+.encoding:
+    mov r9,[rbp-8]
+    mov dword [r9+64],1
+    mov dword [r9+88],4
+    xor eax,eax
+    leave
+    ret
+.budget:
+    mov r9,[rbp-8]
+    mov dword [r9+64],33
+    xor eax,eax
+    leave
+    ret
+
+; rcx=aligned or unaligned UTF-16 byte pointer, rdx=end exclusive,
+; r8d=big endian, r9=output or NULL for exact count. BOM removed by caller.
+; Reject XML 1.0-invalid control chars, orphan surrogates, FFFE/FFFF.
+; Caller owns the stable input buffer across both passes.
+SvgUtf16Pass84:
+    push rbx
+    push rsi
+    xor ebx,ebx
+.loop:
+    cmp rcx,rdx
+    jae .done
+    movzx eax,word [rcx]
+    add rcx,2
+    test r8d,r8d
+    jz .native
+    xchg al,ah
+.native:
+    cmp eax,0x20
+    jae .print
+    cmp eax,9
+    je .one
+    cmp eax,10
+    je .one
+    cmp eax,13
+    jne .invalid
+.one:
+    test r9,r9
+    jz .onecount
+    mov [r9+rbx],al
+.onecount:
+    inc ebx
+    jmp .loop
+.print:
+    cmp eax,0x80
+    jb .one
+    cmp eax,0x800
+    jb .two
+    cmp eax,0xd800
+    jb .three
+    cmp eax,0xe000
+    jae .highbmp
+    cmp eax,0xdc00
+    jae .invalid
+    cmp rcx,rdx
+    jae .invalid
+    movzx r10d,word [rcx]
+    add rcx,2
+    test r8d,r8d
+    jz .low
+    ror r10w,8
+.low:
+    sub r10d,0xdc00
+    cmp r10d,1023
+    ja .invalid
+    sub eax,0xd800
+    shl eax,10
+    lea eax,[rax+r10+0x10000]
+    test r9,r9
+    jz .fourcount
+    mov esi,eax
+    shr esi,18
+    or esi,0xf0
+    mov [r9+rbx],sil
+    mov esi,eax
+    shr esi,12
+    and esi,63
+    or esi,128
+    mov [r9+rbx+1],sil
+    mov esi,eax
+    shr esi,6
+    and esi,63
+    or esi,128
+    mov [r9+rbx+2],sil
+    and eax,63
+    or eax,128
+    mov [r9+rbx+3],al
+.fourcount:
+    add ebx,4
+    jmp .loop
+.highbmp:
+    cmp eax,0xfffe
+    jae .invalid
+.three:
+    test r9,r9
+    jz .threecount
+    mov esi,eax
+    shr esi,12
+    or esi,0xe0
+    mov [r9+rbx],sil
+    mov esi,eax
+    shr esi,6
+    and esi,63
+    or esi,128
+    mov [r9+rbx+1],sil
+    and eax,63
+    or eax,128
+    mov [r9+rbx+2],al
+.threecount:
+    add ebx,3
+    jmp .loop
+.two:
+    test r9,r9
+    jz .twocount
+    mov esi,eax
+    shr esi,6
+    or esi,0xc0
+    mov [r9+rbx],sil
+    and eax,63
+    or eax,128
+    mov [r9+rbx+1],al
+.twocount:
+    add ebx,2
+    jmp .loop
+.invalid:
+    mov rax,-1
+    jmp .out
+.done:
+    mov eax,ebx
+.out:
+    pop rsi
+    pop rbx
+    ret
+
+; Optional XML declaration on a BOM-marked UTF-16 document. Accept no
+; encoding or an encoding that agrees with the BOM. No charset guessing.
+; rcx=UTF-8 converted buffer, rdx=length, r8d=BE flag. Does not read
+; usefully past the declaration; bounded first 512 bytes.
+SvgUtf16Decl84:
+    cmp rdx,6
+    jb .ok
+    cmp dword [rcx],'<?xm'
+    jne .ok
+    cmp byte [rcx+4],'l'
+    jne .ok
+    mov al,[rcx+5]
+    cmp al,32
+    je .decl
+    cmp al,9
+    je .decl
+    cmp al,10
+    je .decl
+    cmp al,13
+    jne .ok
+.decl:
+    cmp rdx,512
+    jbe .bounded
+    mov edx,512
+.bounded:
+    add rdx,rcx
+    add rcx,5
+    xor r9d,r9d         ; encoding seen?
+.next:
+    cmp rcx,rdx
+    jae .bad
+    mov al,[rcx]
+    cmp al,32
+    je .ws
+    cmp al,9
+    je .ws
+    cmp al,10
+    je .ws
+    cmp al,13
+    je .ws
+    cmp al,'?'
+    je .enddecl
+    mov r10,rcx
+.name:
+    cmp rcx,rdx
+    jae .bad
+    mov al,[rcx]
+    or al,32
+    sub al,'a'
+    cmp al,25
+    ja .nameend
+    inc rcx
+    jmp .name
+.nameend:
+    cmp rcx,r10
+    je .bad
+    xor r11d,r11d
+    mov rax,rcx
+    sub rax,r10
+    cmp rax,8
+    jne .equal
+    cmp dword [r10],'enco'
+    jne .equal
+    cmp dword [r10+4],'ding'
+    jne .equal
+    test r9d,r9d
+    jnz .bad
+    mov r11d,1
+    mov r9d,1
+.equal:
+    cmp rcx,rdx
+    jae .bad
+    mov al,[rcx]
+    inc rcx
+    cmp al,'='
+    je .quote
+    cmp al,32
+    je .equal
+    cmp al,9
+    je .equal
+    cmp al,10
+    je .equal
+    cmp al,13
+    je .equal
+    jmp .bad
+.quote:
+    cmp rcx,rdx
+    jae .bad
+    mov al,[rcx]
+    inc rcx
+    cmp al,32
+    je .quote
+    cmp al,9
+    je .quote
+    cmp al,10
+    je .quote
+    cmp al,13
+    je .quote
+    cmp al,39
+    je .value
+    cmp al,34
+    jne .bad
+.value:
+    mov r10,rcx
+.seek:
+    cmp rcx,rdx
+    jae .bad
+    cmp al,[rcx]
+    je .valueend
+    inc rcx
+    jmp .seek
+.valueend:
+    inc rcx
+    test r11d,r11d
+    jz .next
+    mov rax,rcx
+    sub rax,r10
+    dec rax
+    cmp eax,6
+    je .utf
+    cmp eax,8
+    jne .bad
+    movzx r11d,word [r10+6]
+    or r11d,0x2020
+    test r8d,r8d
+    jz .le
+    cmp r11d,'be'
+    jne .bad
+    jmp .utf
+.le:
+    cmp r11d,'le'
+    jne .bad
+.utf:
+    mov eax,[r10]
+    or eax,0x00202020
+    cmp eax,'utf-'
+    jne .bad
+    cmp word [r10+4],'16'
+    jne .bad
+    jmp .next
+.ws:
+    inc rcx
+    jmp .next
+.enddecl:
+    inc rcx
+    cmp rcx,rdx
+    jae .bad
+    cmp byte [rcx],'>'
+    jne .bad
+.ok:
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
+    ret
+
+DecodeSvgUtf8Native:
     test r9,r9
     jz .nullinfo
     test rcx,rcx
@@ -17637,6 +18855,7 @@ DecodeSvgNative:
     mov dword [rax+44],'S'
     mov qword [rax+56],0
     mov dword [rax+64],0
+    mov dword [rax+88],0
     cmp qword [rbx+CTX_LEN],SVG_MAX_FILE
     ja .toolarge
     cmp qword [rbx+CTX_LEN],5
@@ -17678,11 +18897,60 @@ DecodeSvgNative:
     lea r8,[svg_s_svg]
     call SvgStrEqCI
     test eax,eax
-    jz .noroot
+    jz .otherroot
+    mov ecx,[rbx+CTX_ROOTNSBAD84]
+    test ecx,ecx
+    jnz .rootdiag
     mov rax,[rbx+CTX_SELFCLOSE]
     mov [rbx+CTX_TMPI+72],rax  ; racine auto-fermante
     jmp .dims
 .rootspecial:
+    ; HTML permits omitted html/head/body tags. A literal HTML doctype
+    ; wins even if a nested SVG is the first actual element.
+    mov rax,[rbx+CTX_POS]
+    mov rcx,[rbx+CTX_BUF]
+    lea rcx,[rcx+rax]
+    mov rdx,[rbx+CTX_LEN]
+    sub rdx,rax
+    cmp rdx,14
+    jb .skipprolog84
+    cmp word [rcx],'<!'
+    jne .skipprolog84
+    mov eax,[rcx+2]
+    or eax,0x20202020
+    cmp eax,'doct'
+    jne .skipprolog84
+    mov eax,[rcx+5]
+    or eax,0x20202020
+    cmp eax,'type'
+    jne .skipprolog84
+    lea rdx,[rcx+rdx]
+    add rcx,9
+    mov r8,rcx
+    call SvgCssWhitespace84
+    cmp rcx,r8
+    je .skipprolog84
+    lea rax,[rcx+4]
+    cmp rax,rdx
+    jae .skipprolog84
+    mov eax,[rcx]
+    or eax,0x20202020
+    cmp eax,'html'
+    jne .skipprolog84
+    mov al,[rcx+4]
+    cmp al,'>'
+    je .html84
+    cmp al,'['
+    je .html84
+    cmp al,32
+    je .html84
+    cmp al,9
+    je .html84
+    cmp al,10
+    je .html84
+    cmp al,13
+    je .html84
+.skipprolog84:
     mov qword [rbx+CTX_CURSLOTS],0
     call SvgParseTag
     cmp eax,2
@@ -17902,6 +19170,9 @@ DecodeSvgNative:
     mov eax,SVG_MAX_IDS*32
     mov ecx,CTX_IDS
     call SvgRegionAssign
+    mov eax,128*32
+    mov ecx,CTX_CSSTAB84
+    call SvgRegionAssign
     mov rax,[rbx+CTX_OUTW]
     imul rax,[rbx+CTX_OUTH]
     shl rax,1
@@ -18111,8 +19382,26 @@ DecodeSvgNative:
     call SvgSetErr
     jmp .rendererr
 .collectok:
+    cmp qword [rbx+CTX_CSSBAD84],0
+    je .cssready84
+    mov eax,4
+    mov edx,[rbx+CTX_CSSBAD84]
+    cmp edx,33
+    jne .csssetbad84
+    xor eax,eax
+.csssetbad84:
+    call SvgSetErr
+    jmp .rendererr
+.cssready84:
     lea rax,[rbx+CTX_ROOTSLOTS]
     mov [rbx+CTX_CURSLOTS],rax
+    cmp qword [rbx+CTX_CSSNDECL84],0
+    je .applyroot84
+    mov qword [rbx+CTX_CSSREADY84],1
+    call SvgCssApply84
+    test eax,eax
+    jz .rendererr
+.applyroot84:
     call SvgApplySlots
     cmp qword [rbx+CTX_ERRFLAG],0
     jne .rendererr
@@ -18248,13 +19537,31 @@ DecodeSvgNative:
     mov dword [rax+64],3
     xor eax,eax
     jmp .ret
+.otherroot:
+    cmp qword [rbx+CTX_NAMELEN],4
+    jne .nothtml84
+    mov rcx,[rbx+CTX_NAMEPTR]
+    mov eax,[rcx]
+    or eax,0x20202020
+    cmp eax,'html'
+    je .html84
+.nothtml84:
+    mov ecx,2
+    jmp .rootdiag
+.html84:
+    mov ecx,5                  ; HTML disguised as an SVG, never rasterize
+    jmp .rootdiag
 .noroot:
+    mov ecx,1
+.rootdiag:
     mov rax,[rbx+CTX_INFO]
+    mov dword [rax+88],ecx
     mov dword [rax+64],2
     xor eax,eax
     jmp .ret
 .baddims:
     mov rax,[rbx+CTX_INFO]
+    mov dword [rax+88],3
     mov dword [rax+64],2
     xor eax,eax
     jmp .ret

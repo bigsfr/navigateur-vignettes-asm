@@ -419,7 +419,7 @@ Av1EcExitCheck:
 ; 0/1/2, keyframe, multi-tuiles <=32 localisees, SB64/128,
 ; lossless, alpha compose par le wrapper, film grain 7.18
 ; conforme, SCT palette + intra block copy acceptes (bits
-; 1024/65536 jamais poses), sans superres/seg/qmatrix/resize ;
+; 1024/65536 jamais poses), sans superres/seg/resize ;
 ; filter-intra, intra-edge-filter (v49), CDEF et deblocking (v50),
 ; loop restoration et delta_q/delta_lf (v51) acceptes, bits
 ; 128/256/512/2048/131072 jamais poses ; 4:4:0 refuse (bit
@@ -565,9 +565,7 @@ Avif2Coverage:
     ; v51 : alpha accepte (decode mono + composition BGRA wrapper),
     ; aucun blocage pose ici, bit 2048 jamais pose.
 .c12:
-    cmp dword [rbx+AV_USING_QMATRIX],0
-    je .c13
-    or eax,AV2_BLK_QMATRIX
+    ; Matrices de quantification gerees par A3Reconstruct (V84).
 .c13:
     mov ecx,[rbx+AV_RENDER_W]
     cmp ecx,[rbx+AV_FRAME_W]

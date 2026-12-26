@@ -1,0 +1,230 @@
+{
+  "trials": 7,
+  "independentInputs": 16,
+  "accepted": {
+    "old": 11,
+    "new": 15
+  },
+  "gdiPressureBeforeAfter": [
+    4,
+    16
+  ],
+  "oracle": {
+    "64": {
+      "extended2048.webp": {
+        "mae": 0.0029296875,
+        "max": 1,
+        "p99": 0.0
+      },
+      "flat2048.webp": {
+        "mae": 0.0,
+        "max": 0,
+        "p99": 0.0
+      },
+      "lossless.webp": {
+        "mae": 0.0,
+        "max": 0,
+        "p99": 0.0
+      },
+      "photo2048.webp": {
+        "mae": 0.005452473958333333,
+        "max": 1,
+        "p99": 0.0
+      },
+      "rawalpha-filter0.webp": {
+        "mae": 0.005935077519379845,
+        "max": 3,
+        "p99": 0.0
+      },
+      "rawalpha-filter1.webp": {
+        "mae": 0.005935077519379845,
+        "max": 3,
+        "p99": 0.0
+      },
+      "rawalpha-filter2.webp": {
+        "mae": 0.005935077519379845,
+        "max": 3,
+        "p99": 0.0
+      },
+      "rawalpha-filter3.webp": {
+        "mae": 0.005935077519379845,
+        "max": 3,
+        "p99": 0.0
+      },
+      "replica2048.webp": {
+        "mae": 0.0016276041666666667,
+        "max": 1,
+        "p99": 0.0
+      },
+      "small.webp": {
+        "mae": 0.005316840277777778,
+        "max": 1,
+        "p99": 0.0
+      }
+    },
+    "160": {
+      "extended2048.webp": {
+        "mae": 0.002890625,
+        "max": 2,
+        "p99": 0.0
+      },
+      "flat2048.webp": {
+        "mae": 0.0,
+        "max": 0,
+        "p99": 0.0
+      },
+      "lossless.webp": {
+        "mae": 0.0,
+        "max": 0,
+        "p99": 0.0
+      },
+      "photo2048.webp": {
+        "mae": 0.005130208333333333,
+        "max": 1,
+        "p99": 0.0
+      },
+      "rawalpha-filter0.webp": {
+        "mae": 0.004841820987654321,
+        "max": 3,
+        "p99": 0.0
+      },
+      "rawalpha-filter1.webp": {
+        "mae": 0.004841820987654321,
+        "max": 3,
+        "p99": 0.0
+      },
+      "rawalpha-filter2.webp": {
+        "mae": 0.004841820987654321,
+        "max": 3,
+        "p99": 0.0
+      },
+      "rawalpha-filter3.webp": {
+        "mae": 0.004841820987654321,
+        "max": 3,
+        "p99": 0.0
+      },
+      "replica2048.webp": {
+        "mae": 0.002734375,
+        "max": 2,
+        "p99": 0.0
+      },
+      "small.webp": {
+        "mae": 0.0059722222222222225,
+        "max": 1,
+        "p99": 0.0
+      }
+    },
+    "256": {
+      "extended2048.webp": {
+        "mae": 0.00250244140625,
+        "max": 1,
+        "p99": 0.0
+      },
+      "flat2048.webp": {
+        "mae": 0.0,
+        "max": 0,
+        "p99": 0.0
+      },
+      "lossless.webp": {
+        "mae": 0.0,
+        "max": 0,
+        "p99": 0.0
+      },
+      "photo2048.webp": {
+        "mae": 0.005259195963541667,
+        "max": 1,
+        "p99": 0.0
+      },
+      "rawalpha-filter0.webp": {
+        "mae": 0.005148467432950192,
+        "max": 4,
+        "p99": 0.0
+      },
+      "rawalpha-filter1.webp": {
+        "mae": 0.005148467432950192,
+        "max": 4,
+        "p99": 0.0
+      },
+      "rawalpha-filter2.webp": {
+        "mae": 0.005148467432950192,
+        "max": 4,
+        "p99": 0.0
+      },
+      "rawalpha-filter3.webp": {
+        "mae": 0.005148467432950192,
+        "max": 4,
+        "p99": 0.0
+      },
+      "replica2048.webp": {
+        "mae": 0.0026804606119791665,
+        "max": 1,
+        "p99": 0.0
+      },
+      "small.webp": {
+        "mae": 0.005120171440972222,
+        "max": 1,
+        "p99": 0.0
+      }
+    }
+  },
+  "medianMs": {
+    "old/baseline.jpg/0": 2.852,
+    "old/baseline.jpg/1": 0.0217,
+    "old/cap3072.webp/0": 43.1557,
+    "old/extended2048.webp/0": 131.3844,
+    "old/flat2048.webp/0": 51.0124,
+    "old/lossless.webp/0": 8.3828,
+    "old/lossless.webp/1": 0.0268,
+    "old/opt420.jpg/0": 2.2544,
+    "old/opt420.jpg/1": 0.0194,
+    "old/photo2048.webp/0": 129.9307,
+    "old/progressive.jpg/0": 1.0652,
+    "old/progressive.jpg/1": 0.0213,
+    "old/rawalpha-filter0.webp/0": 8.7825,
+    "old/rawalpha-filter0.webp/1": 0.042,
+    "old/rawalpha-filter1.webp/0": 6.5065,
+    "old/rawalpha-filter1.webp/1": 0.0369,
+    "old/rawalpha-filter2.webp/0": 6.1957,
+    "old/rawalpha-filter2.webp/1": 0.0438,
+    "old/rawalpha-filter3.webp/0": 7.7376,
+    "old/rawalpha-filter3.webp/1": 0.0333,
+    "old/replica2048.webp/0": 133.8982,
+    "old/s422.jpg/0": 3.6336,
+    "old/s422.jpg/1": 0.0239,
+    "old/s444.jpg/0": 4.1317,
+    "old/s444.jpg/1": 0.021,
+    "old/small.webp/0": 44.3435,
+    "old/small.webp/1": 0.0339,
+    "new/baseline.jpg/0": 3.3309,
+    "new/baseline.jpg/1": 0.0223,
+    "new/cap3072.webp/0": 90.2144,
+    "new/extended2048.webp/0": 622.3562,
+    "new/extended2048.webp/1": 0.0701,
+    "new/flat2048.webp/0": 220.9817,
+    "new/flat2048.webp/1": 0.0463,
+    "new/lossless.webp/0": 9.1396,
+    "new/lossless.webp/1": 0.0329,
+    "new/opt420.jpg/0": 2.6823,
+    "new/opt420.jpg/1": 0.0249,
+    "new/photo2048.webp/0": 524.1931,
+    "new/photo2048.webp/1": 0.0435,
+    "new/progressive.jpg/0": 1.1728,
+    "new/progressive.jpg/1": 0.0222,
+    "new/rawalpha-filter0.webp/0": 9.5014,
+    "new/rawalpha-filter0.webp/1": 0.0438,
+    "new/rawalpha-filter1.webp/0": 9.6216,
+    "new/rawalpha-filter1.webp/1": 0.0444,
+    "new/rawalpha-filter2.webp/0": 9.5891,
+    "new/rawalpha-filter2.webp/1": 0.0456,
+    "new/rawalpha-filter3.webp/0": 9.913,
+    "new/rawalpha-filter3.webp/1": 0.0444,
+    "new/replica2048.webp/0": 541.4691,
+    "new/replica2048.webp/1": 0.0683,
+    "new/s422.jpg/0": 3.5029,
+    "new/s422.jpg/1": 0.022,
+    "new/s444.jpg/0": 4.0065,
+    "new/s444.jpg/1": 0.0209,
+    "new/small.webp/0": 46.0371,
+    "new/small.webp/1": 0.0345
+  }
+}

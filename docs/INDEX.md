@@ -127,3 +127,12 @@ Les rapports sont historiques et documentent leur périmètre à la date du test
 - [XCF zlib](V82-XCF-Zlib.md) · [ORA/KRA Deflate](V82-LayerZIP-Deflate.md)
 - [SGX ZX0](SGX-ZX0-V82.md) · [P4I](P4I-V82.md) · [Imagic](IMAGIC-V82.md)
 - [Banc de performance](RAPPORT-V82-PERF.md) · [AVX2 exact](OPTIMISATION-V82-AVX2.md) · [Reproduction](README-V82-BENCH.md) · [Mesures CSV](bench82-results/comparison.csv)
+
+## V83 (candidat cloud)
+- [Intégration](V83-INTEGRATION.md) · [WebP/TIFF LZW](WEBP-TIFF-LZW-V83.md) · [BC7 AVX2](BC7-V83.md) · [MSX2 et KaGuYa](RETRO-VN-V83.md)
+
+## V84
+- [Rapport d’intégration](V84-INTEGRATION.md) · [AVIF](AVIF-QMATRIX-V84.md) · [Photo/GDI](V84-PHOTOS.md) · [SVG](SVG-V84.md) · [Inventaire](INVENTAIRE-COLLISIONS-V84.md)
+- [PNG Sub optimisé](PNG-SUB-V84.md) · [Refus WebP anticipé](V84-REFUS-ANTICIPE.md)
+
+- [PNG Paeth et Average](PNG-PAETH-V84.md)

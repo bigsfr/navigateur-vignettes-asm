@@ -1946,6 +1946,28 @@ DecodeVp8Native:
     mov [rcx+12],eax
     mov dword [rcx+40],1
     mov dword [rcx+44],'W'
+    ; V84: impossibility preflight. Compare (do not debit) the exact minimum
+    ; *unconditional* VP8 charges: mode+reconstruction rows and payload reserve.
+    ; 14-bit dimensions and the existing 64 Mpixel guard bound the 64-bit math.
+    ; No alpha included; ALPH can only consume more when processed later.
+    mov rax,[rbp-64]
+    imul rax,[rbp-72]            ; mbCount
+    imul rdx,rax,6656
+    mov r8,[rbp-16]              ; validated VP8 payload length
+    shl r8,5
+    cmp r8,rdx
+    cmova r8,rdx
+    mov [rbp-1462],r8            ; same reserve debited at .partsdone after sizing
+    imul rdx,rax,13824           ; mode 1024 + reconstruction 12800 per MB
+    mov rax,[rbp-72]
+    shl rax,13                  ; two row fees of 4096 each
+    add rdx,rax
+    add rdx,r8
+    cmp [rcx+72],rdx
+    jge .budgetpossible          ; equality is admissible, never a false rejection
+    call WlBudgetCharge          ; guaranteed refusal, standard detail 33 + debit
+    jmp .fail
+.budgetpossible:
     ; outCap
     mov rax,[rbp-48]
     imul rax,[rbp-56]
@@ -2329,6 +2351,15 @@ DecodeVp8Native:
     add r8,rax
     call Vp8BoolInit
 .partsdone:
+    ; V84: keep the original global deadline/work cap. Reserve a complexity
+    ; supplement for the actual VP8 payload once, after scratch/output sizing:
+    ; min(32 * payload bytes, 6656 * macroblocks). 13824 + 6656 = the V83
+    ; upper charge of 20480/MB, so previously affordable VP8s cost no more.
+    mov rdx,[rbp-1462]
+    mov rcx,[rbp-24]
+    call WlBudgetCharge
+    test eax,eax
+    jz .fail
     ; ---- modes macroblocs ----
     mov qword [rbp-412],0       ; my
 .modeloop_y:
@@ -2336,8 +2367,10 @@ DecodeVp8Native:
     cmp rax,[rbp-72]
     jae .modesdone
     mov rcx,[rbp-24]
+    ; V84: mode syntax: at most 16 intra4 mode trees per macroblock.
+    ; 1024 units/MB plus row overhead; reconstruction billed separately.
     mov rdx,[rbp-64]
-    shl rdx,12
+    shl rdx,10
     add rdx,4096
     call WlBudgetCharge
     test eax,eax
@@ -2502,7 +2535,9 @@ DecodeVp8Native:
     ; budget par rangee
     mov rcx,[rbp-24]
     mov rdx,[rbp-64]
-    shl rdx,14
+    ; 24 Y/U/V blocks plus the optional Y2 DC block per macroblock.
+    ; Charge 25 * 512 units even when coefficients are skipped.
+    imul rdx,12800
     add rdx,4096
     call WlBudgetCharge
     test eax,eax
@@ -2953,7 +2988,16 @@ DecodeVp8Native:
 .recondone:
     call Vp8LoopFilterAll
     call Vp8Convert
+    ; V84: RGB is now in the separate output buffer. Probability tables,
+    ; macroblock modes, Y/U/V and filter scratch are dead. Give compressed
+    ; alpha the whole existing work allocation, not only its tail.
+    mov rax,[rbp-316]
+    mov [rbp-388],rax
     call Vp8Alpha
+    cmp eax,3
+    je .workcap
+    test eax,eax
+    jz .fail
     mov eax,1
     jmp .exit
 .outcap:
@@ -3480,6 +3524,8 @@ Vp8ChromaSample:
 
 ; Vp8Convert : YUV -> BGRA outPtr, alpha 255
 Vp8Convert:
+    push rsi
+    push rdi
     push r12
     push r13
     push r14
@@ -3488,20 +3534,68 @@ Vp8Convert:
 .y:
     cmp r12,[rbp-56]
     jae .done
+    mov rsi,r12
+    shr rsi,1
+    lea rdi,[rsi-1]
+    lea rcx,[rsi+1]
+    test r12b,1
+    cmovnz rdi,rcx
+    xor eax,eax
+    cmp rdi,rax
+    cmovl rdi,rax
+    mov rcx,[rbp-88]
+    shr rcx,1
+    dec rcx
+    cmp rdi,rcx
+    cmovg rdi,rcx
+    mov rcx,[rbp-80]
+    shr rcx,1
+    imul rsi,rcx
+    imul rdi,rcx
     xor r13d,r13d               ; x
 .x:
     cmp r13,[rbp-48]
     jae .nexty
-    mov [rbp-580],r13
-    mov [rbp-588],r12
-    mov rax,[rbp-372]
-    mov [rbp-572],rax
-    call Vp8ChromaSample
-    mov r14d,eax                ; U
-    mov rax,[rbp-380]
-    mov [rbp-572],rax
-    call Vp8ChromaSample
-    mov r15d,eax                ; V
+    mov r10,r13
+    shr r10,1
+    lea r11,[r10-1]
+    lea rcx,[r10+1]
+    test r13b,1
+    cmovnz r11,rcx
+    xor eax,eax
+    cmp r11,rax
+    cmovl r11,rax
+    mov rcx,[rbp-80]
+    shr rcx,1
+    dec rcx
+    cmp r11,rcx
+    cmovg r11,rcx
+    mov rcx,[rbp-372]
+    lea rax,[rcx+rsi]
+    add rcx,rdi
+    movzx edx,byte [rax+r10]
+    lea edx,[rdx+rdx*8]
+    movzx eax,byte [rax+r11]
+    movzx r8d,byte [rcx+r10]
+    add eax,r8d
+    lea eax,[rax+rax*2]
+    movzx ecx,byte [rcx+r11]
+    add eax,edx
+    lea r14d,[rax+rcx+8]
+    shr r14d,4
+    mov rcx,[rbp-380]
+    lea rax,[rcx+rsi]
+    add rcx,rdi
+    movzx edx,byte [rax+r10]
+    lea edx,[rdx+rdx*8]
+    movzx eax,byte [rax+r11]
+    movzx r8d,byte [rcx+r10]
+    add eax,r8d
+    lea eax,[rax+rax*2]
+    movzx ecx,byte [rcx+r11]
+    add eax,edx
+    lea r15d,[rax+rcx+8]
+    shr r15d,4
     mov rax,r12
     imul rax,[rbp-80]
     add rax,r13
@@ -3509,55 +3603,36 @@ Vp8Convert:
     movzx eax,byte [rcx+rax]
     sub eax,16
     imul eax,19077
-    movsxd rax,eax
-    mov [rbp-1358],rax          ; yterm
-    ; R
-    mov eax,r15d
-    sub eax,128
-    imul eax,26149
-    movsxd rax,eax
-    add rax,[rbp-1358]
-    add rax,8192
-    sar rax,14
-    call Vp8Clamp255
-    push rax
-    ; G
-    mov eax,r14d
-    sub eax,128
-    imul eax,-6419
-    movsxd rcx,eax
-    mov eax,r15d
-    sub eax,128
-    imul eax,-13320
-    movsxd rax,eax
-    add rax,rcx
-    add rax,[rbp-1358]
-    add rax,8192
-    sar rax,14
-    call Vp8Clamp255
-    push rax
-    ; B
-    mov eax,r14d
-    sub eax,128
-    imul eax,33050
-    movsxd rax,eax
-    add rax,[rbp-1358]
-    add rax,8192
-    sar rax,14
-    call Vp8Clamp255
-    ; store BGRA
+    lea r8d,[eax+8192]
+    sub r14d,128
+    sub r15d,128
+    imul eax,r15d,26149
+    add eax,r8d
+    sar eax,14
+    movd xmm0,eax
+    imul eax,r14d,-6419
+    imul edx,r15d,-13320
+    add eax,edx
+    add eax,r8d
+    sar eax,14
+    movd xmm1,eax
+    imul eax,r14d,33050
+    add eax,r8d
+    sar eax,14
+    movd xmm2,eax
+    pcmpeqd xmm3,xmm3
+    psrld xmm3,24
+    punpckldq xmm2,xmm1
+    punpckldq xmm0,xmm3
+    punpcklqdq xmm2,xmm0
+    packssdw xmm2,xmm2
+    packuswb xmm2,xmm2
     mov rcx,r12
     imul rcx,[rbp-48]
     add rcx,r13
-    shl rcx,2
     mov rdx,[rbp-24]
     mov rdx,[rdx+16]
-    mov [rdx+rcx],al
-    pop rax
-    mov [rdx+rcx+1],al
-    pop rax
-    mov [rdx+rcx+2],al
-    mov byte [rdx+rcx+3],255
+    movd [rdx+rcx*4],xmm2
     inc r13
     jmp .x
 .nexty:
@@ -3568,6 +3643,8 @@ Vp8Convert:
     pop r14
     pop r13
     pop r12
+    pop rdi
+    pop rsi
     ret
 
 ; Vp8Alpha : applique ALPH si present. Echec -> alpha opaque, detail 35.
@@ -3602,6 +3679,19 @@ Vp8Alpha:
     je .raw
     cmp qword [rbp-1358],1
     jne .fail
+    ; Validate the entire temporary wrapper and aligned output span before
+    ; writing. Source ALPH bytes are input-file bytes, not RGB dimensions.
+    ; Existing dimension and global work limits apply; never read more input.
+    mov rax,[rbp-40]
+    add rax,25+1+64             ; worst wrapper padding and 64-byte alignment
+    mov rcx,[rbp-1374]
+    lea rax,[rax+rcx*4]
+    add rax,65536               ; initial room for the embedded lossless decoder
+    cmp rax,[rbp-324]
+    jbe .alpharoom
+    mov [rbp-396],rax
+    jmp .requestwork
+.alpharoom:
     ; VP8L : wrapper RIFF dans alphaScratch
     mov rdi,[rbp-388]
     mov dword [rdi],0x46464952
@@ -3640,6 +3730,9 @@ Vp8Alpha:
 .nopad:
     mov r12,rdi
     sub r12,[rbp-388]           ; wrapper len
+    lea rax,[r12-8]             ; RIFF size excludes signature and size field
+    mov rdi,[rbp-388]
+    mov [rdi+4],eax
     ; info2 a -1240... conflit avec locals alpha : deplacer locals
     ; compression/filter/npix recopies en -1264/-1272/-1280, info2 -1240
     mov rax,[rbp-1358]
@@ -3673,6 +3766,8 @@ Vp8Alpha:
     ; budget partage
     mov rax,[rbp-24]
     mov rax,[rax+72]
+    test rax,rax                ; zero means fresh input to WlBudgetInit; this is nested
+    jle .alphabudget
     mov [rcx+72],rax
     mov rax,[rbp-24]
     mov rax,[rax+80]
@@ -3682,6 +3777,13 @@ Vp8Alpha:
     mov r8d,160
     lea r9,[rbp-1350]
     call DecodeWebpNative
+    mov rcx,[rbp-24]
+    mov rdx,[rbp-1350+72]
+    mov [rcx+72],rdx            ; child work is part of the one file budget
+    cmp byte [rbp-1350+64],33
+    je .alphabudget
+    cmp eax,3
+    je .nestedwork
     cmp eax,1
     jne .fail
     lea rcx,[rbp-1350]
@@ -3870,6 +3972,22 @@ Vp8Alpha:
     mov [rdx+rcx*4+3],al
     inc rcx
     jmp .applyloop
+.nestedwork:
+    ; Translate child workSize to the outer slab, preserving GrowBuffer cap.
+    mov rax,[rbp-1350+24]
+    sub rax,[rbp-316]
+    add rax,[rbp-1350+56]
+    cmp rax,[rbp-324]
+    jbe .fail                   ; no retry with the same capacity
+    mov [rbp-396],rax
+.requestwork:
+    mov eax,3
+    jmp .ret
+.alphabudget:
+    mov rcx,[rbp-24]
+    mov byte [rcx+64],33
+    xor eax,eax
+    jmp .ret
 .fail:
     mov qword [rbp-564],35
     mov rcx,[rbp-24]
@@ -3877,6 +3995,8 @@ Vp8Alpha:
     jz .done
     mov byte [rcx+64],35
 .done:
+    mov eax,1
+.ret:
     pop rsi
     pop rdi
     pop r15

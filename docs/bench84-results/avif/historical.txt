@@ -1,0 +1,45 @@
+== GBR genere libaom MAE=0 (plans G/B/R natifs) ==
+  g8_quad35: MAE=0 max=0 BGRA exact 256x192 GBR 8b profil1 q=140 lf=[6, 0, 3, 6] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g8_sinus45: MAE=0 max=0 BGRA exact 256x192 GBR 8b profil1 q=180 lf=[0, 20, 38, 38] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g8_bands55: MAE=0 max=0 BGRA exact 256x192 GBR 8b profil1 q=220 lf=[8, 0, 6, 17] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g10_quad35: MAE=0 max=0 BGRA exact 256x192 GBR 10b profil1 q=140 lf=[13, 0, 2, 4] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g12_bands35: MAE=0 max=0 BGRA exact 256x192 GBR 12b profil2 q=140 lf=[9, 3, 7, 15] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g8_odd63x65: MAE=0 max=0 BGRA exact 63x65 GBR 8b profil1 q=120 lf=[0, 0, 0, 0] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g10_odd127x63: MAE=0 max=0 BGRA exact 127x63 GBR 10b profil1 q=120 lf=[0, 0, 0, 0] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g12_odd33x17: MAE=0 max=0 BGRA exact 33x17 GBR 12b profil2 q=100 lf=[3, 3, 5, 0] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g8_16x16: MAE=0 max=0 BGRA exact 16x16 GBR 8b profil1 q=80 lf=[4, 0, 0, 0] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g8_ll: MAE=0 max=0 BGRA exact 128x96 GBR 8b profil1 q=0 lf=[0, 0, 0, 0] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=1 sep_uv=0
+  g10_ll: MAE=0 max=0 BGRA exact 128x96 GBR 10b profil1 q=0 lf=[0, 0, 0, 0] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=1 sep_uv=0
+  g12_ll_odd: MAE=0 max=0 BGRA exact 127x63 GBR 12b profil2 q=0 lf=[0, 0, 0, 0] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=1 sep_uv=0
+  g8_lr: MAE=0 max=0 BGRA exact 256x256 GBR 8b profil1 q=120 lf=[0, 0, 0, 0] lr=[3, 1, 1] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g10_lr: MAE=0 max=0 BGRA exact 256x192 GBR 10b profil1 q=100 lf=[0, 0, 0, 0] lr=[0, 2, 2] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g12_lr: MAE=0 max=0 BGRA exact 256x192 GBR 12b profil2 q=120 lf=[14, 2, 2, 0] lr=[3, 2, 2] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g8_delta: MAE=0 max=0 BGRA exact 256x192 GBR 8b profil1 q=120 lf=[0, 0, 0, 0] lr=[0, 2, 2] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  g8_tiles: MAE=0 max=0 BGRA exact 256x256 GBR 8b profil1 q=140 lf=[0, 0, 0, 0] lr=[0, 0, 0] tuiles=2x2 sb128=0 ll=0 sep_uv=0
+  g10_sb128: MAE=0 max=0 BGRA exact 256x192 GBR 10b profil1 q=140 lf=[4, 0, 3, 9] lr=[0, 0, 0] tuiles=1x1 sb128=1 ll=0 sep_uv=0
+  g8_ll_tiles: MAE=0 max=0 BGRA exact 256x128 GBR 8b profil1 q=0 lf=[0, 0, 0, 0] lr=[0, 0, 0] tuiles=2x1 sb128=0 ll=1 sep_uv=0
+  g8_lr_tiles: MAE=0 max=0 BGRA exact 256x256 GBR 8b profil1 q=120 lf=[0, 0, 0, 0] lr=[3, 3, 3] tuiles=2x2 sb128=0 ll=0 sep_uv=0
+== alpha compose sur primaire GBR ==
+  alpha_gbrp: MAE=0 max=0 BGRA exact 128x96 GBR 8b profil1 q=120 lf=[0, 0, 0, 0] lr=[0, 0, 0] tuiles=1x1 sb128=0 ll=0 sep_uv=0
+  alpha_gbrp: BGRA+alpha exact
+== conversion directe + couverture ==
+  conversion GBR directe 8b : exacte (extremes + clip inclus)
+  conversion GBR directe 10b : exacte (extremes + clip inclus)
+  conversion GBR directe 12b : exacte (extremes + clip inclus)
+  conversion negative mono mc=0 : code 1
+  conversion negative subx mc=0 : code 1
+  conversion negative suby/440 mc=0 : code 2
+  conversion negative range limite mc=0 : code 1
+  conversion negative matrice 9 (2020) : code 1
+  conversion negative depth 9 : code 2
+  conversion negative 440 matrice 6 : code 2
+  couverture reel_gbr : masque 0
+  couverture genere_g8 : masque 0
+== negatifs mc=0 non conformes (chirurgie seq) ==
+  cp=9 tc=13 mc=0 : tuile code 1, wrapper code 4 diag1=2
+  cp=1 tc=4 mc=0 : tuile code 1, wrapper code 4 diag1=2
+== corpus reel 27 (wrapper + tuile exacts) ==
+REEL v55 GBR: 27/27 decodes exacts, 0 refuses []
+== fuzz sources GBR (aucun crash) ==
+fuzz: 300 cas sans crash, codes tuile={0: 172, 2: 4, 103: 109, 104: 2, 105: 1, 106: 8, 109: 2, 110: 1, 112: 1}
+OK

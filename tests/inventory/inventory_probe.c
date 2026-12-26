@@ -25,7 +25,7 @@ MS void *VirtualAlloc(void*p,uint64_t n,uint32_t kind,uint32_t prot){assert(prot
 MS int lstrlenA(const char*p){return strlen(p);}
 MS char*lstrcpynA(char*d,const char*s,int n){snprintf(d,n,"%s",s);return d;}
 MS int lstrcmpiA(char*a,char*b){return strcasecmp(a,b);}
-MS int RouteForName(char*p){size_t n=strlen(p);return n>4&&!strcasecmp(p+n-4,".bmp")?'B':0;}
+MS int ScanRoute84(char*p){size_t n=strlen(p);return n>4&&!strcasecmp(p+n-4,".bmp")?'B':0;}
 MS int PostMessageA(uint64_t a,unsigned b,uint64_t c,uint64_t d){if(!notifications)first_notify=now()-scan_t0;notifications++;if(cancel_after&&count>=cancel_after)generation++;return 1;}
 MS void LogFmt2(const char*fmt,int a,const char*b){}
 MS int GetLastError(void){return last_error;}

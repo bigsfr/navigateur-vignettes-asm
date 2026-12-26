@@ -1,0 +1,2 @@
+AOMedia: 100320 coefficients identiques, 15 niveaux, 2 familles, 14 matrices physiques.
+SHA256 reference AOMedia: c1c1f10bbe0680ebc58c96403f2bd86f4850f3df2a9e7a9c489a8b6d0c5931e6

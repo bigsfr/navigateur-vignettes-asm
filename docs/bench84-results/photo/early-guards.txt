@@ -1,0 +1,8 @@
+normal rc=1 detail=0 src=2048x2048 out=2048x2048 remaining=39461124
+tiny-budget rc=0 detail=33 src=0x0 out=0x0 remaining=-3096
+alpha-budget rc=0 detail=33 src=2048x2048 out=2048x2048 remaining=-1596
+expired rc=0 detail=33 src=2048x2048 out=2048x2048 remaining=284137728
+work-cap rc=3 detail=28 src=2048x2048 out=2048x2048 remaining=299975424
+output-cap rc=2 detail=28 src=2048x2048 out=2048x2048 remaining=299975424
+short-header rc=0 detail=28 src=0x0 out=0x0 remaining=300000000
+partial-file rc=4 detail=27 src=2048x2048 out=0x0 remaining=299983616

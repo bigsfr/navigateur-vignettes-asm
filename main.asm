@@ -240,11 +240,11 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v82"
+%define APP_VERSION "v84"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
-%define RENDER_VERSION 65 ; V82 RAW/HEIC previews, XCF/ZIP, SGX/P4I/Imagic; normal cache only
+%define RENDER_VERSION 67 ; V84 AVIF matrices, WebP alpha, SVG encoding/CSS; normal cache only
 ; REGLE CACHE (revue secu, a appliquer a chaque changement) :
 ; bumper RENDER_VERSION des qu'un changement modifie les PIXELS
 ; produits pour un meme fichier (correction/ajout de decodeur,
@@ -517,6 +517,7 @@ szFmtZoomReuse db "zoom : inventaire reutilise, %u fichiers (generation %u)",13,
 szFmtCount db "scan termine : %u reconnus, %u fichiers vus, %u dossiers, %u ms",13,10,0
 szFmtFirst db "premier fichier reconnu : %s",13,10,0
 szFmtRatio db "ratio premier fichier : %s source %ux%u vignette %ux%u route=%c",13,10,0
+szFmtScanProbe84 db "inventaire collisions : sans apercu reconnu=%u | verification impossible, conserves=%u",13,10,0
 szFmtScanErr db "scan erreur FindFirstFile code=%u motif=%s",13,10,0
 szNoFile db "aucun fichier reconnu dans le perimetre choisi : verifier le dossier ou la case sous-dossiers",13,10,0
 szFmtWorkerStart db "worker %u demarre generation %u",13,10,0
@@ -770,6 +771,7 @@ alignb 64
 extHashPtr resq 1024
 extHashVal resd 1024
 extHashRoute resb 1024
+extHashCheck84 resb 1024       ; signature preflight: ambiguous suffixes only
 ; v21 etat robustesse
 logLock resd 1
 excOnce resd 1
@@ -791,6 +793,8 @@ longPathCount resd 1
 scanUnicodeCount resd 1
 scanReparseCount resd 1
 scanDirErrorCount resd 1
+scanProbeSkip84 resd 1
+scanProbeUnknown84 resd 1
 scanDepthCount resd 1
 cacheStoreFullLogged resd 1
 paintFailLogged resd 1
@@ -1721,6 +1725,12 @@ BuildExtHash:
     movzx edx,byte [rcx+1]
     lea rcx,[extHashRoute]
     mov [rcx+rax],dl
+    mov rcx,[rbp-16]              ; classify once per format, not per filename
+    mov edx,[rbp-32]
+    call ScanAmbiguousExt84
+    mov rcx,[rbp-40]
+    lea rdx,[extHashCheck84]
+    mov [rdx+rcx],al
     mov rax,[rbp-32]
     add rax,2
     add [rbp-8],rax
@@ -2108,6 +2118,17 @@ BgraToBitmap:
     mov [rbp-8],rcx
     mov [rbp-16],rdx
     mov [rbp-24],r8
+    mov [rbp-56],r9               ; caller entry for failure diagnostics
+    test rcx,rcx
+    jz .badsize
+    cmp edx,1
+    jb .badsize
+    cmp edx,256
+    ja .badsize
+    cmp r8d,1
+    jb .badsize
+    cmp r8d,256
+    ja .badsize
     test r9,r9
     jz .upload
     cmp dword [r9+E_ALPHA],1
@@ -2118,14 +2139,6 @@ BgraToBitmap:
     shl eax,18
     lea r9,[checkerDisplay]
     add r9,rax
-    cmp edx,1
-    jb .fail
-    cmp edx,256
-    ja .fail
-    cmp r8d,1
-    jb .fail
-    cmp r8d,256
-    ja .fail
     call ThumbCheckerBgra
     mov [rbp-8],rax
 .upload:
@@ -2146,7 +2159,7 @@ BgraToBitmap:
     call GetDC
     mov [rbp-32],rax
     test rax,rax
-    jz .fail
+    jz .dcfailed
     mov rcx,rax
     mov edx,[rbp-16]
     mov r8d,[rbp-24]
@@ -2164,25 +2177,43 @@ BgraToBitmap:
     mov [rsp+40],rax
     mov qword [rsp+48],0
     call SetDIBits
-    mov [rbp-48],rax
-    mov rcx,[rbp-32]
-    xor edx,edx
+    mov [rbp-48],eax             ; Win32 returns a count of scanlines
+    xor ecx,ecx                   ; ReleaseDC(NULL, hdc), same HWND as GetDC
+    mov rdx,[rbp-32]
     call ReleaseDC
-    cmp qword [rbp-48],0
-    jne .dibok
+    mov eax,[rbp-48]
+    cmp eax,[rbp-24]
+    je .dibok
     mov rcx,[rbp-40]
-    call DeleteObject
-    xor eax,eax
-    leave
-    ret
+    call DeleteObject             ; failed/partial bitmap must not enter cache
+    mov eax,5                    ; reason 5 detail 5: SetDIBits short or failed
+    mov edx,[rbp-48]
+    jmp .record
 .dibok:
     mov rax,[rbp-40]
     leave
     ret
 .relfail:
-    mov rcx,[rbp-32]
-    xor edx,edx
+    xor ecx,ecx                   ; ReleaseDC(NULL, hdc) also on failure
+    mov rdx,[rbp-32]
     call ReleaseDC
+    mov eax,4                    ; CreateCompatibleBitmap
+    jmp .recordzero
+.dcfailed:
+    mov eax,3                    ; GetDC(NULL)
+    jmp .recordzero
+.badsize:
+    mov eax,2                    ; incompatible upload input/dimensions
+.recordzero:
+    xor edx,edx
+.record:
+    mov rcx,[rbp-56]
+    test rcx,rcx
+    jz .fail
+    mov [rcx+368],eax
+    mov eax,[rbp-24]
+    mov [rcx+372],eax             ; requested height in lines
+    mov [rcx+376],edx             ; actual lines (only for SetDIBits)
 .fail:
     xor eax,eax
     leave
@@ -2903,6 +2934,8 @@ RouteForName:
     jnz .probe_next
     lea rcx,[extHashRoute]
     mov rax,[rbp-48]
+    lea rdx,[extHashCheck84]
+    movzx edx,byte [rdx+rax]     ; secondary result for inventory; zero for normal
     movzx eax,byte [rcx+rax]
     leave
     ret
@@ -2916,6 +2949,7 @@ RouteForName:
     leave
     ret
 
+%include "inventory_gate84.inc"
 %include "inventory.inc"
 
 ; AddFile(rcx=chemin complet, rdx=nom, r8d=route, r9=taille)
@@ -3181,8 +3215,10 @@ ScanDir:
     jmp .next
 .file:
     inc dword [seenCount]
-    mov rcx,[rbp-40]
-    call RouteForName
+    mov rcx,[rbp-40]             ; original long name provides suffix
+    lea rdx,[rbp-1300]           ; verified path (possibly 8.3)
+    lea r8,[rbp-1024]            ; WIN32_FIND_DATAA metadata
+    call ScanRoute84
     test eax,eax
     jz .next
     mov [rbp-48],rax
@@ -3243,6 +3279,12 @@ MakeThumb:
     mov eax,[r9+E_JOB_SIZE]
 .jobsize:
     mov [rbp-112],eax
+    test rcx,rcx
+    jz .fail
+    cmp eax,1
+    jb .fail
+    cmp eax,256                    ; fixed 256-entry X coordinate table
+    ja .fail
     cmp edx,0
     jle .fail
     cmp r8d,0
@@ -3776,6 +3818,13 @@ MakeThumb:
     mov rax,[rbp-80]
     jmp .profile_thumb_return
 .fail:
+    mov rcx,[rbp-88]
+    test rcx,rcx
+    jz .no_diag
+    mov dword [rcx+368],1         ; invalid MakeThumb input/target
+    mov dword [rcx+372],0
+    mov dword [rcx+376],0
+.no_diag:
     xor eax,eax
     jmp .profile_thumb_return
 
@@ -6304,7 +6353,12 @@ DecodeViaDecoder:
     jnz .thumbok
     mov rcx,[rbp-24]
     mov dword [rcx+348],5
-    jmp .copydetail
+    ; Keep MakeThumb/GDI stage instead of stale decoder SOF or EOI context.
+    mov eax,[rbp-64]
+    mov [rcx+356],eax
+    mov eax,[rbp-72]
+    mov [rcx+360],eax
+    jmp .fail
 .thumbok:
     mov [rbp-80],rax
     mov rcx,[rbp-24]
@@ -6516,11 +6570,12 @@ szExtRetroAtari db "ic1",0,"ic2",0,"ic3",0,"ce1",0,"tg1",0,"coke",0,"pi1",0,"pi2
     db "tny",0,"tn1",0,"tn2",0,"tn3",0
     db "fli",0,"flc",0,"macp",0,"mpnt",0,"img",0,0
 szExtSgxOnly db "sgx",0,0
+szExtKaguyaAp83 db "cgw",0,0
 szExtFarbfeld78 db "ff",0,"farbfeld",0,0
 szExtAai78 db "aai",0,0
 szExtAvs78 db "avs",0,0
 szExtMtv78 db "mtv",0,0
-szExtRetroMisc db "arv",0,"kty",0,"kt4",0,"ebd",0,"nl3",0,"mki",0,"sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"sgx",0,"cpc",0,"apf",0,"dhr",0,"dhgr",0,"3200",0,"sh3",0
+szExtRetroMisc db "arv",0,"kty",0,"kt4",0,"ebd",0,"nl3",0,"mki",0,"sc2",0,"sc5",0,"sc6",0,"sc7",0,"sc8",0,"ge5",0,"sgx",0,"cpc",0,"apf",0,"dhr",0,"dhgr",0,"3200",0,"sh3",0
     db "hgr",0,"shr",0,"mag",0,"chr",0,"gbt",0,"xga",0,0
 szExtPngOnly db "png",0,0
 szExtBmpOnly db "bmp",0,0
@@ -6532,7 +6587,7 @@ szExtRetroAll db "arv",0,"kty",0,"kt4",0,"ebd",0,"nl3",0,"mki",0,"ic1",0,"ic2",0
     db "lpk",0,"mpk",0,"hpk",0
     db "tn4",0,"tn5",0,"tn6",0
     db "tny",0,"tn1",0,"tn2",0,"tn3",0
-    db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"sgx",0,"cpc",0,"apf",0,"dhr",0,"dhgr",0,"3200",0,"sh3",0,"hgr",0,"shr",0
+    db "sc2",0,"sc5",0,"sc6",0,"sc7",0,"sc8",0,"ge5",0,"sgx",0,"cpc",0,"apf",0,"dhr",0,"dhgr",0,"3200",0,"sh3",0,"hgr",0,"shr",0
     db "mag",0,"chr",0,"gbt",0,"xga",0,0
 
 ; IsExtIn(rcx=entree, rdx=liste) -> eax 1/0 (extension minuscules)
@@ -7330,6 +7385,11 @@ DecodeNativeAll:
     mov [rbp-16],rax
     ; These exact layouts dispatch by extension, including 7-byte MTV.
     mov rcx,[rbp-8]
+    lea rdx,[szExtKaguyaAp83]
+    call IsExtIn
+    test eax,eax
+    jnz .ap83
+    mov rcx,[rbp-8]
     lea rdx,[szExtFarbfeld78]
     call IsExtIn
     test eax,eax
@@ -7792,6 +7852,9 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'E'
     jmp .whole
+.ap83:
+    lea rax,[DecodeKaguyaAp83]
+    jmp .simple78
 .ff78:
     lea rax,[DecodeFarbfeld78]
     jmp .simple78
@@ -11154,6 +11217,8 @@ ScanThread:
     mov dword [scanUnicodeCount],0
     mov dword [scanReparseCount],0
     mov dword [scanDirErrorCount],0
+    mov dword [scanProbeSkip84],0
+    mov dword [scanProbeUnknown84],0
     mov dword [scanDepthCount],0
 .keepscanstats:
     mov qword [queueTicket],0
@@ -11312,6 +11377,14 @@ ScanThread:
     xor r8d,r8d
     call LogFmt2
 .nolong:
+    mov edx,[scanProbeSkip84]
+    mov r8d,[scanProbeUnknown84]
+    mov eax,edx
+    or eax,r8d
+    jz .noambiguous
+    lea rcx,[szFmtScanProbe84]
+    call LogFmt2
+.noambiguous:
     lea rcx,[szFmtInventoryIssues]
     mov edx,[inventoryAllocFailed]
     mov r8d,[longPathCount]

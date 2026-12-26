@@ -11,6 +11,10 @@ global DirectDecode
 extern generation,thumbSize,threadWorkPtr,threadWorkCap,threadPixPtr,threadPixCap,threadFileBufPtr,threadFileBufCap,threadBudgetUnits,threadBudgetDeadline,scratch,usResize,resizeCount
 extern GetTickCount64,VirtualAlloc,VirtualFree,lstrlenA,NowUs,SetPhase,GetDC,CreateCompatibleBitmap,SetDIBits,DeleteObject,ReleaseDC
 section .text
+; This harness invokes PNG only. Production compares decoder function
+; addresses for dispatch; the distinct unreachable Amiga entry is required.
+DecodeRetroAmigaNative:
+ ud2
 DirectDecode:
  push rbp
  mov rbp,rsp

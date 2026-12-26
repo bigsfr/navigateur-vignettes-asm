@@ -1,0 +1,9 @@
+# V83 : MSX2 SCREEN 6 et KaGuYa AP
+
+Deux extensions nouvelles sur la base de la V82 (10331c684bdd7bc132746fab7dd065d5982b9295).
+
+- **.sc6** : image MSX2 non entrelacée, 512 × 192 ou 512 × 212. BSAVE strict : départ 0, fin inclusive conforme, adresse d'exécution nulle. Quatre pixels par octet, index du pixel le plus à gauche dans les bits 7-6. Longueurs de contenu : 24576, 27136, 30368 (palette comprise) ou 32768 octets. Bitmap uniquement ; sprites non superposés. Les deux tailles avec zone de palette sont interprétées comme 212 lignes. Pas de dump brut sans en-tête, ni page entrelacée ou compactée. Référence : [Pratique du MSX2, SCREEN 6](https://download.file-hunter.com/Books/FR/pratiqueduMSX2.pdf#page=190).
+- **.cgw** : image autonome KaGuYa AP. Signature AP, dimensions LE32, indicateur 24 ou 32. Le raster contient dans les deux cas **quatre octets BGRA par pixel**, de bas en haut. La longueur doit correspondre exactement. La transparence est conservée. Aucun autre suffixe, fichier compagnon, exécutable ou archive n'est pris en charge par cet ajout. Référence : [implémentation et écrivain GARbro ImageAP.cs](https://github.com/morkt/GARbro/blob/master/ArcFormats/Kaguya/ImageAP.cs).
+- Tests cloud : 4 représentations SC6 et 8 images CGW synthétiques, comparaison BGRA à l'original pixel par pixel ; 20 et 40 entrées non valides refusées. Tests indépendants construits depuis les pixels, sans image de jeu. Aucun échantillon de jeu réel ni test physique Windows pour ce lot.
+
+Depuis le répertoire sources, assembler tests/retro_misc/harness_retro_misc.asm en ELF64 (NASM -I./), lier avec ld, puis passer son chemin à tests/test_sc6_v83.py et tests/test_kaguya_ap83.py. Le script tests/test_retro_v83_pipeline.py vérifie DecodeThumb, le stockage et la relecture du cache via les shims Win32.
