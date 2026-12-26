@@ -34,3 +34,9 @@ int decode_crx(const void*p,size_t n,void*i){return DecodeVnCrxNative(p,n,160,i)
 extern __attribute__((ms_abi)) int DecodeVnLfgNative(const void*,size_t,int,void*),DecodeVnWcgNative(const void*,size_t,int,void*);
 int decode_lfg(const void*p,size_t n,void*i){return DecodeVnLfgNative(p,n,160,i);}
 int decode_wcg(const void*p,size_t n,void*i){return DecodeVnWcgNative(p,n,160,i);}
+
+extern __attribute__((ms_abi)) int DecodeVnDrsPlain(const void*,size_t,int,void*);
+int decode_drs(const void*p,size_t n,void*i){return DecodeVnDrsPlain(p,n,160,i);}
+
+extern __attribute__((ms_abi)) int DecodeVnGalPlain(const void*,size_t,int,void*);
+int decode_gal(const void*p,size_t n,void*i){return DecodeVnGalPlain(p,n,160,i);}

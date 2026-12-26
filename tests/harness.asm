@@ -16,6 +16,8 @@ global _start
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc" ; v42 perf JPEG
 %include "jpeg-perf-v43.inc"
+%include "pcxpsd.inc"
+%include "exr_scanline_v76.inc"
 %include "anieps.inc"
 _start:
     mov rax,[rsp]
@@ -73,6 +75,8 @@ _start:
     mov rdx,rbp
     mov r8,[hdr+32]
     lea r9,[info]
+    cmp eax,'x'
+    je .exr76
     cmp eax,'g'
     je .gif
     cmp eax,'p'
@@ -86,6 +90,9 @@ _start:
     cmp eax,'r'
     je .iafrle
     jmp .fail
+.exr76:
+    call DecodeExrScan76
+    jmp .result
 .gif:
     call DecodeGifNative
     jmp .result

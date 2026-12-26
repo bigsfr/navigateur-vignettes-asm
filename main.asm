@@ -240,11 +240,11 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v75"
+%define APP_VERSION "v76"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
-%define RENDER_VERSION 58 ; ILBM direct RGB and line palettes + proven alpha; normal only
+%define RENDER_VERSION 59 ; V76 extended decoder coverage and DDS alpha correction; normal only
 ; REGLE CACHE (revue secu, a appliquer a chaque changement) :
 ; bumper RENDER_VERSION des qu'un changement modifie les PIXELS
 ; produits pour un meme fichier (correction/ajout de decodeur,
@@ -6211,12 +6211,36 @@ DecodeViaDecoder:
     je .semanticalpha
     cmp eax,'v'
     je .semanticalpha
+    ; DDS DX10 straight-alpha BGRA8 variants only. DX10 alpha mode at
+    ; offset 144 = 1 (straight); never mix unknown/premultiplied modes.
+    cmp eax,'1'
+    jne .notdx10alpha
+    cmp qword [rbp-16],148
+    jb .notdx10alpha
+    mov rdx,[rbp-8]
+    cmp dword [rdx],'DDS '
+    jne .notdx10alpha
+    cmp dword [rdx+84],'DX10'
+    jne .notdx10alpha
+    cmp dword [rdx+144],1
+    jne .notdx10alpha
+    cmp dword [rdx+128],87
+    je .semanticalpha
+    cmp dword [rdx+128],91
+    je .semanticalpha
+.notdx10alpha:
+    cmp eax,'t'
+    je .semanticalpha
     ; Route R is shared: only the ILBM decoder (context 1) proves alpha.
     cmp eax,'R'
     jne .alphaknown
     lea rax,[DecodeRetroAmigaNative]
     cmp rax,[rbp-40]
     jne .alphaknown
+    cmp dword [rbp-288+64],2377 ; INFO: transparent Workbench pen zero
+    je .semanticalpha
+    cmp dword [rbp-288+64],2121 ; DEEP: straight BGRA
+    je .semanticalpha
     cmp dword [rbp-288+64],329
     je .semanticalpha
     jmp .alphaknown
@@ -6430,6 +6454,7 @@ IsSvgExt:
 
 
 ; v42 listes extensions formats1/2 + JP2/JXL (chaines zero, double zero final)
+szExtSvgzOnly db "svgz",0,0
 szExtFormats db "pbm",0,"pgm",0,"ppm",0,"pam",0,"pnm",0,"xbm",0,"xpm",0
     db "picon",0,"wbmp",0,"ras",0,"sgi",0,"rgb",0,"xwd",0
     db "hdr",0,"dds",0,"pcd",0,"pes",0,"mng",0,"pict",0,"pct",0,0
@@ -6440,11 +6465,13 @@ szExtVnRct db "rct",0,0
 szExtVnCrx db "crx",0,0
 szExtVnLgf db "lgf",0,0
 szExtVnVsp db "vsp",0,0
+szExtVnGalPlain db "gal",0,0
+szExtVnDrsPlain db "drg",0,"ggd",0,"dgd",0,0
 szExtVnWip db "wip",0,"wi0",0,"msk",0,0
 szExtVnG00 db "g00",0,0
 szExtVn db "qnt",0,"pms",0,0
 szExtVnHg db "hg2",0,"hg3",0,0
-szExtVnTlg db "tlg",0,"tlg5",0,0
+szExtVnTlg db "tlg",0,"tlg5",0,"tlg6",0,0
 szExtVnMore db "gga",0,"ggs",0,"vrs",0,"pdt",0,"rc8",0,0
 szExtJxl db "jxl",0,0
 szExtSai1 db "sai",0,0
@@ -6453,20 +6480,27 @@ szExtGrp db "grp",0,0
 ; v51 retro : listes par groupe de decodeurs maison
 szExtIlbmAliases db "ham6",0,"ham8",0,"256",0,0
 szExtRetroAmiga db "iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
-    db "rgb8",0,"rgbn",0,"cdxl",0,"anim",0,0
+    db "info",0,"deep",0,"rgb8",0,"rgbn",0,"cdxl",0,"anim",0,0
+szExtStad db "pac",0,0
 szExtRetroAtari db "pi1",0,"pi2",0,"pi3",0,"pc1",0,"pc2",0,"pc3",0
     db "neo",0,"spc",0,"sps",0,"koa",0,"kla",0,"dd",0,"ddl",0,"aas",0
     db "spu",0,"ximg",0,"doo",0,"sd0",0,"sd1",0,"sd2",0,"ca1",0,"ca2",0,"ca3",0
+    db "lpk",0,"mpk",0,"hpk",0
+    db "tn4",0,"tn5",0,"tn6",0
+    db "tny",0,"tn1",0,"tn2",0,"tn3",0
     db "fli",0,"flc",0,"macp",0,"mpnt",0,"img",0,0
 szExtRetroMisc db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"cpc",0
     db "hgr",0,"shr",0,"mag",0,"chr",0,"gbt",0,"xga",0,0
 szExtPngOnly db "png",0,0
 szExtBmpOnly db "bmp",0,0
 szExtRetroAll db "ham6",0,"ham8",0,"256",0,"iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
-    db "rgb8",0,"rgbn",0,"cdxl",0,"anim",0,"pi1",0,"pi2",0,"pi3",0
+    db "info",0,"deep",0,"rgb8",0,"rgbn",0,"cdxl",0,"anim",0,"pi1",0,"pi2",0,"pi3",0
     db "pc1",0,"pc2",0,"pc3",0,"neo",0,"spc",0,"sps",0,"koa",0,"kla",0
     db "dd",0,"ddl",0,"aas",0,"fli",0,"flc",0,"macp",0,"mpnt",0,"img",0
     db "spu",0,"ximg",0,"doo",0,"sd0",0,"sd1",0,"sd2",0,"ca1",0,"ca2",0,"ca3",0
+    db "lpk",0,"mpk",0,"hpk",0
+    db "tn4",0,"tn5",0,"tn6",0
+    db "tny",0,"tn1",0,"tn2",0,"tn3",0
     db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"cpc",0,"hgr",0,"shr",0
     db "mag",0,"chr",0,"gbt",0,"xga",0,0
 
@@ -7250,6 +7284,16 @@ DecodeNativeAll:
     test eax,eax
     jnz .vnvsp
     mov rcx,[rbp-8]
+    lea rdx,[szExtVnGalPlain]
+    call IsExtIn
+    test eax,eax
+    jnz .vngal
+    mov rcx,[rbp-8]
+    lea rdx,[szExtVnDrsPlain]
+    call IsExtIn
+    test eax,eax
+    jnz .vndrs
+    mov rcx,[rbp-8]
     lea rdx,[szExtVnWip]
     call IsExtIn
     test eax,eax
@@ -7277,6 +7321,17 @@ DecodeNativeAll:
     call IsExtIn
     test eax,eax
     jnz .vnmore
+    mov rcx,[rbp-8]
+    lea rdx,[szExtStad]
+    call IsExtIn
+    test eax,eax
+    jz .notstad
+    mov rax,[rbp-16]
+    cmp dword [rax],'pM85'
+    je .retroataric64
+    cmp dword [rax],'pM86'
+    je .retroataric64
+.notstad:
     mov rax,[rbp-16]
     cmp word [rax],0xD8FF
     je .jpegclose
@@ -7286,6 +7341,8 @@ DecodeNativeAll:
     je .gif
     ; ANI/ICO/CUR/EPS-DOS/TIFF natifs maison (anieps.inc) par signature,
     ; avant le scan SVG (tetes binaires). Voie 'I' icone/ANI, 'X' EPS/TIFF.
+    cmp dword [rax],20000630
+    je .nativeexr76
     cmp dword [rax],0xC6D3D0C5    ; EPS DOS C5 D0 D3 C6
     je .epsx
     cmp dword [rax],0x002A4949    ; TIFF "II" + 42
@@ -7402,6 +7459,26 @@ DecodeNativeAll:
 .v42sig:
     ; v42 signatures formats1/2 + JP2/JXL placeholder raison7
     mov rax,[rbp-16]
+    cmp word [rax],0x8b1f
+    jne .notgzip
+    cmp byte [rax+2],8
+    jne .notgzip
+    mov rcx,[rbp-8]
+    lea rdx,[szExtSvgzOnly]
+    call IsExtIn
+    test eax,eax
+    jnz .svgz
+.notgzip:
+    mov rax,[rbp-16]
+    cmp dword [rax],0x5ca1ab13
+    je .moderntex
+    cmp dword [rax],'icns'
+    je .moderntex
+    cmp dword [rax],0x03525650
+    je .moderntex
+    cmp dword [rax],0x58544bab
+    je .moderntex
+    mov rax,[rbp-16]
     cmp dword [rax],0x20534444    ; "DDS "
     je .formats
     cmp dword [rax],0x474E4D8A    ; MNG 8A 4D 4E 47
@@ -7484,6 +7561,11 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'X'
     jmp .whole
+.nativeexr76:
+    lea rax,[DecodeExrScan76]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'E'
+    jmp .whole
 .retroamiga:
     lea rax,[DecodeRetroAmigaNative]
     mov [rbp-32],rax
@@ -7529,6 +7611,16 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'v'
     jmp .whole
+.vngal:
+    lea rax,[DecodeVnGalPlain]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
+.vndrs:
+    lea rax,[DecodeVnDrsPlain]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
 .vnwip:
     lea rax,[DecodeVnWipNative]
     mov [rbp-32],rax
@@ -7558,6 +7650,16 @@ DecodeNativeAll:
     lea rax,[DecodeVnNative]
     mov [rbp-32],rax
     mov qword [rbp-40],'v'
+    jmp .whole
+.svgz:
+    lea rax,[DecodeSvgzNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'V'
+    jmp .svgcapchk
+.moderntex:
+    lea rax,[DecodeModernTexture]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'t'
     jmp .whole
 .formats:
     lea rax,[DecodeFormatsNative]
@@ -7815,6 +7917,7 @@ DecodeNativeAll:
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc" ; v42 perf JPEG (apres decoders.inc)
 %include "jpeg-perf-v43.inc" ; v43 multi-symbole baseline (apres v42)
+%include "exr_scanline_v76.inc"
 %include "anieps.inc" ; IAF RLE + ANI/ICO/CUR + EPS DOS apercu TIFF + TIFF maison
 %include "bmpfix.inc" ; v41 BMP 1/4/8/16/24/32 + RLE8/RLE4 + bitfields
 %include "bmp_partial.inc"
@@ -7828,11 +7931,14 @@ DecodeNativeAll:
 %include "vn_crx.inc"
 %include "vn_lgf_vsp.inc"
 %include "vn_wip.inc"
+%include "vn_drs_plain.inc"
+%include "vn_gal_plain.inc"
 %include "vn_g00.inc"
 %include "vn_hg.inc" ; HG2/HG3 sparse zlib/planes
 %include "psp.inc" ; v41 Paint Shop Pro maison
 %include "dxf.inc" ; v41 DXF ASCII/binaire rendu maison
 %include "formats1.inc" ; v42 Netpbm/XBM/XPM/PICON/WBMP/RAS/SGI/XWD maison
+%include "modern_texture.inc"
 %include "formats2.inc" ; v42 HDR/DDS/PCD/PES/MNG/PICT maison
 %include "retro_amiga.inc" ; v51 Amiga IFF ILBM/HAM/EHB/ACBM/RGB8/RGBN/ANIM/CDXL detail73
 %include "retro_atari_c64.inc" ; v51 Atari DEGAS/NEO/Spectrum512 C64 Koala/Doodle/AAS FLI/FLC MacPaint GEM detail74
@@ -7848,6 +7954,7 @@ DecodeNativeAll:
 %include "avif2.inc" ; v47/v48 AVIF socle : entropie CDF + intra DC/V/H/PAETH (bords/egalite spec corriges v48) + YUV->BGRA + porte couverture
 %include "av1_tables.inc" ; v48 tables normatives AV1 generees (CDF par defaut, scans, quant ; provenance en-tete, RAPPORT-AVIF-V48.md)
 %include "avif3.inc" ; v48 decodeur tuile AV1 intra maison (5973 lignes, MAE=0 sous-ensemble prouve, refus propre hors sous-ensemble)
+%include "svgz.inc"
 %include "svg.inc" ; v29 decodeur SVG maison (formes/path/transforms, AA 4x4)
 %include "dragdrop.inc" ; v38 drag and drop OLE source CF_HDROP
 %include "xcf.inc" ; v52 decodeur GIMP XCF maison (voie G, detail 76)

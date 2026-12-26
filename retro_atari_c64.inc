@@ -319,6 +319,14 @@ RetroCore:
     jb .legacy
     cmp qword [rbp+RL_CTX],48
     jbe At73Raw
+    cmp qword [rbp+RL_CTX],52
+    jbe At76Tiny
+    cmp qword [rbp+RL_CTX],53
+    je At76Stad
+    cmp qword [rbp+RL_CTX],56
+    jbe At76Dali
+    cmp qword [rbp+RL_CTX],59
+    jbe At76Tiny
 .legacy:
     mov rax,[rbp+RL_CTX]
     cmp rax,7
@@ -3445,6 +3453,17 @@ RetroC64Pal:
     dd 0xFF6F4F25,0xFF433900,0xFF9A6759,0xFF444444
     dd 0xFF6C6C6C,0xFF9AD284,0xFF6C5EB5,0xFF959595
 RetroExtTab:
+    db "tn4",0,57
+    db "tn5",0,58
+    db "tn6",0,59
+    db "pac",0,53
+    db "lpk",0,54
+    db "mpk",0,55
+    db "hpk",0,56
+    db "tny",0,49
+    db "tn1",0,50
+    db "tn2",0,51
+    db "tn3",0,52
     db "doo",0,42
     db "sd0",0,43
     db "sd1",0,44
@@ -3481,3 +3500,5 @@ RetroExtTab:
 section .text
 
 %include "atari73_raw.inc"
+
+%include "atari76_packed.inc"

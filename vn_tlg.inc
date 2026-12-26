@@ -1,7 +1,7 @@
 ; Native KiriKiri TLG5.0 raw and TLG0.0 structured wrapper.
 ; Format facts: official krkrz visual/SaveTLG5.cpp, LoadTLG.cpp
 ; (W.Dee and contributors). Original NASM implementation, no code copied.
-; BGRA straight; additive alpha mode and TLG6 rejected, no neighbor files.
+; BGRA straight; additive alpha mode rejected, no neighbor files.
 DecodeVnTlgNative:
     push rbp
     mov rbp,rsp
@@ -77,6 +77,9 @@ DecodeVnTlgNative:
     mov rsi,[rbp-72]
     mov r13,[rbp-176]
 .raw:
+    mov rax,0x7200302e36474c54
+    cmp [rsi],rax
+    je VnTlg6
     mov rax,0x7200302e35474c54   ; TLG5.0 NUL r
     cmp [rsi],rax
     jne .unsupported
@@ -432,3 +435,5 @@ DecodeVnTlgNative:
 .taglenbad:
     stc
     ret
+
+%include "vn_tlg6.inc"

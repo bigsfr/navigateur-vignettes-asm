@@ -4,10 +4,10 @@
 
 Le navigateur procède en deux temps : il liste le fichier d’après son extension, puis tente de produire une vignette d’après son contenu. Un aperçu intégré ou réduit n’équivaut pas au décodage de l’image entière.
 
-Inventaire et décodeurs des sources V75 (formats hérités de V73).
+Inventaire et décodeurs du candidat V76.
 
-**466 extensions référencées dans l'inventaire** ([table source](../formats.inc)), et non
-466 décodeurs. Les extensions organisent le scan ; les signatures et
+**483 extensions référencées dans l'inventaire** ([table source](../formats.inc)), et non
+483 décodeurs. Les extensions organisent le scan ; les signatures et
 en-têtes sont validés au décodage. Une variante absente ou non prise en
 charge reste un placeholder. Quelques familles effectivement décodées :
 
@@ -34,11 +34,14 @@ Windows ni extraction d'archives de jeux.
 | .vrs | `DO\0\0` | D.O., palette 256 couleurs B/R/G, LZ et littéraux |
 | .pdt | `PDT10` / `PDT11` | AVG32, BGR et alpha pour 10 ; palette BGRX opaque pour 11, alpha 11 refusé |
 | .rc8 | `98 5A 92 9A 38 5F 30 30` | Majiro, palette RGB, références spatiales ; aucune variante RCT |
-| .tlg / .tlg5 | `TLG5.0\0raw\x1a` ; wrapper `TLG0.0\0sds\x1a` | KiriKiri, 3/4 canaux, plans bruts ou LZSS, alpha droit ; TLG6, addalpha et compositions externes refusés |
+| .tlg / .tlg5 | `TLG5.0\0raw\x1a` ; wrapper `TLG0.0\0sds\x1a` | KiriKiri, 3/4 canaux, plans bruts ou LZSS, alpha droit ; addalpha et compositions externes refusés |
+| .tlg / .tlg6 | TLG6.0 brut ou wrapper TLG0.0 | KiriKiri RGB/RGBA 8 bits/canal, Golomb adaptatif, 16 filtres couleur, prédiction MED et AVG, blocs partiels. Pas de mode mono-canal, addalpha, tables externes ni composition externe. |
 | .hg2 | `HG-2` | CatSystem, v0x10/20/25, BGR24 ou BGRA32, zlib + plans/delta ; une frame |
-| .hg3 | `HG-3` | CatSystem, v0x300, une frame et slice img0000 pleine hauteur, BGR24/BGRA32 ; JPEG/WebP encapsulés, slices/frames multiples refusés |
-| .g00 | extension + structure | RealLive type 0 BGR24 ou 1 palette BGRA ; type 2 tuilé refusé (V71) |
-| .wip / .wi0 / .msk ; .mos signature uniquement | `WIPF` | Will monoframe 8/24 bits, aucun masque externe (V71) |
+| .hg3 | `HG-3` | CatSystem, v0x300, vignette de la première trame, mono ou multi-images ; img0000 pleine hauteur BGR24/BGRA32. Frames et tags contrôlés, sans remplissage de fin de trame. Pas de lecture animée, de JPEG/WebP encapsulés ni de slices multiples |
+| .gal | Gale100–107 | Un calque visible BGR24 de la taille de l’image, alpha séparé facultatif. Gale100–102 brut ; Gale103–107 brut ou zlib sans blocs, non mélangé. JPEG, blocs et multilayer non gérés. |
+| .drg / .ggd / .dgd | marqueurs DRS FULL, TRUE, HIGH | Digital Romance System, flux standard non chiffré, BGR24 ou RGB565 ; variantes chiffrées exclues, aucune recherche de clé |
+| .g00 | extension + structure | RealLive type 0 BGR24 ou 1 palette BGRA ; type 2 BGRA à une région, un ou plusieurs rectangles dans le canevas. Multi-régions non géré |
+| .wip / .wi0 / .msk ; .mos signature uniquement | `WIPF` | Will 8/24 bits, mono ou multi-images ; aperçu de la première image. Table et limites de chaque image vérifiées, sans composition ni masque externe |
 | .lgf | `lgf` + profondeur 9/24/32 | Leaf brut, palette RGBX ou BGR24/BGRX32 opaque (V73) |
 | .vsp | extension + géométrie/flux exacts | AliceSoft PC98 4 plans, RLE et références colonnes/plans, palette BRG (V73) |
 | .rct | `98 5A 92 9A TC00/TC01` | Majiro clair autonome, BGR24, sans base/masque externe ; protégé refusé (V73) |
@@ -53,20 +56,15 @@ Voir [rapport QNT/PMS](../RAPPORT-VN-V69.md), [rapport lot D.O./PDT/RC8](../RAPP
 
 ## Images Amiga et Atari ST
 
-Amiga : ILBM/PBM/ACBM/HAM/EHB/RGB8/RGBN déjà partiellement pris en charge.
-V73 ajoute ILBM24 RGB brut/ByteRun1 avec masque, SHAM v0, CTBL et
-PCHG brut RGB444/888 sans alpha. .ham6/.ham8/.256 vérifiés par FORM ILBM
-et CAMG, aucun forçage de mode par suffixe. ILBM32, PCHG Huffman,
-DYCP autonome, DCTV/HAM-E, DEEP et INFO restent hors support validé.
-ANIM/CDXL seulement première image admissible.
+Amiga : V73 ILBM/PBM/ACBM/HAM/EHB/RGB8/RGBN, ILBM24, SHAM/CTBL/PCHG brut. V76 ajoute ILBM32 RGBA, PCHG Huffman, FORM DEEP RGB/RGBA brut/TVDC, et icône Workbench INFO classique. Alpha prouvé pour les variantes détaillées. DYCP/DCTV/HAM-E, icônes récentes et animation entière restent hors couverture. [Matrice Amiga V76](FORMATS-AMIGA-V76.md).
 
-Atari ST : DEGAS PI1–3 et PC1–3, NEOchrome, Spectrum SPC/SPS/SPU,
-GEM IMG/XIMG sous-ensembles. V73 active l'inventaire PC1–3/SPU/XIMG
-et ajoute Doodle .doo mono 640×400, Dali .sd0–2 brut, CrackArt
-.ca1–3 brut, palette ST/STE. Pas de CrackArt/Dali compressé, Tiny
-Stuff ni STAD/PAC, pas d'archives ou de formats composites externes.
-Les cinq extensions déjà décodables ne sont pas cinq nouveaux codecs.
-Voir [rapport Amiga](../RAPPORT-AMIGA-V73.md) et [rapport Atari](../RAPPORT-ATARI-V73.md).
+Atari ST : DEGAS PI1–3 et PC1–3, NEOchrome, Spectrum SPC/SPS/SPU, GEM IMG/XIMG sous-ensembles, Doodle, Dali/CrackArt bruts. V76 ajoute Dali compressé (LPK/MPK/HPK), CrackArt compressé, Tiny Stuff et STAD/PAC avec signature vérifiée (pas de réinterprétation générique du PAC Arma). [Rapport Atari V76](../RAPPORT-ATARI-V76.md).
+
+## Photo, textures et SVGZ — V76
+
+- TIFF Deflate (bandes, 8 et 32946), OpenEXR scanline RGB/Y HALF/FLOAT non compressé, DNG aperçu JPEG IFD1 uniquement (pas de dématriçage). [Limites](PHOTO-V76.md).
+- KTX/KTX2 2D RGBA8/BGRA8 non compressés, PVR v3 RGBA/BGRA non compressés, ICNS représentations PNG, ASTC blocs constants seulement, DDS DXGI alpha corrigé. [Limites](FORMATS-TEXTURES-V76.md).
+- SVGZ gzip à un membre, CRC32/ISIZE et tailles bornées. [Limites](FORMATS-SVGZ-V76.md).
 
 ## Transparence et aperçus réduits
 
@@ -84,25 +82,25 @@ Ces extensions sont recherchées lors du parcours. **Cette liste n’est pas une
 
 **C** : `.ca1`, `.ca2`, `.ca3`, `.cal`, `.cals`, `.cam`, `.cap`, `.cb7`, `.cba`, `.cbr`, `.cbt`, `.cbz`, `.ccp4`, `.cdf`, `.cdr`, `.cdxl`, `.cgm`, `.chr`, `.cin`, `.cineon`, `.clip`, `.clp`, `.cmx`, `.cpc`, `.cpt`, `.cr2`, `.cr3`, `.crw`, `.crx`, `.cs1`, `.csp`, `.ct`, `.cub`, `.cur`, `.cut`, `.czi`
 
-**D** : `.dcm`, `.dcr`, `.dcs`, `.dcx`, `.dd`, `.ddl`, `.dds`, `.dem`, `.dib`, `.dic`, `.dicom`, `.djv`, `.djvu`, `.dm3`, `.dm4`, `.dng`, `.doo`, `.dpx`, `.drf`, `.drw`, `.dt0`, `.dt1`, `.dt2`, `.dted`, `.dv`, `.dwf`, `.dwfx`, `.dxf`
+**D** : `.dcm`, `.dcr`, `.dcs`, `.dcx`, `.dd`, `.ddl`, `.dds`, `.deep`, `.dem`, `.dgd`, `.dib`, `.dic`, `.dicom`, `.djv`, `.djvu`, `.dm3`, `.dm4`, `.dng`, `.doo`, `.dpx`, `.drf`, `.drg`, `.drw`, `.dt0`, `.dt1`, `.dt2`, `.dted`, `.dv`, `.dwf`, `.dwfx`, `.dxf`
 
 **E** : `.ecw`, `.eip`, `.em`, `.emf`, `.eps`, `.epsf`, `.epsi`, `.ept`, `.erf`, `.etc2`, `.exr`
 
 **F** : `.farbfeld`, `.fax`, `.ff`, `.fff`, `.fig`, `.fit`, `.fits`, `.flc`, `.fli`, `.flif`, `.fpx`, `.fsh`, `.fts`, `.ftx`, `.fxm`
 
-**G** : `.g00`, `.g3`, `.g4`, `.gbr`, `.gbt`, `.ge5`, `.gem`, `.gga`, `.ggs`, `.gif`, `.gih`, `.gim`, `.gnf`, `.gpkg`, `.gpr`, `.gra`, `.gray`, `.grb`, `.grd`, `.grey`, `.grib`, `.grib2`, `.grp`, `.gtx`, `.gxt`
+**G** : `.g00`, `.g3`, `.g4`, `.gal`, `.gbr`, `.gbt`, `.ge5`, `.gem`, `.gga`, `.ggd`, `.ggs`, `.gif`, `.gih`, `.gim`, `.gnf`, `.gpkg`, `.gpr`, `.gra`, `.gray`, `.grb`, `.grd`, `.grey`, `.grib`, `.grib2`, `.grp`, `.gtx`, `.gxt`
 
-**H** : `.h4`, `.h5`, `.hald`, `.ham`, `.ham6`, `.ham8`, `.hdf`, `.hdf5`, `.hdp`, `.hdr`, `.he2`, `.he5`, `.heic`, `.heics`, `.heif`, `.heifs`, `.hg2`, `.hg3`, `.hgl`, `.hgr`, `.hgt`, `.his`, `.hpgl`, `.hrz`
+**H** : `.h4`, `.h5`, `.hald`, `.ham`, `.ham6`, `.ham8`, `.hdf`, `.hdf5`, `.hdp`, `.hdr`, `.he2`, `.he5`, `.heic`, `.heics`, `.heif`, `.heifs`, `.hg2`, `.hg3`, `.hgl`, `.hgr`, `.hgt`, `.his`, `.hpgl`, `.hpk`, `.hrz`
 
-**I** : `.ia`, `.iaf`, `.icb`, `.icl`, `.icns`, `.ico`, `.ics`, `.ids`, `.iff`, `.iiq`, `.ilbm`, `.img`, `.imh`, `.ims`, `.inta`, `.ipg`, `.ipl`, `.iwi`
+**I** : `.ia`, `.iaf`, `.icb`, `.icl`, `.icns`, `.ico`, `.ics`, `.ids`, `.iff`, `.iiq`, `.ilbm`, `.img`, `.imh`, `.ims`, `.info`, `.inta`, `.ipg`, `.ipl`, `.iwi`
 
 **J** : `.j2c`, `.j2k`, `.j6i`, `.jb2`, `.jbg`, `.jbig`, `.jbig2`, `.jfif`, `.jhc`, `.jls`, `.jng`, `.jp2`, `.jpc`, `.jpe`, `.jpeg`, `.jpf`, `.jpg`, `.jph`, `.jpm`, `.jps`, `.jpx`, `.jxl`, `.jxr`, `.jxs`
 
 **K** : `.k25`, `.kdc`, `.kla`, `.koa`, `.kra`, `.ktx`, `.ktx2`
 
-**L** : `.lan`, `.lbm`, `.ldf`, `.lfg`, `.lfp`, `.lfr`, `.lgf`, `.lif`, `.liff`, `.lmp`, `.lsm`, `.lwf`
+**L** : `.lan`, `.lbm`, `.ldf`, `.lfg`, `.lfp`, `.lfr`, `.lgf`, `.lif`, `.liff`, `.lmp`, `.lpk`, `.lsm`, `.lwf`
 
-**M** : `.m8`, `.mac`, `.macp`, `.mag`, `.map`, `.mat`, `.mbtiles`, `.mdc`, `.mdp`, `.mef`, `.met`, `.mfw`, `.mif`, `.miff`, `.mip`, `.mjp2`, `.mng`, `.mono`, `.mos`, `.mpc`, `.mpnt`, `.mrc`, `.mrw`, `.mrxs`, `.msk`, `.mtex`, `.mtv`
+**M** : `.m8`, `.mac`, `.macp`, `.mag`, `.map`, `.mat`, `.mbtiles`, `.mdc`, `.mdp`, `.mef`, `.met`, `.mfw`, `.mif`, `.miff`, `.mip`, `.mjp2`, `.mng`, `.mono`, `.mos`, `.mpc`, `.mpk`, `.mpnt`, `.mrc`, `.mrw`, `.mrxs`, `.msk`, `.mtex`, `.mtv`
 
 **N** : `.nd2`, `.ndpi`, `.nef`, `.neo`, `.nii`, `.nitf`, `.nlm`, `.nrw`, `.ntf`, `.nut`
 
@@ -116,7 +114,7 @@ Ces extensions sont recherchées lors du parcours. **Cette liste n’est pas une
 
 **S** : `.sai`, `.sai2`, `.sc2`, `.sc5`, `.sc7`, `.sc8`, `.scn`, `.sct`, `.sd0`, `.sd1`, `.sd2`, `.sdat`, `.sdf`, `.ser`, `.sff`, `.sfw`, `.sgi`, `.sham`, `.shr`, `.sid`, `.sif`, `.sis`, `.six`, `.sixel`, `.sk1`, `.sketch`, `.spc`, `.spf`, `.spiff`, `.spr`, `.sps`, `.spu`, `.sr2`, `.srf`, `.srw`, `.sti`, `.stk`, `.sun`, `.svg`, `.svgz`, `.svs`, `.sxd`
 
-**T** : `.tex`, `.tfx`, `.tga`, `.thm`, `.tif`, `.tiff`, `.tim`, `.tlg`, `.tlg5`, `.tm2`, `.tpl`, `.tub`, `.txd`
+**T** : `.tex`, `.tfx`, `.tga`, `.thm`, `.tif`, `.tiff`, `.tim`, `.tlg`, `.tlg5`, `.tlg6`, `.tm2`, `.tn1`, `.tn2`, `.tn3`, `.tn4`, `.tn5`, `.tn6`, `.tny`, `.tpl`, `.tub`, `.txd`
 
 **U** : `.ufo`, `.uil`, `.uvfits`, `.uyvy`
 

@@ -204,6 +204,10 @@
 %define RA_PCEND -784
 %define RA_PCLINES -792
 %define RA_PCCHANGES -800
+%define RA_PCUNPACK -808
+%define RA_PCMASK   -816
+%define RA_PCOFF    -824
+%define RA_PCMSIZE  -832
 
 ; Batch budget (decodeur principal uniquement) : charge %2 unites
 ; tous les %1 items, saute a .fail si depasse. Ecrase rax,rdx,rcx.
@@ -223,13 +227,13 @@
 DecodeRetroAmigaNative:
     push rbp
     mov rbp,rsp
-    sub rsp,800
+    sub rsp,832
     push rdi
     push rsi
     mov r10,rcx                   ; rep stosq ecrase rcx
-    lea rdi,[rbp-800]
+    lea rdi,[rbp-832]
     xor eax,eax
-    mov ecx,100
+    mov ecx,104
     rep stosq
     mov [rbp+RA_BUF],r10
     mov [rbp+RA_LEN],rdx
@@ -254,6 +258,14 @@ DecodeRetroAmigaNative:
     cmp qword [rbp+RA_LEN],12
     jb .unknown
     mov rcx,[rbp+RA_BUF]
+    cmp dword [rcx],0x010010e3 ; classic Amiga DiskObject E310 version 1
+    jne .notinfo
+    mov eax,9
+    mov edx,'i'
+    call RASetCtx
+    call RADecodeIcon
+    jmp .exitcode
+.notinfo:
     cmp dword [rcx],0x4D524F46    ; "FORM"
     je .iff
     jmp .cdxl
@@ -294,6 +306,14 @@ DecodeRetroAmigaNative:
     mov [rbp+RA_FORMEND],rax
     mov rcx,[rbp+RA_BUF]
     mov eax,[rcx+8]               ; type FORM
+    cmp eax,'DEEP'
+    jne .notdeep
+    mov eax,8
+    mov edx,'D'
+    call RASetCtx
+    call RADecodeDeep
+    jmp .exitcode
+.notdeep:
     cmp eax,0x4D424C49            ; ILBM
     je .t_ilbm
     cmp eax,0x204D4250            ; "PBM "
@@ -424,7 +444,35 @@ DecodeRetroAmigaNative:
     mov rcx,[rbp+RA_BUF]
     add rcx,[rbp+RA_LINEPAL]
     cmp word [rcx],0
+    je .pchdr
+    cmp word [rcx],0x0100
     jne .unsupported
+    cmp qword [rbp+RA_LINEPALSZ],32
+    jb .fail
+    mov eax,[rcx+20]
+    bswap eax
+    cmp eax,4
+    jb .fail
+    cmp eax,1022
+    ja .fail
+    test al,1
+    jnz .fail
+    lea edx,[eax+28]
+    mov rax,[rbp+RA_LINEPALSZ]
+    sub rax,rdx
+    jbe .fail
+    test al,3
+    jnz .fail
+    cmp rax,8388608
+    ja .unsupported
+    mov eax,[rcx+24]
+    bswap eax
+    test eax,eax
+    jz .fail
+    cmp eax,8388608
+    ja .unsupported
+    mov [rbp+RA_PCUNPACK],rax
+.pchdr:
     mov ax,[rcx+2]
     cmp ax,0x0100
     je .pflags
@@ -442,7 +490,17 @@ DecodeRetroAmigaNative:
     ja .unsupported
     lea eax,[edx+31]
     shr eax,5
-    lea rax,[rax*4+20]
+    shl eax,2
+    mov [rbp+RA_PCMSIZE],rax
+    cmp qword [rbp+RA_PCUNPACK],0
+    je .pcraw
+    cmp rax,[rbp+RA_PCUNPACK]
+    ja .fail
+    jmp .linevalid
+.pcraw:
+    lea rdx,[rcx+20]
+    mov [rbp+RA_PCMASK],rdx
+    add eax,20
     cmp rax,[rbp+RA_LINEPALSZ]
     ja .fail
     add rax,rcx
@@ -463,8 +521,15 @@ DecodeRetroAmigaNative:
     cmp rax,[rbp+RA_LINEPALSZ]
     jne .fail
 .linevalid:
+    cmp qword [rbp+RA_PLANES],32
+    jne .check24
+    cmp qword [rbp+RA_MASKING],0 ; 32-plane RGBA only: reject additional mask
+    jne .unsupported
+    jmp .directrgba
+.check24:
     cmp qword [rbp+RA_PLANES],24
     jne .indexedplanes
+.directrgba:
     cmp qword [rbp+RA_CTX],1       ; direct-colour FORM ILBM only
     jne .unsupported
     cmp qword [rbp+RA_BODY],0
@@ -476,7 +541,7 @@ DecodeRetroAmigaNative:
     cmp qword [rbp+RA_COMP],1
     ja .unsupported
     mov rax,[rbp+RA_MASKING]
-    add rax,24
+    add rax,[rbp+RA_PLANES]
     mov [rbp+RA_MASKPLANES],rax
     imul rax,[rbp+RA_ROWBYTES]
     mov [rbp+RA_ROWTOTAL],rax
@@ -678,11 +743,21 @@ DecodeRetroAmigaNative:
     add rax,16
     add [rbp+RA_WORK],rax
 .workdone:
+    mov rax,[rbp+RA_WORK]
+    mov [rbp+RA_PCOFF],rax
+    mov rax,[rbp+RA_PCUNPACK]
+    add [rbp+RA_WORK],rax
     add qword [rbp+RA_WORK],16
     and qword [rbp+RA_WORK],-16
     call RACheck
     cmp eax,1
     jne .exitcode
+    cmp qword [rbp+RA_PCUNPACK],0
+    je .pcok
+    call RAExpandPchg
+    test eax,eax
+    jz .fail
+.pcok:
     call RASetupWork
     call RAPaletteCMAP
     ; --- decode selon layout
@@ -1748,7 +1823,8 @@ RAPchgRow:
     not ecx
     and ecx,7
     shr eax,3
-    movzx eax,byte [rsi+20+rax]
+    mov rdx,[rbp+RA_PCMASK]
+    movzx eax,byte [rdx+rax]
     bt eax,ecx
     jnc .ok
     inc qword [rbp+RA_PCLINES]
@@ -1907,6 +1983,23 @@ RADeep24:
     ; low byte red, middle green, high blue -> memory BGRA
     bswap edx
     shr edx,8
+    cmp qword [rbp+RA_PLANES],32
+    jne .mask24
+    mov ecx,8
+    xor eax,eax
+.abits:
+    shr eax,1
+    test byte [r9],r10b
+    jz .acont
+    or al,0x80
+.acont:
+    add r9,r11
+    dec ecx
+    jnz .abits
+    shl eax,24
+    or edx,eax
+    jmp .store
+.mask24:
     cmp qword [rbp+RA_MASKING],0
     je .opaque
     test byte [r9],r10b
@@ -3384,3 +3477,90 @@ RAXORRow:
     jmp .mx
 .done:
     ret
+
+; PCHG v1.2: bounded static tree, BE signed word offsets, MSB first.
+RAExpandPchg:
+    mov rsi,[rbp+RA_BUF]
+    add rsi,[rbp+RA_LINEPAL]
+    mov rdx,[rbp+RA_LINEPALSZ]
+    shl rdx,3
+    add rdx,[rbp+RA_PCUNPACK]
+    call RACharge
+    test eax,eax
+    jz .bad
+    mov rdi,[rbp+RA_INFO]
+    mov rdi,[rdi+INF_WORKPTR]
+    add rdi,[rbp+RA_PCOFF]
+    mov [rbp+RA_PCMASK],rdi
+    mov rax,[rbp+RA_PCMSIZE]
+    add rax,rdi
+    mov [rbp+RA_PCNEXT],rax
+    mov rax,[rbp+RA_PCUNPACK]
+    add rax,rdi
+    mov [rbp+RA_PCEND],rax
+    mov eax,[rsi+20]
+    bswap eax
+    mov r11,[rbp+RA_LINEPALSZ]
+    add r11,rsi
+    lea r8,[rsi+28]               ; tree start
+    lea rsi,[r8+rax]              ; next input byte
+    lea r9,[rsi-2]                ; root
+    mov r10,r9
+    xor ecx,ecx
+.bit:
+    test ecx,ecx
+    jnz .have
+    cmp rsi,r11
+    jae .bad
+    movzx edx,byte [rsi]
+    inc rsi
+    mov ecx,8
+.have:
+    dec ecx
+    add dl,dl
+    jc .right
+    sub r10,2
+    cmp r10,r8
+    jb .bad
+    movzx eax,word [r10]
+    rol ax,8
+    cmp eax,0x100
+    jb .bit
+    cmp eax,0x1ff
+    jbe .leaf
+    test ax,ax
+    js .bit
+    jmp .bad
+.right:
+    movzx eax,word [r10]
+    rol ax,8
+    test ax,ax
+    jns .rightleaf
+    test al,1
+    jnz .bad
+    movsx rax,ax
+    add r10,rax
+    cmp r10,r8
+    jb .bad
+    jmp .bit
+.rightleaf:
+    cmp eax,255
+    ja .bad
+.leaf:
+    mov [rdi],al
+    inc rdi
+    mov r10,r9
+    cmp rdi,[rbp+RA_PCEND]
+    jb .bit
+    sub r11,rsi
+    cmp r11,4
+    jae .bad
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
+    ret
+
+%include "amiga_deep.inc"
+
+%include "amiga_icon.inc"

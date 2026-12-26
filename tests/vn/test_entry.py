@@ -3,9 +3,11 @@ import os,pathlib as P,subprocess as S,tempfile
 from test import qnt,pms
 from test_more import gga,ggs,vrs,pdt10,pdt11,rc8
 from test_tlg import tlg5,chunk,tag
-from test_hg import hg2,hg3
-from test_g00 import rgb,indexed
+from test_hg import hg2,hg3,multihg
+from test_g00 import rgb,indexed,tiled
 from test_wip import wip
+from test_drs import drs
+from test_gal import gal
 from test_lgf_vsp import lgf,vsp
 from test_rct_crx import rct,crx
 from test_lfg_wcg import lfg,wcg
@@ -45,8 +47,16 @@ with tempfile.TemporaryDirectory() as td:
  add('old.hg2',hg2(160,160,4,0x10)[:2])
  add('modern.hg2',hg2(160,160,3,0x25)[:2])
  add('rgba.hg3',hg3(160,160,4,meta=True)[:2])
+ add('tiles.g00',tiled(160,160))
  add('rgb.g00',rgb(160,160))
  add('indexed.G00',indexed(160,160))
+ wf=[wip(160,160,8),wip(3,3,8)]
+ add('album.wip',(b'WIPF'+struct.pack('<HH',2,8)+b''.join(f[0][8:32] for f in wf)+b''.join(f[0][32:] for f in wf),wf[0][1]))
+ add('album.hg3',multihg(hg3(160,160,4,meta=True),hg3(4,4,3))[:2])
+ for typ,ext in enumerate(('drg','ggd','dgd')):add('plain.'+ext,drs(160,160,typ))
+ add('one-layer.gal',gal(160,160))
+ image=(ROOT/'tests/vn/fixtures/krt-160.tlg6').read_bytes()
+ add('krt.tlg6',(image,b''.join(bytes([x^y])*4 for y in range(160) for x in range(160))))
  add('rgb.wip',wip(160,160,24))
  add('indexed.WI0',wip(160,160,8))
  add('mask.msk',wip(160,160,8))

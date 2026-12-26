@@ -55,7 +55,17 @@ def hg3(w,h,bpp,pattern=0,tight=False,level=6,meta=False):
     tag=struct.pack('<8s2I',b'img0000\0',16+len(payload) if meta else 0,len(payload))+payload
     if meta:tag+=struct.pack('<8s3I',b'cptype\0\0',20,4,0)+struct.pack('<8s3I',b'imgmode\0',0,4,0)
     return head+std+tag,pix,n
+def multihg(*frames):
+    blobs=[]
+    for i,(data,_,_) in enumerate(frames):
+        part=bytearray(data[12:])
+        struct.pack_into('<II',part,0,len(part) if i+1<len(frames) else 0,i)
+        blobs.append(part)
+    return frames[0][0][:12]+b''.join(blobs),frames[0][1],frames[0][2]
 def fixtures():
+    for bpp in (3,4):
+        for count in (2,3):
+            yield f'multi-{bpp}-{count}.hg3',*multihg(*[hg3(3+i,5,bpp,meta=i%2==0) for i in range(count)])
     for w,h in [(1,1),(3,5),(16,7),(33,33),(160,160)]:
         for bpp in (3,4):
             for ver in (0x10,0x20,0x25):
@@ -95,16 +105,16 @@ def main():
         assert decode(data+b'\0')[0]!=1
     print(len(cases),'exact fixture pairs; zero-data planes',sum(n==0 for _,_,_,n in cases))
     rng=random.Random(7002);n=0
-    for name,data,px,_ in [cases[2],cases[7],cases[-4],cases[-2],cases[-1]]:
+    for name,data,px,_ in cases[:4]+[cases[7],cases[-4],cases[-2],cases[-1]]:
         for k in range(min(len(data),180)):
             assert decode(data[:k])[0]!=1;n+=1
         for k in range(180):
             b=bytearray(data);pos=rng.randrange(len(b));b[pos]^=rng.randrange(1,256)
             decode(bytes(b));n+=1
     print(n,'guard-page truncations/mutations, no crash')
-    a=bytearray(hg3(3,3,4)[0]);struct.pack_into('<I',a,12,16);assert decode(bytes(a))[0]==4
+    a=bytearray(hg3(3,3,4)[0]);struct.pack_into('<I',a,12,16);assert decode(bytes(a))[0]!=1
     a=bytearray(hg3(3,3,4)[0]);a[76:84]=b'img_jpg\0';assert decode(bytes(a))[0]==4
     a=bytearray(hg3(3,3,4)[0]);struct.pack_into('<I',a,92,1);assert decode(bytes(a))[0]==4
     a=bytearray(hg3(3,3,4)[0]);struct.pack_into('<I',a,64,0);assert decode(bytes(a))[0]==4
-    print('HG3 multiple frames, JPEG, partial slices, inconsistent opaque alpha refused')
+    print('HG3 invalid frame offset, JPEG, partial slices, inconsistent opaque alpha refused')
 if __name__=='__main__':main()
