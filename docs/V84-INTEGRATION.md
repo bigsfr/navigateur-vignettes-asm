@@ -37,3 +37,5 @@ Les résultats des formes variées ne constituent pas une accélération V82→V
 | large | 12 | warm | 16 [1–16] | 26.0 | 16.6 |
 
 Validation complémentaire locale, uniquement données agrégées : 6 fichiers ciblés (3 vrais images, 3 documents HTML mal nommés), V82 produisait 1 vignette et 5 placeholders. V84 native finale : 3 vignettes, 0 placeholder, 3 faux SVG exclus, cache chaud 3/3 exact. Le JPEG conserve exactement ses octets de pixels V82 ; alpha WebP : les 25 600 pixels de la vignette concordent exactement avec l'oracle libwebp suivi de l'interpolation bilinéaire documentée. Le fichier AVIF précédemment refusé affiche une vignette. Cela ne démontre pas la compatibilité avec tous les fichiers AVIF/WebP/SVG. Aucune image, nom de fichier ou journal privé publié.
+
+Comparaison complémentaire sur corpus identique : [banc natif apparié V82/V84](V84-BANC-NATIF.md), incluant le coût de filtrage d’inventaire.
