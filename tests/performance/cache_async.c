@@ -14,7 +14,12 @@
 #endif
 extern MS int CacheAsyncPush(void*,void*);
 extern MS void* CacheAsyncTake(void);
-extern MS void CacheAsyncRelease(void*);
+extern MS void CacheAsyncRelease(void*),CacheAsyncTrim(void);
+extern _Atomic uint64_t cacheAsyncBytes;
+extern _Atomic unsigned cacheAsyncAllocFails;
+static _Atomic unsigned fail_alloc;
+MS void*VirtualAlloc(void*p,size_t n,unsigned t,unsigned prot){(void)p;(void)t;(void)prot;if(atomic_exchange(&fail_alloc,0))return NULL;return malloc(n);}
+MS int VirtualFree(void*p,size_t n,unsigned t){(void)n;(void)t;free(p);return 1;}
 extern MS void CacheNormalPackCRC(void*,size_t);
 extern MS int CacheNormalValidateCRC(void*,size_t);
 extern _Atomic unsigned cacheAsyncQueued,cacheAsyncDrops;
@@ -42,7 +47,7 @@ static void *consumer(void *unused){
  for(;;){
    char *slot=CacheAsyncTake();
    if(!slot){if(atomic_load(&done)==4){slot=CacheAsyncTake();if(!slot)break;}else{usleep(20);continue;}}
-   char *e=slot+64;uint32_t *bg=(void*)(slot+448+32);
+   char *e=slot+64;uint32_t *bg=(void*)(*(char**)(slot+8)+32);
    unsigned k=get32(e,288),w=get32(e,328),h=get32(e,332);
    assert(k<4*N&&w==1+k%256&&h==1+(k*17)%256&&!seen[k]++);
    for(unsigned j=0;j<w*h;j++)assert(bg[j]==(k^j)*0x1020304u);
@@ -51,6 +56,7 @@ static void *consumer(void *unused){
    else if(k%2)atomic_fetch_add(&dc,1);
    else atomic_fetch_add(&normal,1);
    usleep(100); // simulated I/O, not physical disk
+   if(!(k%31))CacheAsyncTrim();
    CacheAsyncRelease(slot);atomic_fetch_add(&processed,1);
  }
  return NULL;
@@ -60,6 +66,13 @@ int main(void){
  uint8_t e[384]={0},p[270336]={0};put32(e,328,256);put32(e,332,256);
  for(int i=0;i<SLOTS;i++)assert(CacheAsyncPush(e,p));
  assert(!CacheAsyncPush(e,p));for(int i=0;i<SLOTS;i++){void *q=CacheAsyncTake();assert(q);CacheAsyncRelease(q);}
+ assert(!CacheAsyncTake());
+ uint64_t peak=cacheAsyncBytes;assert(peak==128ull*266240);
+ CacheAsyncTrim();assert(cacheAsyncBytes==8ull*266240);
+ printf("maximum 128 slots %llu bytes, after idle trim %llu bytes\n",(unsigned long long)peak,(unsigned long long)cacheAsyncBytes);
+ for(int i=0;i<8;i++){assert(CacheAsyncPush(e,p));}
+ atomic_store(&fail_alloc,1);assert(!CacheAsyncPush(e,p)&&cacheAsyncAllocFails==1);
+ for(int i=0;i<8;i++){void*q=CacheAsyncTake();assert(q);CacheAsyncRelease(q);}
  assert(!CacheAsyncTake());
  double begin=sec();for(int i=0;i<10000;i++){assert(CacheAsyncPush(e,p));void*q=CacheAsyncTake();assert(q);CacheAsyncRelease(q);}
  printf("256x256 owned snapshot + claim/release: %.3f us/op (single-thread hot synthetic, no I/O)\n",(sec()-begin)*100.0);

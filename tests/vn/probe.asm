@@ -1,6 +1,6 @@
 bits 64
 default rel
-global DecodeVnHgNative,DecodeVnTlgNative,DecodeVnMoreNative,DecodeVnNative,PcxPsdInflate,PcxPsdInflateStrict
+global DecodeVnLfgNative,DecodeVnWcgNative,DecodeVnRctNative,DecodeVnCrxNative,DecodeVnLgfNative,DecodeVnVspNative,DecodeVnWipNative,DecodeVnG00Native,DecodeVnHgNative,DecodeVnTlgNative,DecodeVnMoreNative,DecodeVnNative,PcxPsdInflate,PcxPsdInflateStrict
 section .text
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc"
@@ -10,4 +10,11 @@ section .text
 %include "vn_more.inc"
 %include "vn_tlg.inc"
 %include "vn_hg.inc"
+%include "vn_g00.inc"
+%include "vn_lfg.inc"
+%include "vn_wcg.inc"
+%include "vn_rct.inc"
+%include "vn_crx.inc"
+%include "vn_lgf_vsp.inc"
+%include "vn_wip.inc"
 section .note.GNU-stack noalloc noexec nowrite progbits

@@ -61,3 +61,17 @@ Les rapports sont historiques et documentent leur périmètre à la date du test
 - [RAPPORT-WINDOWS-V70](../RAPPORT-WINDOWS-V70.md)
 - [Plan visual novels](PLAN-VN.md)
 - [Historique ancien README](HISTORIQUE-README-V67.md)
+
+- [RAPPORT-VN-V71](../RAPPORT-VN-V71.md)
+- [RAPPORT-PERFORMANCE-V68](../RAPPORT-PERFORMANCE-V68.md)
+- [RAPPORT-PERFORMANCE-V72](../RAPPORT-PERFORMANCE-V72.md)
+- [RAPPORT-AMIGA-V73](../RAPPORT-AMIGA-V73.md)
+- [RAPPORT-ATARI-V73](../RAPPORT-ATARI-V73.md)
+- [RAPPORT-VN-V73](../RAPPORT-VN-V73.md)
+
+- [RAPPORT-INTEGRATION-V73](../RAPPORT-INTEGRATION-V73.md)
+
+## Architecture et file de cache
+
+- [V74 : Alder Lake, 4–12 voies et mesures natives](V74-ALDER-LAKE.md)
+- [V75 : cache sous plafond fixe et comparaison native](V75-CACHE.md)

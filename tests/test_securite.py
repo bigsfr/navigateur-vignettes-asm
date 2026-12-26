@@ -34,7 +34,7 @@ blocked = re.findall(r'db "([a-z0-9-]+)",0', secu.split("blockedExtTable:")[1])
 check("scr" not in exts, ".scr retire de formats.inc")
 check("nc" not in exts, ".nc retire de formats.inc (G-code CNC, v53)")
 check("grp" in exts, ".grp ajoute v53 (GRP SZDD)")
-check(len(exts) == 441 and len(set(exts)) == 441, f"441 extensions uniques reconnues ({len(exts)})")
+check(len(exts) == 466 and len(set(exts)) == 466, f"466 extensions uniques reconnues ({len(exts)})")
 check({"qnt", "pms", "gga", "ggs", "vrs", "pdt", "rc8", "tlg", "tlg5", "hg2", "hg3"} <= set(exts), "extensions VN standalone ajoutees")
 check(not (set(exts) & set(blocked)),
       f"aucune extension reconnue bloquee : {set(exts) & set(blocked)}")

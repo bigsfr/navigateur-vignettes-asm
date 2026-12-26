@@ -14,12 +14,12 @@ build.bat
 ```
 
 Le script vérifie les outils, assemble `main.asm`, lie et produit
-`navigateur-vignettes-v70-vn.exe`. Alternative MSVC x64 (Developer Command
+`navigateur-vignettes-v75.exe`. Alternative MSVC x64 (Developer Command
 Prompt, NASM et Windows SDK installés) :
 
 ```bat
 nasm -f win64 main.asm -o main.obj
-link /NOLOGO /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:WinMain /NODEFAULTLIB /OUT:navigateur-vignettes-v70-vn.exe main.obj kernel32.lib user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib
+link /NOLOGO /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:WinMain /NODEFAULTLIB /OUT:navigateur-vignettes-v75.exe main.obj kernel32.lib user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib
 ```
 
 Les seules DLL attendues sont Kernel32, User32, GDI32, Shell32, Comctl32
@@ -39,10 +39,20 @@ python3 tests/vn/test.py
 python3 tests/vn/test_more.py
 python3 tests/vn/test_tlg.py
 python3 tests/vn/test_hg.py
+python3 tests/vn/test_lgf_vsp.py
+python3 tests/vn/test_rct_crx.py
+python3 tests/vn/test_lfg_wcg.py
 python3 tests/vn/test_entry.py
+python3 tests/test_ilbm24.py
+python3 tests/test_ilbm_linepalette.py
+python3 tests/test_ilbm_pchg.py
+python3 tests/test_ilbm_entry.py
+python3 tests/test_atari73_raw.py
+python3 tests/performance/test_burst_v75.py
+python3 tests/performance/test_cache_async.py
 ```
 
-Le premier exécute la suite par défaut et assemble Win64. Le dernier
+Le premier exécute la suite par défaut et assemble Win64. Le test tests/vn/test_entry.py
 exerce la vraie chaîne DecodeThumb/cache avec appels Win32 simulés sous
 Linux, pas le vrai affichage Windows. `--all` inclut les tests qui
 nécessitent un corpus externe ; ceux-ci ne peuvent pas être déclarés
@@ -50,4 +60,6 @@ réussis si les données manquent. Voir les rapports spécifiques.
 
 ## Vérifier l’application sans utiliser un dossier personnel
 
-Le dossier initial du build personnel est `E:\pnperso` s’il existe. Pour un essai isolé, utilisez un dossier synthétique et adaptez `szDefDir` dans [main.asm](../main.asm) avant de compiler. Le journal de cette version est `navigateur-v70-vn.log` (rotation à 8 Mio). Une réussite sous Linux avec des appels simulés ne valide pas l’affichage réel sous Windows.
+Pour un essai isolé, utilisez un dossier synthétique et définissez `VIGNETTES_START` avec son chemin absolu (moins de 260 octets ANSI). Le journal de cette version est `navigateur-v75.log` (rotation à 8 Mio). Une réussite sous Linux avec des appels simulés ne valide pas l’affichage réel sous Windows.
+
+`VIGNETTES_WORKERS` accepte 4, 6, 8, 10 ou 12 (plafonné aux processeurs logiques). Par défaut 4. Le banc Alder Lake recommande 12 sur le matériel testé, avec compromis mémoire. Lire les [mesures V74](V74-ALDER-LAKE.md) et [V75](V75-CACHE.md).

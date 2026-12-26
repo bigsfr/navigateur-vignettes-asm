@@ -607,17 +607,22 @@ def main():
 
     # ---- fichier reel Jerome
     ls_path = os.path.join(ROOT, "tests/retro_amiga/loadscreen.ilbm")
-    data = open(ls_path, "rb").read()
-    w, h, ref = ref_decode_ilbm(data)
-    check("loadscreen reference 320x200", (w, h) == (320, 200))
-    expect("loadscreen.ilbm pixel-exact vs reference Python",
-           data, w, h, ref, 1)
-    r = run_asm(data)
-    check("loadscreen SHA256 BGRA regression",
-          hashlib.sha256(r[1]).hexdigest() == LOADSCREEN_SHA,
-          hashlib.sha256(r[1]).hexdigest())
-    rc, out = guard(data)
-    check("loadscreen guard rc1 registres", rc == 0 and "rc=1" in out, out)
+    data = None
+    if os.path.isfile(ls_path):
+        data = open(ls_path, "rb").read()
+        w, h, ref = ref_decode_ilbm(data)
+        check("loadscreen reference 320x200", (w, h) == (320, 200))
+        expect("loadscreen.ilbm pixel-exact vs reference Python",
+               data, w, h, ref, 1)
+        r = run_asm(data)
+        check("loadscreen SHA256 BGRA regression",
+              hashlib.sha256(r[1]).hexdigest() == LOADSCREEN_SHA,
+              hashlib.sha256(r[1]).hexdigest())
+        rc, out = guard(data)
+        check("loadscreen guard rc1 registres", rc == 0 and "rc=1" in out, out)
+
+    else:
+        print("SKIP loadscreen.ilbm: private original not included; synthetic suite continues")
 
     # ---- ILBM plans 1..8 brut + ByteRun1, largeurs impaires
     for planes in range(1, 9):
@@ -956,8 +961,8 @@ def main():
     expect_rc("FORM 8SVX inconnu rc4", form(b"8SVX", [chunk(b"VHDR", b"\x00" * 20)]), 4, 0)
     expect_rc("garbage rc4", bytes(rng.randrange(256) for _ in range(200)), 4, 0)
     expect_rc("vide rc4", b"", 4, 0)
-    expect_rc("ILBM 24 plans deep rc4",
-              form(b"ILBM", [bmhd(16, 4, 24), chunk(b"BODY", b"\x00" * 100)]), 4, 1)
+    expect_rc("ILBM 24 plans truncated body rc0",
+              form(b"ILBM", [bmhd(16, 4, 24), chunk(b"BODY", b"\x00" * 100)]), 0, 1)
     expect_rc("ILBM compression 2 rc4",
               form(b"ILBM", [bmhd(16, 4, 4, 0, 2), chunk(b"BODY", b"\x00" * 100)]), 4, 1)
     expect_rc("ILBM 0 plan rc0",
@@ -1003,12 +1008,14 @@ def main():
     check("guard RGB8 work 0 rc1", rc == 0 and "rc=1" in out, out)
 
     # ---- fuzz guard mutations + troncatures
-    samples = [sample, data,
+    samples = [sample,
                anim_file(idx, 4, pal, dlta_mode56(pb, 32, 16), 5),
                anim_file(idx, 4, pal, dlta_mode4(pb, 32, 16, 17), 4, bits=17),
                cdxl_file(idx, 4, pal12, 0),
                rgb_file(8, runs8, 40, 16),
                ilbm_file(idx_ham, 6, pal, camg=0x800)]
+    if data is not None:
+        samples.append(data)
     nfuzz = 0
     bad = 0
     for si, s in enumerate(samples):

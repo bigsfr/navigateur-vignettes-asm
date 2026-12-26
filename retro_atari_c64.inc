@@ -315,6 +315,11 @@ RetroCore:
     mov [rbp+RL_CTX],rax
 .dispatch:
     call RSetDetail
+    cmp qword [rbp+RL_CTX],42
+    jb .legacy
+    cmp qword [rbp+RL_CTX],48
+    jbe At73Raw
+.legacy:
     mov rax,[rbp+RL_CTX]
     cmp rax,7
     je .h_neo
@@ -414,6 +419,8 @@ RSetDetail:
     mov rax,[rbp+RL_CTX]
     test rax,rax
     jz .nofmt
+    cmp rax,42
+    jae .fmtA
     cmp rax,7
     jbe .fmtA
     cmp rax,10
@@ -3438,6 +3445,13 @@ RetroC64Pal:
     dd 0xFF6F4F25,0xFF433900,0xFF9A6759,0xFF444444
     dd 0xFF6C6C6C,0xFF9AD284,0xFF6C5EB5,0xFF959595
 RetroExtTab:
+    db "doo",0,42
+    db "sd0",0,43
+    db "sd1",0,44
+    db "sd2",0,45
+    db "ca1",0,46
+    db "ca2",0,47
+    db "ca3",0,48
     db "pi1",0,1
     db "pi2",0,2
     db "pi3",0,3
@@ -3465,3 +3479,5 @@ RetroExtTab:
     db "ximg",0,36
     db 0
 section .text
+
+%include "atari73_raw.inc"

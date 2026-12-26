@@ -1,7 +1,8 @@
 bits 64
 default rel
-global DecodeThumb,BuildExtHash,RouteForName,CacheStore,DCCacheStore,ScratchBuf
+global SelectWorkers,CpuCheck,DecodeThumb,BuildExtHash,RouteForName,CacheStore,DCCacheStore,ScratchBuf
 global ProfileInit,ProfileLog,ProfileReset,ProfileJobReset,ProfileAccumulate,ProfileCommit,ProfileQuantile,ProfileWindowStart,ProfilePaint,ProfileFormat
+global ProfileRequestBegin,ProfileRequestPaint,profileRequestFirst,profileRequestFull
 global profileEnabled,profileStats,profileJobs,profileViews,profileFirstN,profileFullN
 global qpcFreq,generation,scanGen,thumbSize,threadWorkCap,threadPixCap,threadFileBufCap,cacheReady,dcCacheReady,cacheDir,cacheHits,dcCacheHits,cacheStores,dcCacheStores
 global hLog,visStart,visEnd,paintVisReady,paintVisTotal
@@ -94,6 +95,7 @@ TestStore:
  mov rcx,[rsp+200]
  cmp dword [rcx+376],0x4a584c44
  jne .normal
+ mov r8d,270336
  call DCCacheStore
  jmp .done
 .normal:

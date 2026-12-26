@@ -16,3 +16,21 @@ int decode_tlg(const void*p,size_t n,void*i){return DecodeVnTlgNative(p,n,160,i)
 
 extern __attribute__((ms_abi)) int DecodeVnHgNative(const void*,size_t,int,void*);
 int decode_hg(const void*p,size_t n,void*i){return DecodeVnHgNative(p,n,160,i);}
+
+extern __attribute__((ms_abi)) int DecodeVnG00Native(const void*,size_t,int,void*);
+int decode_g00(const void*p,size_t n,void*i){return DecodeVnG00Native(p,n,160,i);}
+
+extern __attribute__((ms_abi)) int DecodeVnWipNative(const void*,size_t,int,void*);
+int decode_wip(const void*p,size_t n,void*i){return DecodeVnWipNative(p,n,160,i);}
+
+extern __attribute__((ms_abi)) int DecodeVnLgfNative(const void*,size_t,int,void*),DecodeVnVspNative(const void*,size_t,int,void*);
+int decode_lgf(const void*p,size_t n,void*i){return DecodeVnLgfNative(p,n,160,i);}
+int decode_vsp(const void*p,size_t n,void*i){return DecodeVnVspNative(p,n,160,i);}
+
+extern __attribute__((ms_abi)) int DecodeVnRctNative(const void*,size_t,int,void*),DecodeVnCrxNative(const void*,size_t,int,void*);
+int decode_rct(const void*p,size_t n,void*i){return DecodeVnRctNative(p,n,160,i);}
+int decode_crx(const void*p,size_t n,void*i){return DecodeVnCrxNative(p,n,160,i);}
+
+extern __attribute__((ms_abi)) int DecodeVnLfgNative(const void*,size_t,int,void*),DecodeVnWcgNative(const void*,size_t,int,void*);
+int decode_lfg(const void*p,size_t n,void*i){return DecodeVnLfgNative(p,n,160,i);}
+int decode_wcg(const void*p,size_t n,void*i){return DecodeVnWcgNative(p,n,160,i);}

@@ -14,12 +14,14 @@
 #include <stdarg.h>
 #include <pthread.h>
 #define MS __attribute__((ms_abi))
-extern uint64_t qpcFreq,hLog,threadWorkCap[4],threadPixCap[4],threadFileBufCap[4];
+extern uint64_t qpcFreq,hLog,threadWorkCap[16],threadPixCap[16],threadFileBufCap[16];
 extern uint32_t generation,scanGen,thumbSize,cacheReady,dcCacheReady,cacheHits,dcCacheHits,cacheStores,dcCacheStores;
 extern uint32_t profileEnabled,visStart,visEnd,paintVisReady,paintVisTotal;
 extern uint64_t profileStats[],profileJobs[],profileViews,profileFirstN,profileFullN;
 extern char cacheDir[];
 extern MS void* TestDiagEntry(void*);
+extern MS void ProfileRequestBegin(uint64_t,unsigned,unsigned);
+extern uint64_t profileRequestFirst,profileRequestFull;
 extern MS void ProfileInit(void),ProfileLog(void),ProfileReset(void),BuildExtHash(void),ProfileJobReset(void*),ProfileAccumulate(void*,unsigned,uint64_t),ProfileCommit(void*,unsigned,uint64_t,uint64_t,uint64_t),ProfileWindowStart(void),ProfilePaint(void);
 extern MS int ProfileFormat(void*),ProfileQuantile(void*,unsigned),TestRoute(const char*);
 extern MS void *TestDecode(void*,unsigned),TestStore(void*);
@@ -57,7 +59,7 @@ MS void *GetModuleHandleA(const char*p){(void)p;return (void*)1;}
 MS int meminfo(void*h,void*out,unsigned size){(void)h;assert(size==80);struct rusage r;getrusage(RUSAGE_SELF,&r);p64(out,8,(uint64_t)r.ru_maxrss*1024);FILE*f=fopen("/proc/self/statm","r");unsigned long pages=0,resident=0;assert(f&&fscanf(f,"%lu %lu",&pages,&resident)==2);fclose(f);p64(out,16,resident*sysconf(_SC_PAGESIZE));return 1;}
 MS void*GetProcAddress(void*h,const char*n){(void)h;return !strcmp(n,"K32GetProcessMemoryInfo")?(void*)meminfo:0;}
 MS void*GetCurrentProcess(void){return (void*)1;}
-struct B{unsigned w,h;uint8_t p[];};static unsigned bitmaps;
+struct B{unsigned w,h;uint8_t p[];};static _Atomic unsigned bitmaps;
 MS void*GetDC(void*a){(void)a;return (void*)1;}
 MS struct B*CreateCompatibleBitmap(void*a,unsigned w,unsigned h){(void)a;assert(w&&h&&w<=256&&h<=256);struct B*b=malloc(sizeof *b+w*h*4);assert(b);b->w=w;b->h=h;bitmaps++;return b;}
 MS int SetDIBits(void*a,struct B*b,unsigned start,unsigned h,void*px,void*hdr,unsigned use){(void)a;(void)start;(void)hdr;(void)use;assert(h==b->h);memcpy(b->p,px,b->w*b->h*4);return h;}
@@ -104,7 +106,13 @@ static void known(void){
  paintVisReady=1;paintVisTotal=5;ProfilePaint();assert(profileFirstN==1&&!profileFullN);
  paintVisReady=paintVisTotal=10;ProfilePaint();assert(profileFirstN==1&&profileFullN==1);
  ProfileReset();assert(!profileStats[0]&&!profileViews&&!profileFirstN);
- puts("profile known aggregation, quantiles, extension, viewport and reset exact");
+ ProfileRequestBegin(ns()/1000-1000,generation,0);
+ paintVisReady=0;paintVisTotal=5;ProfilePaint();assert(!profileRequestFirst&&!profileRequestFull);
+ paintVisReady=1;ProfilePaint();assert(profileRequestFirst&&!profileRequestFull);
+ uint64_t inputFirst=profileRequestFirst;
+ paintVisReady=paintVisTotal=10;generation++;ProfilePaint();assert(!profileRequestFull);generation--;
+ ProfilePaint();assert(profileRequestFirst==inputFirst&&profileRequestFull>=inputFirst);
+ puts("profile known aggregation, quantiles, extension, viewport, request generation and reset exact");
 }
 int main(int argc,char**argv){
  setvbuf(stdout,NULL,_IONBF,0);assert(argc>=4);generation=scanGen=1;thumbSize=160;qpcFreq=1000000000;hLog=1;

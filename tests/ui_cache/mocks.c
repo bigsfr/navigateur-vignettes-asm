@@ -53,7 +53,7 @@ U MS wsprintfA(char*out,const char*fmt,void*dir,const char*name){
     if(pass==2)strcpy(out,name); else *out=0;
     return 1;
 }
-U MS CacheIndexInsert(U key){assert(key==0 || key==UINT64_C(0x0123456789abcdef));indexed++;return 1;}
+U MS CacheIndexInsert(U key,unsigned bytes){assert(key==0 || key==UINT64_C(0x0123456789abcdef));assert(bytes==(large?300u:2u)*1024u*1024u);indexed++;return 1;}
 U MS DeleteFileA(const char*path){assert(!strcmp(path,names[1]));removed++;return 1;}
 U MS CacheIndexRemove(U key){assert(key==0);unindexed++;return 1;}
 U MS LogFmt5(void*fmt,void*dir,U count,U mib,U del){
