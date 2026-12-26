@@ -14,7 +14,7 @@
 #define MAXB 268435456ull
 uint8_t *entries;
 uint32_t count,readyCount,scanQuiesce,paintActive,queueCount,visStart,visEnd,windowGen;
-uint64_t cacheBytes,queueTicket,residentBits[N/64],workerWakeEvents[4],lastEvictLogTick,visitsOld,visitsNew;
+uint64_t cacheBytes,queueTicket,residentBits[N/64],workerWakeEvents[16],lastEvictLogTick,visitsOld,visitsNew;
 char szFmtEvict[1];
 static unsigned freed, sequence[4096];
 static _Atomic unsigned repeatDelete;
@@ -69,7 +69,7 @@ static void compare(unsigned n,unsigned mode){
  printf("N=%u mode=%u old %.3f ms new %.3f ms candidate visits %lu -> %lu evicted %u (timing uninstrumented)\n",n,mode,sum[0]/6,sum[1]/6,visits[0],visits[1],num);
 }
 typedef struct {pthread_mutex_t m;pthread_cond_t c;int signal;} Event;
-static Event events[4];static int created;static _Atomic unsigned waits[4],wakes[4],sleepCalls;
+static Event events[12];static int created;static _Atomic unsigned waits[12],wakes[12],sleepCalls;
 static int injectFail;
 static _Atomic int waitFail;
 uint64_t WIN CreateEventA(void *a,int manual,int initial,void *name){
@@ -100,10 +100,10 @@ static void *consumer(void *arg){unsigned id=(uintptr_t)arg;while(atomic_load(&r
  }return 0;}
 static int sortDouble(const void*a,const void*b){double x=*(const double*)a,y=*(const double*)b;return (x>y)-(x<y);}
 static void waittest(int old){
- pthread_t th[4];count=0;queueCount=0;visStart=visEnd=0;queueTicket=0;claims=0;
- idleOld=old;oldPoll=0;running=1;for(unsigned i=0;i<4;i++){waits[i]=wakes[i]=0;pthread_create(&th[i],0,consumer,(void*)(uintptr_t)i);}
+ pthread_t th[12];count=0;queueCount=0;visStart=visEnd=0;queueTicket=0;claims=0;
+ idleOld=old;oldPoll=0;running=1;for(unsigned i=0;i<12;i++){waits[i]=wakes[i]=0;pthread_create(&th[i],0,consumer,(void*)(uintptr_t)i);}
  double c0=cpu();usleep(1000000);double c1=cpu();
- unsigned idleCalls=old?oldPoll:waits[0]+waits[1]+waits[2]+waits[3];
+ unsigned idleCalls=old?oldPoll:0;if(!old)for(unsigned i=0;i<12;i++)idleCalls+=waits[i];
  double delays[24],drain[24];
  for(unsigned j=0;j<24;j++){
   usleep(1000+(j*1517)%5000);
@@ -112,10 +112,10 @@ static void waittest(int old){
   while(claims<100){assert(ns()-t<500000000);usleep(50);}
   delays[j]=(firstClaimNs-t)/1e6;drain[j]=(ns()-t)/1e6;
  }
- running=0;WorkerWakeAll();for(unsigned i=0;i<4;i++)pthread_join(th[i],0);
+ running=0;WorkerWakeAll();for(unsigned i=0;i<12;i++)pthread_join(th[i],0);
  qsort(delays,24,sizeof(double),sortDouble);qsort(drain,24,sizeof(double),sortDouble);
  printf("%s idle 1s: %u waits/polls, CPU %.3f ms; n=24 first claim median %.3f p95 %.3f ms, full queue median %.3f p95 %.3f ms\n",old?"Sleep(5)":"events",idleCalls,c1-c0,(delays[11]+delays[12])/2,delays[22],(drain[11]+drain[12])/2,drain[22]);
- if(!old)for(unsigned i=0;i<4;i++)assert(wakes[i]>=1);
+ if(!old)for(unsigned i=0;i<12;i++)assert(wakes[i]>=1);
 }
 static void *producer(void *arg){
  unsigned id=(uintptr_t)arg;
@@ -145,10 +145,10 @@ int main(void){
  ResidentReset();assert(ResidentNext(0)==N);
  scanQuiesce=1;readyCount=2049;cacheBytes=MAXB+1;visitsNew=0;EvictThumbs();assert(!visitsNew&&!paintActive);scanQuiesce=0;
  printf("publication/eviction 4x20000 attempts, %u live, exact bitmap/counter/bytes, no double delete\n",n);
- WorkerWakeInit();for(unsigned i=0;i<4;i++)assert(workerWakeEvents[i]);
- waittest(1);waittest(0);WorkerWakeAll();for(unsigned i=0;i<4;i++){double t0=now();WorkerWait(i);assert(now()-t0<100);}
+ WorkerWakeInit();for(unsigned i=0;i<12;i++)assert(workerWakeEvents[i]);
+ waittest(1);waittest(0);WorkerWakeAll();for(unsigned i=0;i<12;i++){double t0=now();WorkerWait(i);assert(now()-t0<100);}
  /* Failure fallback independently: missing slot stays responsive with old poll. */
  uint64_t save=workerWakeEvents[2];workerWakeEvents[2]=0;unsigned before=sleepCalls;WorkerWait(2);assert(sleepCalls==before+1);workerWakeEvents[2]=save;
  waitFail=1;before=sleepCalls;WorkerWait(2);assert(sleepCalls==before+1);waitFail=0;
- puts("stored signals, four independent waits and missing event and WAIT_FAILED fallback OK");
+ puts("stored signals, twelve independent waits and missing event and WAIT_FAILED fallback OK");
 }

@@ -11,7 +11,7 @@ checker127 dw 127
 checkerOne dw 1
 section .bss
 alignb 64
-checkerDisplay resb 4*262144 ; one exclusive output buffer per decoder worker
+checkerDisplay resb WORKER_STORAGE*262144 ; one exclusive output buffer per decoder worker
 section .text
 
 ; ThumbCheckerBgra(rcx=src, edx=w, r8d=h, r9=dst) -> pointer src or dst.

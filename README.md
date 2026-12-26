@@ -19,8 +19,9 @@ Le cache local évite de recalculer les vignettes déjà vues. Une case sans ima
 
 ## À propos
 
-Application native Win32/GDI écrite en assembleur NASM x64, ciblant Intel Haswell (Core i5-4590). Aucun codec tiers, .NET ou Python n’est requis pour utiliser l’exécutable.
+Application native Win32/GDI écrite en assembleur NASM x64, compatible Haswell (AVX2) et validée sur Alder Lake (Core i5-12400F). Aucun codec tiers, .NET ou Python n’est requis pour utiliser l’exécutable.
 
 - [Formats d’images et formats de visual novels](docs/FORMATS-IMAGES.md)
+- [Configuration des voies de décodage et mesures Alder Lake](docs/V74-ALDER-LAKE.md) · [Cache asynchrone](docs/V75-CACHE.md)
 - [Historique des versions](docs/HISTORIQUE-VERSIONS.md)
 - [Index des rapports techniques](docs/INDEX.md) · [Sources principales](main.asm) · [Licence MIT](LICENSE)

@@ -13,4 +13,14 @@ Les versions ci-dessous décrivent les **sources intégrées**. Une fusion n’e
 | Après V56 | JPEG XL VarDCT et vignettes rapides, molette, cache JXL et zoom, parcours récursif. | [JPEG XL](../RAPPORT-JXL-VARDCT-NATIVE.md) · [Zoom](../RAPPORT-JXL-THUMB-CACHE-ZOOM.md) · [PR #15](https://github.com/bigsfr/navigateur-vignettes-asm/pull/15) |
 | V42–V56 et versions antérieures | JPEG et PNG natifs, AVIF par étapes, formats rétro, XCF, puis JPEG XL. | [Archive historique détaillée](HISTORIQUE-README-V67.md) · [Index des preuves](INDEX.md) |
 
-V68 correspond à un chantier séparé de profilage et de cache ; il n’est pas inclus dans la base V70 décrite ici. Pour retrouver une modification plus ancienne, consultez l’[historique Git](https://github.com/bigsfr/navigateur-vignettes-asm/commits/main/) ou l’[archive du README](HISTORIQUE-README-V67.md).
+## V71–V75 : consolidation proposée
+
+- V75 : [file de cache adaptée aux rafales](V75-CACHE.md).
+
+- V74 : [cible Alder Lake et pool sélectionnable de 4 à 12 voies](V74-ALDER-LAKE.md) ; validation native Windows.
+
+- V71 : G00 RealLive (0/1) et WIPF Will monoframe, validés sur Windows ; [rapport](../RAPPORT-VN-V71.md).
+- V72 : file cache adaptative, profilage et ledger de remplacement ; [rapport](../RAPPORT-PERFORMANCE-V72.md). Tests cloud, pas validation Windows complète.
+- V73 : six familles VN supplémentaires et correctifs Amiga/Atari ; cache normal rendu 58, JXDC inchangé. [Amiga](../RAPPORT-AMIGA-V73.md), [Atari](../RAPPORT-ATARI-V73.md), [VN](../RAPPORT-VN-V73.md). Tests cloud, puis tests des lots intégrés en V74/V75.
+
+V68 correspondait au chantier séparé réintégré dans V72. V70 avait introduit la documentation refondue. Pour retrouver une modification plus ancienne, consultez l’[historique Git](https://github.com/bigsfr/navigateur-vignettes-asm/commits/main/) ou l’[archive du README](HISTORIQUE-README-V67.md).

@@ -57,7 +57,9 @@
 ; noir en debut de ligne ; 4 bits x17, 6 bits (v<<2)|(v>>4)),
 ; EHB 0x80 (6 plans, index >=32 = palette[index-32] >>1 par canal).
 ; HAM prime si les deux bits. Sans CAMG aucun devinage HAM/EHB.
-; SHAM/CTBL/DYCP (palettes par ligne) non supportes : palette CMAP
+; SHAM v0 / CTBL : 16 registres RGB444 par ligne (SHAM lace : par paire).
+; PCHG v1.2 non compresse, changements RGB444/888 sans alpha, debut >=0.
+; DYCP seul : pas de gestion specifique ; palette CMAP
 ; appliquee telle quelle.
 ; RGB8/RGBN (TurboSilver/Imagine) : BMHD marqueurs 25/13 plans et
 ; compression 4 toleres sans exigence, type FORM autoritaire.
@@ -195,6 +197,13 @@
 %define RA_DATAEND -728
 %define RA_INFOEND -736
 %define RA_HASANHD -744
+%define RA_LINEPAL -752
+%define RA_LINEPALSZ -760
+%define RA_LINEPALTYPE -768
+%define RA_PCNEXT -776
+%define RA_PCEND -784
+%define RA_PCLINES -792
+%define RA_PCCHANGES -800
 
 ; Batch budget (decodeur principal uniquement) : charge %2 unites
 ; tous les %1 items, saute a .fail si depasse. Ecrase rax,rdx,rcx.
@@ -214,13 +223,13 @@
 DecodeRetroAmigaNative:
     push rbp
     mov rbp,rsp
-    sub rsp,768
+    sub rsp,800
     push rdi
     push rsi
     mov r10,rcx                   ; rep stosq ecrase rcx
-    lea rdi,[rbp-768]
+    lea rdi,[rbp-800]
     xor eax,eax
-    mov ecx,96
+    mov ecx,100
     rep stosq
     mov [rbp+RA_BUF],r10
     mov [rbp+RA_LEN],rdx
@@ -401,8 +410,85 @@ DecodeRetroAmigaNative:
     ; --- plans / masking / compression
     cmp qword [rbp+RA_PLANES],0
     je .fail
+    cmp qword [rbp+RA_LINEPAL],0
+    je .linevalid
+    cmp qword [rbp+RA_CTX],1
+    jne .unsupported
     cmp qword [rbp+RA_PLANES],8
-    ja .unsupported               ; deep 24/32 etc.
+    ja .unsupported
+    cmp qword [rbp+RA_LINEPALTYPE],3
+    jne .simplepal
+    ; PCHG v1.2 uncompressed, 12/24-bit updates, no alpha.
+    cmp qword [rbp+RA_LINEPALSZ],20
+    jb .fail
+    mov rcx,[rbp+RA_BUF]
+    add rcx,[rbp+RA_LINEPAL]
+    cmp word [rcx],0
+    jne .unsupported
+    mov ax,[rcx+2]
+    cmp ax,0x0100
+    je .pflags
+    cmp ax,0x0200
+    jne .unsupported
+.pflags:
+    movzx eax,word [rcx+4]
+    rol ax,8
+    test ax,ax
+    js .unsupported
+    movzx edx,word [rcx+6]
+    rol dx,8
+    add eax,edx
+    cmp rax,[rbp+RA_H]
+    ja .unsupported
+    lea eax,[edx+31]
+    shr eax,5
+    lea rax,[rax*4+20]
+    cmp rax,[rbp+RA_LINEPALSZ]
+    ja .fail
+    add rax,rcx
+    mov [rbp+RA_PCNEXT],rax
+    add rcx,[rbp+RA_LINEPALSZ]
+    mov [rbp+RA_PCEND],rcx
+    jmp .linevalid
+.simplepal:
+    mov rax,[rbp+RA_H]
+    cmp qword [rbp+RA_LINEPALTYPE],1
+    jne .checkpal
+    test qword [rbp+RA_CAMG],4
+    jz .checkpal
+    inc eax
+    shr eax,1
+.checkpal:
+    shl rax,5
+    cmp rax,[rbp+RA_LINEPALSZ]
+    jne .fail
+.linevalid:
+    cmp qword [rbp+RA_PLANES],24
+    jne .indexedplanes
+    cmp qword [rbp+RA_CTX],1       ; direct-colour FORM ILBM only
+    jne .unsupported
+    cmp qword [rbp+RA_BODY],0
+    je .fail
+    cmp qword [rbp+RA_MASKING],1
+    ja .unsupported
+    test qword [rbp+RA_CAMG],0x880
+    jnz .unsupported
+    cmp qword [rbp+RA_COMP],1
+    ja .unsupported
+    mov rax,[rbp+RA_MASKING]
+    add rax,24
+    mov [rbp+RA_MASKPLANES],rax
+    imul rax,[rbp+RA_ROWBYTES]
+    mov [rbp+RA_ROWTOTAL],rax
+    mov [rbp+RA_WORK],rax         ; one decompressed scanline including mask
+    call RACheck
+    cmp eax,1
+    jne .exitcode
+    call RADeep24
+    jmp .exitcode
+.indexedplanes:
+    cmp qword [rbp+RA_PLANES],8
+    ja .unsupported
     cmp qword [rbp+RA_MASKING],3
     ja .fail
     ; ANHD (ANIM)
@@ -987,6 +1073,12 @@ RAScanChunks:
     mov rax,[rbp+RA_SCANPOS]
     add rax,8                     ; offset donnees
     mov rcx,[rbp+RA_CHUNKID]
+    cmp ecx,'PCHG'
+    je .pchg
+    cmp ecx,'SHAM'
+    je .sham
+    cmp ecx,'CTBL'
+    je .ctbl
     cmp ecx,0x44484D42            ; BMHD
     je .bmhd
     cmp ecx,0x50414D43            ; CMAP
@@ -1001,6 +1093,31 @@ RAScanChunks:
     je .anhd
     cmp ecx,0x41544C44            ; DLTA
     je .dlta
+    jmp .next
+.sham:
+    cmp qword [rbp+RA_CHUNKSZ],2
+    jb .fail
+    mov rcx,[rbp+RA_BUF]
+    cmp word [rcx+rax],0
+    jne .fail
+    mov edx,1
+    add rax,2
+    mov rcx,[rbp+RA_CHUNKSZ]
+    sub rcx,2
+    jmp .linepal
+.pchg:
+    mov edx,3
+    mov rcx,[rbp+RA_CHUNKSZ]
+    jmp .linepal
+.ctbl:
+    mov edx,2
+    mov rcx,[rbp+RA_CHUNKSZ]
+.linepal:
+    cmp qword [rbp+RA_LINEPAL],0
+    jne .fail
+    mov [rbp+RA_LINEPAL],rax
+    mov [rbp+RA_LINEPALSZ],rcx
+    mov [rbp+RA_LINEPALTYPE],rdx
     jmp .next
 .bmhd:
     cmp qword [rbp+RA_BMHD],0
@@ -1422,7 +1539,52 @@ RAConvert:
     mov rax,[rbp+RA_Y]
     cmp rax,[rbp+RA_H]
     jae .done
+    cmp qword [rbp+RA_LINEPAL],0
+    je .default_hold
+    cmp qword [rbp+RA_LINEPALTYPE],3
+    jne .pal_simple
+    call RAPchgRow
+    test eax,eax
+    jz .fail
+    mov rdi,[rbp+RA_PALETTE]
+    jmp .palhold
+.pal_simple:
+    cmp qword [rbp+RA_LINEPALTYPE],1
+    jne .palrow
+    test qword [rbp+RA_CAMG],4
+    jz .palrow
+    shr eax,1
+.palrow:
+    shl rax,5
+    add rax,[rbp+RA_LINEPAL]
+    add rax,[rbp+RA_BUF]
+    mov rdi,[rbp+RA_PALETTE]
+    xor ecx,ecx
+.palcolor:
+    movzx edx,word [rax+rcx*2]
+    rol dx,8
+    mov r8d,edx
+    and edx,15
+    mov r9d,r8d
+    and r9d,0xf0
+    shl r9d,4
+    or edx,r9d
+    and r8d,0xf00
+    shl r8d,8
+    or edx,r8d
+    imul edx,17
+    or edx,0xff000000
+    mov [rdi+rcx*4],edx
+    inc ecx
+    cmp ecx,16
+    jb .palcolor
+.palhold:
+    mov eax,[rdi]
+    mov [rbp+RA_HOLD],eax
+    jmp .holdok
+.default_hold:
     mov dword [rbp+RA_HOLD],0xFF000000
+.holdok:
     mov qword [rbp+RA_X],0
 .xloop:
     mov rax,[rbp+RA_X]
@@ -1547,6 +1709,22 @@ RAConvert:
     inc qword [rbp+RA_Y]
     jmp .yloop
 .done:
+    cmp qword [rbp+RA_LINEPALTYPE],3
+    jne .success
+    mov rax,[rbp+RA_PCNEXT]
+    cmp rax,[rbp+RA_PCEND]
+    jne .fail
+    mov rcx,[rbp+RA_BUF]
+    add rcx,[rbp+RA_LINEPAL]
+    movzx eax,word [rcx+8]
+    rol ax,8
+    cmp rax,[rbp+RA_PCLINES]
+    jne .fail
+    mov eax,[rcx+16]
+    bswap eax
+    cmp rax,[rbp+RA_PCCHANGES]
+    jne .fail
+.success:
     mov eax,1
     ret
 .fail:
@@ -1554,6 +1732,202 @@ RAConvert:
     ret
 
 ; ---------------------------------------------------------------- ILBM
+RAPchgRow:
+    mov rsi,[rbp+RA_BUF]
+    add rsi,[rbp+RA_LINEPAL]
+    movzx ecx,word [rsi+4]
+    rol cx,8
+    mov eax,[rbp+RA_Y]
+    sub eax,ecx
+    jb .ok
+    movzx ecx,word [rsi+6]
+    rol cx,8
+    cmp eax,ecx
+    jae .ok
+    mov ecx,eax
+    not ecx
+    and ecx,7
+    shr eax,3
+    movzx eax,byte [rsi+20+rax]
+    bt eax,ecx
+    jnc .ok
+    inc qword [rbp+RA_PCLINES]
+    mov rdi,[rbp+RA_PCNEXT]
+    mov rax,[rbp+RA_PCEND]
+    sub rax,rdi
+    cmp rax,2
+    jb .fail
+    sub rax,2
+    movzx r8d,byte [rdi]
+    movzx r9d,byte [rdi+1]
+    add rdi,2
+    cmp word [rsi+2],0x0200
+    je .large
+    mov r10d,r8d
+    add r10d,r9d
+    cmp r10d,32
+    ja .fail
+    lea ecx,[r10d*2]
+    cmp rax,rcx
+    jb .fail
+    add [rbp+RA_PCCHANGES],r10
+    xor r9d,r9d
+.smallloop:
+    cmp r9d,r10d
+    jae .end
+    movzx edx,word [rdi]
+    rol dx,8
+    add rdi,2
+    mov r11d,edx
+    shr r11d,12
+    cmp r9d,r8d
+    jb .lo
+    add r11d,16
+.lo:
+    mov ecx,edx
+    and edx,15
+    mov eax,ecx
+    and ecx,0xf0
+    shl ecx,4
+    or edx,ecx
+    and eax,0xf00
+    shl eax,8
+    or edx,eax
+    imul edx,17
+    or edx,0xff000000
+    mov rcx,[rbp+RA_PALETTE]
+    mov [rcx+r11*4],edx
+    inc r9d
+    jmp .smallloop
+.large:
+    shl r8d,8
+    or r8d,r9d
+    cmp r8d,256
+    ja .fail
+    imul ecx,r8d,6
+    cmp rax,rcx
+    jb .fail
+    add [rbp+RA_PCCHANGES],r8
+.bigloop:
+    test r8d,r8d
+    jz .end
+    movzx ecx,word [rdi]
+    rol cx,8
+    cmp ecx,255
+    ja .fail
+    movzx edx,byte [rdi+3]
+    shl edx,8
+    mov dl,[rdi+5]
+    shl edx,8
+    mov dl,[rdi+4]
+    or edx,0xff000000
+    mov rax,[rbp+RA_PALETTE]
+    mov [rax+rcx*4],edx
+    add rdi,6
+    dec r8d
+    jmp .bigloop
+.end:
+    mov [rbp+RA_PCNEXT],rdi
+.ok:
+    mov eax,1
+    ret
+.fail:
+    xor eax,eax
+    ret
+
+RADeep24:
+    mov rax,[rbp+RA_BODY]
+    mov [rbp+RA_POS],rax
+    add rax,[rbp+RA_BODYSZ]
+    mov [rbp+RA_END],rax
+    mov qword [rbp+RA_Y],0
+.row:
+    mov edx,[rbp+RA_W]
+    imul edx,4
+    call RACharge
+    test eax,eax
+    jz .bad
+    cmp qword [rbp+RA_COMP],0
+    jne .compressed
+    mov rax,[rbp+RA_POS]
+    mov rcx,rax
+    add rcx,[rbp+RA_ROWTOTAL]
+    cmp rcx,[rbp+RA_END]
+    ja .bad
+    mov [rbp+RA_POS],rcx
+    add rax,[rbp+RA_BUF]
+    jmp .line
+.compressed:
+    mov rax,[rbp+RA_INFO]
+    mov rax,[rax+INF_WORKPTR]
+    mov [rbp+RA_DESTPTR],rax
+    mov rax,[rbp+RA_MASKPLANES]
+    mov [rbp+RA_I],rax
+.unpack:
+    mov rax,[rbp+RA_ROWBYTES]
+    mov [rbp+RA_COUNT],rax
+    call RADecodeBR1             ; packets may not cross a plane-row
+    test eax,eax
+    jz .bad
+    dec qword [rbp+RA_I]
+    jnz .unpack
+    mov rax,[rbp+RA_INFO]
+    mov rax,[rax+INF_WORKPTR]
+.line:
+    mov rsi,rax
+    mov rax,[rbp+RA_Y]
+    imul rax,[rbp+RA_W]
+    mov rdi,[rbp+RA_INFO]
+    mov rdi,[rdi+INF_OUTPTR]
+    lea rdi,[rdi+rax*4]
+    xor r8d,r8d
+.pixel:
+    mov eax,r8d
+    shr eax,3
+    lea r9,[rsi+rax]
+    mov ecx,r8d
+    not ecx
+    and ecx,7
+    mov r10d,1
+    shl r10d,cl
+    xor edx,edx
+    mov r11,[rbp+RA_ROWBYTES]
+    mov ecx,24
+.bits:
+    mov al,[r9]
+    test al,r10b
+    setnz al
+    shr edx,1
+    movzx eax,al
+    shl eax,23
+    or edx,eax
+    add r9,r11
+    dec ecx
+    jnz .bits
+    ; low byte red, middle green, high blue -> memory BGRA
+    bswap edx
+    shr edx,8
+    cmp qword [rbp+RA_MASKING],0
+    je .opaque
+    test byte [r9],r10b
+    jz .store
+.opaque:
+    or edx,0xff000000
+.store:
+    mov [rdi+r8*4],edx
+    inc r8d
+    cmp r8,[rbp+RA_W]
+    jb .pixel
+    inc qword [rbp+RA_Y]
+    mov rax,[rbp+RA_Y]
+    cmp rax,[rbp+RA_H]
+    jb .row
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
+    ret
+
 RADecodeILBM:
     mov rax,[rbp+RA_MASKPLANES]
     imul rax,[rbp+RA_ROWBYTES]

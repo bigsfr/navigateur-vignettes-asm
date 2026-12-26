@@ -1,0 +1,12 @@
+# Additions Amiga — candidat, base V72 b8c1920
+Patch: git apply --check puis git apply. Les seules insertions dans main.asm sont le routage des alias stricts, la liste pixel art et la preuve alpha exclusivement pour DecodeRetroAmigaNative + détail 329 (FORM ILBM). Les trois alias sont ajoutés au registre formats.inc. Invalider les anciennes vignettes du cache global au changement de version pour que les anciennes palettes et l’ancien fond ne soient pas réutilisés. Ne pas modifier le cache JPEG XL indépendant pour ce lot.
+
+* ILBM 24 plans, RGB888 : premier plan = bit de poids faible rouge ; puis vert, puis bleu, lignes de plans alignées sur mots. Compression 0 ou ByteRun1 par plan ; masque facultatif, canal alpha 0/255. Les 32 plans ne sont pas assimilés à du RGBA.
+* SHAM v0 : 16 couleurs RGB444 par ligne ; en mode entrelacé, palette commune aux deux lignes successives. CTBL : 16 couleurs RGB444 par ligne. Taille exacte exigée ; un seul type de palette dynamique accepté. DYCP seul ne fournit pas une palette garantie ; aucun support DYCP autonome annoncé.
+* PCHG v1.2 non compressé, RGB444 ou RGB888, sans alpha explicite, début de ligne >= 0 et fenêtre dans l’image. Valeurs initiales de CMAP, changements persistants. Tableaux courts, registres non adressables, nombre de lignes changées et total des changements incohérents sont refusés. Pas de Huffman PCHG. Ne pas confondre avec l’ancienne disposition expérimentale de l’en-tête décrite dans certains documents.
+* .ham6 .ham8 .256 : le suffixe seul ne suffit pas. Le navigateur vérifie FORM et ILBM avant de router ; un nom ne force jamais HAM sans le bon CAMG.
+* Pas de décodeur pour DCTV, HAM-E, DEEP ou icônes Workbench dans ce lot. Pas de test sur jeux propriétaires, ni sur GUI/PC, aucune publication.
+
+Tests Linux NASM réels : tests/test_ilbm24.py (20 matrices + 20 troncatures, RGB recoupé par FFmpeg), tests/test_ilbm_linepalette.py, tests/test_ilbm_pchg.py et tests/test_ilbm_entry.py (11 fichiers, 3 tailles, cache froid puis chaud, pixels/alpha/damier). Variables NASM ou PATH ; tests Python/gcc/FFmpeg uniquement, aucune dépendance nouvelle dans le logiciel. Fixtures synthétiques créées par ces scripts.
+
+Sources : [IFF ILBM](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap), [Netpbm ilbmtoppm](https://netpbm.sourceforge.net/doc/ilbmtoppm.html), [PCHG v1.2 original](https://aminet.net/package/dev/misc/PCHGLib12).

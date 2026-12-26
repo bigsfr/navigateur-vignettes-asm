@@ -1,11 +1,7 @@
 ; ============================================================================
 ; Navigateur de vignettes - assembleur x86-64 NASM, Win32 natif, aucun runtime
-; HASWELL UNIQUEMENT (i5-4590 de Jerome, 4 coeurs/4 threads, AVX2/FMA3/BMI2/
-; CRC32C/MOVBE/LZCNT/POPCNT, L1 32K+32K, L2 256K/coeur, L3 6 Mo, DDR3-1333 actuellement
-; 32 Go double canal 21,3 Go/s (barrettes DDR3-1600, XMP a activer)). Aucun chemin autre architecture : CPUID au
-; demarrage, refus propre si non-Haswell. RTX 4070 Ti sur PCIe 3.0 x16 :
-; transferts CPU->GPU = goulot, donc vignettes gardees en RAM et BitBlt,
-; jamais de re-upload par frame (voir README, choix GDI vs Direct2D).
+ ; Cible de validation : i5-12400F Alder Lake, Windows x64, rendu GDI en RAM.
+; Le profil AVX2 reste compatible Haswell. Pool selectionnable : 4, 6, 8, 10 ou 12 voies.
 ; Lecture seule : les fichiers ne sont JAMAIS modifies.
 ; v21 : gros dossiers bornes. Cause du plantage Camera (9315 images,
 ; log sans EXCEPTION ni perf) : la phase 2 decodait les 9315 vignettes
@@ -244,8 +240,11 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v70-vn"
-%define RENDER_VERSION 57 ; SVG paint + semantic alpha, normal-only cache
+%define APP_VERSION "v75"
+%define WORKER_LIMIT 12
+%define WORKER_STORAGE 16
+%define WORKER_MASK (WORKER_STORAGE-1)
+%define RENDER_VERSION 58 ; ILBM direct RGB and line palettes + proven alpha; normal only
 ; REGLE CACHE (revue secu, a appliquer a chaque changement) :
 ; bumper RENDER_VERSION des qu'un changement modifie les PIXELS
 ; produits pour un meme fichier (correction/ajout de decodeur,
@@ -445,9 +444,11 @@ extern CreateDirectoryA, DeleteFileA
 extern InitCommonControlsEx
 
 section .data
+szStartEnv db "VIGNETTES_START",0
+szWorkerEnv db "VIGNETTES_WORKERS",0
 szClass db "NavigateurVignettesAsm",0
 szGridClass db "NavigateurGrilleAsm",0
-szTitle db "Navigateur de vignettes ",APP_VERSION," (assembleur x64 Haswell) - lecture seule",0
+szTitle db "Navigateur de vignettes ",APP_VERSION," (NASM x64 Alder Lake) - lecture seule",0
 szTree db "SysTreeView32",0
 szButton db "BUTTON",0
 szStatic db "STATIC",0
@@ -455,11 +456,11 @@ szNoms db "Noms",0
 szRecurse db "Inclure les sous-dossiers",0
 szDefDir db "E:\pnperso",0
 szReady db "Choisissez un dossier dans l'arbre a gauche.",0
-szErrCpu db "Ce programme exige un CPU Intel Haswell ou plus recent (AVX2, BMI2, CRC32). Aucun mode de compatibilite.",0
+szErrCpu db "CPU/Windows incompatible : AVX2, FMA3, F16C, BMI1/2, SSE4.2, POPCNT, LZCNT, MOVBE et etat XMM/YMM requis.",0
 szErrTitle db "Navigateur de vignettes",0
 szLogName db "navigateur-",APP_VERSION,".log",0
 szLogOld db "navigateur-",APP_VERSION,".log.old",0
-szVersion db "[navigateur-vignettes ",APP_VERSION,"] decodeurs natifs x64 Haswell ; cache normal rendu 57 ; cache JXDC separe ; VN QNT/PMS/GGA/GGS/VRS/PDT/RC8/TLG5/HG2/HG3 detail 80 ; voir README et rapports",13,10,0
+szVersion db "[navigateur-vignettes ",APP_VERSION,"] decodeurs NASM x64 Alder Lake / AVX2 ; cache normal ; cache JXDC separe ; VN QNT/PMS/GGA/GGS/VRS/PDT/RC8/TLG5/HG2/HG3 detail 80 ; voir README et rapports",13,10,0
 szFmtScroll db "grille : %u lignes total, %u lignes visibles, scroll max %u px, colonnes %u",13,10,0
 szFmtPaint db "peinture : client %ux%u, colonnes dessinees %u, double buffer %ux%u",13,10,0
 szFmtGeom db "geometrie : fenetre %ux%u, grille client reelle %ux%u, colonnes %u",13,10,0
@@ -484,7 +485,7 @@ szFmtCachePath db "%s%s",0
 szFmtCacheLog db "cache disque : %s fichiers=%u taille=%u Mio purge=%u fichiers (borne 512 Mio)",13,10,0
 szFmtCacheIndex db "cache index RAM v25 : %u cles presentes, table %u slots, complet=%u (miss RAM = aucun acces disque)",13,10,0
 szFmtPerf2 db "perf phases us/vignette : cache=%u (hits=%u miss=%u stores=%u storeFails=%u) decode=%u resize-natif=%u copie-cache=%u",13,10,0
-szFmtCacheAsync db "cache async cumul session : queued=%u saturations=%u termine=%u",13,10,0
+szFmtCacheAsync db "cache async cumul session : queued=%u saturations=%u termine=%u quota_drops=%u",13,10,0
 szFmtPerf3 db "perf voies : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u placeholders=%u",13,10,0
 szFmtPerf4 db "perf decode us histo : <100:%u 100-500:%u 500-1k:%u 1-2.5k:%u 2.5-5k:%u 5-10k:%u 10-25k:%u >25k:%u",13,10,0
 szFmtPerf5 db "perf peinture : %u peintures (pleines=%u partielles=%u supprimees=%u), moy %u us, max %u us",13,10,0
@@ -506,7 +507,7 @@ szFmtBilanExtSans db "%s=%u ",0
 szFmtBilanAutres db "autres=%u ",0
 szFmtBilanDistinct db "(extensions distinctes>=%u)",13,10,0
 szSansExt db "(sans)",0
-szFmtTarget db "perf objectif 200/s : budget decode+cache+store <= 20000 us/vignette/thread (4 threads), mesure=%u us",13,10,0
+szFmtTarget db "perf decode+cache+store : moyenne %u us/vignette (%u voies configurees)",13,10,0
 szFmtWheelStuck db "molette sans effet hors butee (anomalie, 1 fois par episode) : delta=%d scrollY=%d maxScrollY=%d count=%d dragCandidate=%d",13,10,0
 szFmtPerfRoute db "perf us/vignette par voie : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u",13,10,0
 szFmtPerfRate db "perf debit par voie vignettes/s : cache=%u exif=%u jpeg=%u png=%u gif=%u natif=%u (workers, hors peinture)",13,10,0
@@ -545,7 +546,7 @@ szWatchdogFail db "watchdog : ECHEC CreateThread, surveillance degradee",13,10,0
 szFmtEvict db "cache RAM : %u vignettes evincees, %u pretes, ~%u Mio (bornes %u vignettes / 160 Mio)",13,10,0
 szFmtDropped db "scan : capacite %u atteinte, %u images ignorees (degradation propre)",13,10,0
 szFmtLongPath db "scan : %u chemins >= 260 caracteres ignores (degradation propre)",13,10,0
-szFmtCacheFull db "cache disque : borne 512 Mio atteinte en session, stores suspendus (decodage continue)",13,10,0
+szFmtCacheFull db "cache disque : borne 512 Mio atteinte en session, nouveaux stores bornes (remplacements possibles)",13,10,0
 szFmtQuiesce db "scan : attente quiescence workers=%u peinture=%u avant reutilisation des entrees",13,10,0
 szScanFail db "scan : ECHEC CreateThread ScanThread, dossier non charge",13,10,0
 szWorkerFail db "scan : ECHEC CreateThread worker, decodage degrade",13,10,0
@@ -637,15 +638,15 @@ curDir resb 260
 exeDir resb 260
 logPath resb 300
 logOldPath resb 300
-threadFile resb 4*260
-threadIdx resd 4                ; index en cours par worker, -1 = libre
-threadPhase resd 4              ; v32 phase worker (en cours/BLOQUE)
+threadFile resb WORKER_STORAGE*260
+threadIdx resd WORKER_STORAGE                ; index en cours par worker, -1 = libre
+threadPhase resd WORKER_STORAGE              ; v32 phase worker (en cours/BLOQUE)
 alignb 8
-threadBudgetUnits resq 4        ; v32 budget dur par fichier
-threadBudgetDeadline resq 4
-threadBlockedIdx resd 4         ; dernier index signale bloque par worker
+threadBudgetUnits resq WORKER_STORAGE        ; v32 budget dur par fichier
+threadBudgetDeadline resq WORKER_STORAGE
+threadBlockedIdx resd WORKER_STORAGE         ; dernier index signale bloque par worker
 alignb 8
-threadStartTick resq 4          ; GetTickCount64 de prise du fichier
+threadStartTick resq WORKER_STORAGE          ; GetTickCount64 de prise du fichier
 scanStart resq 1
 seenCount resd 1
 dirCount resd 1
@@ -755,13 +756,13 @@ qpcFreq resq 1
 scanMtime resq 1
 selBrush resq 1
 alignb 64
-scratch resb 4*270336
-threadWorkPtr resq 4
-threadWorkCap resq 4
-threadPixPtr resq 4
-threadPixCap resq 4
-threadFileBufPtr resq 4
-threadFileBufCap resq 4
+scratch resb WORKER_STORAGE*270336
+threadWorkPtr resq WORKER_STORAGE
+threadWorkCap resq WORKER_STORAGE
+threadPixPtr resq WORKER_STORAGE
+threadPixCap resq WORKER_STORAGE
+threadFileBufPtr resq WORKER_STORAGE
+threadFileBufCap resq WORKER_STORAGE
 cacheAsyncEvent resq 1
 cacheAsyncThread resq 1
 cacheAsyncDone resd 1
@@ -776,11 +777,11 @@ excMinOnce resd 1
 excDone resd 1
 mainThreadId resd 1
 scanThreadId resd 1
-workerThreadIds resd 4
+workerThreadIds resd WORKER_STORAGE
 readyCount resd 1
 alignb 64
 residentBits resq MAXENT/64      ; fixed 128 KiB, stable index, atomic publish/remove
-workerWakeEvents resq 4          ; one auto-reset event per worker slot, process lifetime
+workerWakeEvents resq WORKER_STORAGE          ; one auto-reset event per worker slot, process lifetime
 activeDecode resd 1
 windowGen resd 1
 perfLogged resd 1
@@ -818,10 +819,12 @@ excCode resq 1
 excAddr resq 1
 excCtx resq 1
 excLen resq 1
-excBuf resb 2048
+excBuf resb 4096
 alignb 64
 cacheIndexKeys resq CACHE_INDEX_SIZE
 cacheIndexState resb CACHE_INDEX_SIZE
+alignb 4
+cacheIndexBytes resd CACHE_INDEX_SIZE ; committed byte charge, zero = unknown
 
 section .text
 global WinMain
@@ -1174,7 +1177,7 @@ LogFmt12:
 ; Helpers feuilles : registres volatils seulement, excLen borne a 2000.
 ExcAppendChar:                  ; al = caractere
     mov rcx,[excLen]
-    cmp rcx,2000
+    cmp rcx,4050
     jae .full
     lea rdx,[excBuf]
     mov [rdx+rcx],al
@@ -1444,15 +1447,15 @@ ExcHandler:
     mov eax,[rbp-32]
     cmp eax,[mainThreadId]
     jne .notmain
-    mov qword [rbp-40],9
+    mov qword [rbp-40],17
 .notmain:
     cmp eax,[scanThreadId]
     jne .notscan
-    mov qword [rbp-40],8
+    mov qword [rbp-40],16
 .notscan:
     xor ecx,ecx
 .slotloop:
-    cmp ecx,4
+    cmp ecx,WORKER_LIMIT
     jae .slotdone
     lea rax,[workerThreadIds]
     mov eax,[rax+rcx*4]
@@ -1514,8 +1517,8 @@ ExcHandler:
     mov rax,[rbp-40]
     cmp rax,0
     jl .nofile
-    cmp rax,3
-    ja .nofile
+    cmp rax,WORKER_LIMIT
+    jae .nofile
     imul rax,260
     lea rsi,[threadFile]
     add rsi,rax
@@ -1531,13 +1534,12 @@ ExcHandler:
     call ExcAppendChar
     xor r10d,r10d
 .tfloop:
-    cmp r10d,4
+    cmp r10d,WORKER_LIMIT
     jae .write
     lea rsi,[szExcTf]
     call ExcAppendStr
     mov eax,r10d
-    add eax,'0'
-    call ExcAppendChar
+    call ExcAppendDec
     mov eax,'='
     call ExcAppendChar
     mov rax,r10
@@ -1574,6 +1576,10 @@ CpuCheck:
     mov rbp,rsp
     sub rsp,112
     mov [rbp-8],rbx
+    xor eax,eax
+    cpuid
+    cmp eax,7
+    jb .no
     mov eax,7
     xor ecx,ecx
     cpuid
@@ -1586,14 +1592,18 @@ CpuCheck:
     cpuid
     ; ECX: SSE4.2 bit20, POPCNT23, AES25, OSXSAVE27, AVX28, F16C29, RDRAND30
     mov eax,ecx
-    and eax,(1<<20)|(1<<23)|(1<<27)|(1<<28)
-    cmp eax,(1<<20)|(1<<23)|(1<<27)|(1<<28)
+    and eax,(1<<12)|(1<<20)|(1<<22)|(1<<23)|(1<<27)|(1<<28)|(1<<29)
+    cmp eax,(1<<12)|(1<<20)|(1<<22)|(1<<23)|(1<<27)|(1<<28)|(1<<29)
     jne .no
     xor ecx,ecx
     xgetbv
     and eax,6
     cmp eax,6
     jne .no
+    mov eax,0x80000000
+    cpuid
+    cmp eax,0x80000001
+    jb .no
     mov eax,0x80000001
     cpuid
     test ecx,1<<5
@@ -1651,7 +1661,7 @@ NowUs:
 ; ScratchBuf(rcx=entree) -> rax buffer 256 Kio du thread (tid en +340)
 ScratchBuf:
     mov eax,[rcx+340]
-    and eax,3
+    and eax,WORKER_MASK
     imul rax,270336
     lea rcx,[scratch]
     add rax,rcx
@@ -1741,7 +1751,7 @@ CacheIndexSlot:
     and rax,CACHE_INDEX_MASK
     ret
 
-; CacheIndexContains(rcx=cle) -> eax 1 present / 0 absent
+; CacheIndexContains(rcx=cle) -> eax 1 present / 0 absent, edx charged bytes/0 unknown
 CacheIndexContains:
     push rbp
     mov rbp,rsp
@@ -1771,15 +1781,19 @@ CacheIndexContains:
     inc qword [rbp-24]
     jmp .loop
 .present:
+    lea rdx,[cacheIndexBytes]
+    mov rax,[rbp-16]
+    mov edx,[rdx+rax*4]
     mov eax,1
     leave
     ret
 .absent:
+    xor edx,edx
     xor eax,eax
     leave
     ret
 
-; CacheIndexInsert(rcx=cle) -> eax 1 nouveau / 0 deja present / -1 plein
+; CacheIndexInsert(rcx=cle, edx=bytes charged/0 unknown) -> eax 1 nouveau / 0 deja present / -1 plein
 ; Sursaut concurrent : reservation du slot par lock cmpxchg (etat 3),
 ; ecriture de la cle, publication par lock xchg (etat 1). Un lecteur qui
 ; croise un etat 3 continue son sondage : au pire faux negatif transitoire
@@ -1789,6 +1803,7 @@ CacheIndexInsert:
     mov rbp,rsp
     sub rsp,64
     mov [rbp-8],rcx
+    mov [rbp-56],edx ; exact bytes charged by the only writer/startup
     mov qword [rbp-48],0        ; v21 : borne anti-livelock
 .restart:
     inc qword [rbp-48]
@@ -1853,6 +1868,9 @@ CacheIndexInsert:
     mov rax,[rbp-40]
     mov rdx,[rbp-8]
     mov [rcx+rax*8],rdx
+    lea rcx,[cacheIndexBytes]
+    mov edx,[rbp-56]
+    mov [rcx+rax*4],edx
     lea rcx,[cacheIndexState]
     add rcx,rax
     mov al,1
@@ -1862,6 +1880,10 @@ CacheIndexInsert:
     leave
     ret
 .already:
+    lea rcx,[cacheIndexBytes]
+    mov rax,[rbp-16]
+    mov edx,[rbp-56]
+    mov [rcx+rax*4],edx
     xor eax,eax
     leave
     ret
@@ -2092,7 +2114,7 @@ BgraToBitmap:
     jne .upload
     ; bounded, per-worker buffer: raw scratch remains immutable for cache
     mov eax,[r9+340]
-    and eax,3
+    and eax,WORKER_MASK
     shl eax,18
     lea r9,[checkerDisplay]
     add r9,rax
@@ -2322,16 +2344,6 @@ CacheStore:
     je .done
     cmp dword [dcCacheReady],0
     je .done
-    cmp qword [cacheDiskBytes],CACHE_DISK_MAX
-    jb .spaceok
-    xor eax,eax
-    mov edx,1
-    lock cmpxchg [cacheStoreFullLogged],edx
-    jne .done
-    lea rcx,[szFmtCacheFull]
-    call LogLine
-    jmp .done
-.spaceok:
     mov rcx,[rbp-8]
     mov eax,[rcx+328]
     mov [rbp-24],rax
@@ -2349,10 +2361,7 @@ CacheStore:
     imul rax,[rbp-32]
     shl rax,2
     add rax,32
-    mov rcx,[cacheDiskBytes]
-    add rcx,rax
-    cmp rcx,CACHE_DISK_MAX
-    ja .done
+    mov [rbp-80],rax
     mov rcx,[rbp-8]
     call DCCacheSourceSame      ; reject changed/removed source before write
     test eax,eax
@@ -2387,6 +2396,48 @@ CacheStore:
     mov rcx,rax
     lea rdx,[rbp-400]
     call CachePathKey
+    ; Under the exclusive cache writer lease. Subtract only a known
+    ; counted key whose ordinary file still has exactly that size.
+    mov qword [rbp-784],0
+    mov rcx,[rbp-16]
+    call CacheIndexContains
+    test eax,eax
+    jz .checkpath
+    mov [rbp-784],rdx
+.checkpath:
+    lea rcx,[rbp-400]
+    xor edx,edx
+    lea r8,[rbp-832]
+    call GetFileAttributesExA
+    test eax,eax
+    jz .unknownold
+    test dword [rbp-832],FILE_ATTRIBUTE_DIRECTORY|0x400
+    jnz .done                  ; never replace a directory or reparse point
+    cmp dword [rbp-804],0      ; nFileSizeHigh
+    jne .unknownold
+    mov eax,[rbp-800]          ; nFileSizeLow
+    cmp rax,[rbp-784]
+    jne .unknownold
+    cmp rax,[cacheDiskBytes]
+    jbe .admission
+.unknownold:
+    mov qword [rbp-784],0      ; miss/changed/unknown: charge full record
+.admission:
+    mov rax,[cacheDiskBytes]
+    sub rax,[rbp-784]
+    add rax,[rbp-80]
+    jc .full
+    cmp rax,CACHE_DISK_MAX
+    jbe .spacereserved
+.full:
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [cacheStoreFullLogged],edx
+    jne .done
+    lea rcx,[szFmtCacheFull]
+    call LogLine
+    jmp .done
+.spacereserved:
     mov rcx,[rbp-8]
     call ThumbJobCurrent
     test eax,eax
@@ -2434,6 +2485,39 @@ CacheStore:
     call ThumbJobCurrent
     test eax,eax
     jz .discard
+    ; Recheck destination after writing temp. Lease excludes other app
+    ; writers; external changes are not assumed to be accounted.
+    lea rcx,[rbp-400]
+    xor edx,edx
+    lea r8,[rbp-880]
+    call GetFileAttributesExA
+    test eax,eax
+    jz .beforeunknown
+    test dword [rbp-880],FILE_ATTRIBUTE_DIRECTORY|0x400
+    jnz .discard
+    cmp qword [rbp-784],0
+    je .beforequota
+    mov eax,[rbp-876]           ; creation time low
+    cmp eax,[rbp-828]
+    jne .beforeunknown
+    mov eax,[rbp-872]           ; creation time high
+    cmp eax,[rbp-824]
+    jne .beforeunknown
+    mov rax,[rbp-860]           ; last write time
+    cmp rax,[rbp-812]
+    jne .beforeunknown
+    mov rax,[rbp-852]           ; size high+low
+    cmp rax,[rbp-804]
+    je .beforequota
+.beforeunknown:
+    mov qword [rbp-784],0
+.beforequota:
+    mov rax,[cacheDiskBytes]
+    sub rax,[rbp-784]
+    add rax,[rbp-80]
+    jc .discard
+    cmp rax,CACHE_DISK_MAX
+    ja .discard
     lea rcx,[rbp-720]
     lea rdx,[rbp-400]
     mov r8d,1
@@ -2441,11 +2525,11 @@ CacheStore:
     test eax,eax
     jz .failmove
     mov rcx,[rbp-16]
+    mov edx,[rbp-80]
     call CacheIndexInsert
     lock inc dword [cacheStores]
-    ; Conservative charge even on replacement: never undercount a
-    ; repaired record whose former size was smaller or untrusted.
     mov rax,[rbp-80]
+    sub rax,[rbp-784]          ; signed net delta, only after rename succeeds
     lock add [cacheDiskBytes],rax
     jmp .done
 .discard:
@@ -2537,6 +2621,11 @@ PruneCache:
     test edx,edx
     jz .countnext
     mov rcx,rax                 ; cache key (zero is valid)
+    xor edx,edx
+    cmp dword [rbp-1024+28],0
+    jne .countinsert
+    mov edx,[rbp-1024+32]
+.countinsert:
     call CacheIndexInsert
     inc qword [rbp-16]
     mov eax,[rbp-1024+32]
@@ -2666,6 +2755,7 @@ CacheAsyncWriter:
     mov rcx,rax
     xor edx,edx             ; normal priority: drain bursts under CPU contention
     call SetThreadPriority
+    mov dword [rbp-24],0
 .loop:
     cmp dword [closing],0
     jne .finish
@@ -2673,6 +2763,7 @@ CacheAsyncWriter:
     test rax,rax
     jz .wait
     mov [rbp-8],rax
+    mov dword [rbp-24],0
 %ifdef PROFILE_BUILD
     mov qword [rbp-16],0
 %endif
@@ -2689,7 +2780,8 @@ CacheAsyncWriter:
 %endif
     mov rax,[rbp-8]
     lea rcx,[rax+CA_ENTRY]
-    lea rdx,[rax+CA_SCRATCH]
+    mov rdx,[rax+CA_PTR]
+    mov r8,[rax+CA_CAP]
     cmp dword [rcx+376],DCCH_TAG
     je .dc
     call CacheStore
@@ -2714,6 +2806,15 @@ CacheAsyncWriter:
     mov rcx,[cacheAsyncEvent]
     mov edx,100            ; also bounds shutdown if signaling fails
     call WaitForSingleObject
+    cmp eax,258
+    jne .activity
+    inc dword [rbp-24]
+    cmp dword [rbp-24],20
+    jne .loop
+    call CacheAsyncTrim
+    jmp .loop
+.activity:
+    mov dword [rbp-24],0
     jmp .loop
 .finish:
     mov dword [cacheAsyncDone],1
@@ -3794,7 +3895,7 @@ ReadWhole:
 BudgetChargeEntry:
     push rdx
     mov eax,[rcx+340]
-    and eax,3
+    and eax,WORKER_MASK
     mov rcx,rax
     pop rdx
     jmp MainBudgetCharge
@@ -5619,7 +5720,7 @@ EnsureThreadBuffers:
     sub rsp,96
     mov [rbp-8],rcx
     mov eax,[rcx+340]
-    and eax,3
+    and eax,WORKER_MASK
     mov [rbp-16],rax
     lea rcx,[threadWorkPtr]
     cmp qword [rcx+rax*8],0
@@ -5675,7 +5776,7 @@ TrimWorkerBuffers:
     push rbp
     mov rbp,rsp
     sub rsp,80
-    cmp ecx,4
+    cmp ecx,WORKER_LIMIT
     jae .done
     mov [rbp-8],rcx
 %macro TRIM_SLOT 3
@@ -5714,7 +5815,7 @@ MaybeTrimWorkerBuffers:
     push rbp
     mov rbp,rsp
     sub rsp,64
-    cmp ecx,4
+    cmp ecx,WORKER_LIMIT
     jae .clear
     mov [rbp-8],rcx
     mov [rbp-16],rdx
@@ -5764,7 +5865,7 @@ GrowBuffer:
     cmp rax,536870912
     ja .fail
     mov eax,[rcx+340]
-    and eax,3
+    and eax,WORKER_MASK
     mov [rbp-32],rax
     cmp qword [rbp-16],0
     jne .pix
@@ -5895,7 +5996,7 @@ DecodeViaDecoder:
     vzeroupper
     mov rax,[rbp-24]
     mov eax,[rax+340]
-    and eax,3
+    and eax,WORKER_MASK
     mov [rbp-56],rax
     lea rcx,[threadPixPtr]
     mov rax,[rcx+rax*8]
@@ -6109,6 +6210,14 @@ DecodeViaDecoder:
     cmp eax,'2'
     je .semanticalpha
     cmp eax,'v'
+    je .semanticalpha
+    ; Route R is shared: only the ILBM decoder (context 1) proves alpha.
+    cmp eax,'R'
+    jne .alphaknown
+    lea rax,[DecodeRetroAmigaNative]
+    cmp rax,[rbp-40]
+    jne .alphaknown
+    cmp dword [rbp-288+64],329
     je .semanticalpha
     jmp .alphaknown
 .semanticalpha:
@@ -6325,6 +6434,14 @@ szExtFormats db "pbm",0,"pgm",0,"ppm",0,"pam",0,"pnm",0,"xbm",0,"xpm",0
     db "picon",0,"wbmp",0,"ras",0,"sgi",0,"rgb",0,"xwd",0
     db "hdr",0,"dds",0,"pcd",0,"pes",0,"mng",0,"pict",0,"pct",0,0
 szExtJp2 db "jp2",0,"jpx",0,"j2k",0,"jpf",0,"j2c",0,"jpc",0,0
+szExtVnLfg db "lfg",0,0
+szExtVnWcg db "wcg",0,0
+szExtVnRct db "rct",0,0
+szExtVnCrx db "crx",0,0
+szExtVnLgf db "lgf",0,0
+szExtVnVsp db "vsp",0,0
+szExtVnWip db "wip",0,"wi0",0,"msk",0,0
+szExtVnG00 db "g00",0,0
 szExtVn db "qnt",0,"pms",0,0
 szExtVnHg db "hg2",0,"hg3",0,0
 szExtVnTlg db "tlg",0,"tlg5",0,0
@@ -6334,19 +6451,22 @@ szExtSai1 db "sai",0,0
 szExtSai2 db "sai2",0,0
 szExtGrp db "grp",0,0
 ; v51 retro : listes par groupe de decodeurs maison
+szExtIlbmAliases db "ham6",0,"ham8",0,"256",0,0
 szExtRetroAmiga db "iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
     db "rgb8",0,"rgbn",0,"cdxl",0,"anim",0,0
 szExtRetroAtari db "pi1",0,"pi2",0,"pi3",0,"pc1",0,"pc2",0,"pc3",0
     db "neo",0,"spc",0,"sps",0,"koa",0,"kla",0,"dd",0,"ddl",0,"aas",0
+    db "spu",0,"ximg",0,"doo",0,"sd0",0,"sd1",0,"sd2",0,"ca1",0,"ca2",0,"ca3",0
     db "fli",0,"flc",0,"macp",0,"mpnt",0,"img",0,0
 szExtRetroMisc db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"cpc",0
     db "hgr",0,"shr",0,"mag",0,"chr",0,"gbt",0,"xga",0,0
 szExtPngOnly db "png",0,0
 szExtBmpOnly db "bmp",0,0
-szExtRetroAll db "iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
+szExtRetroAll db "ham6",0,"ham8",0,"256",0,"iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
     db "rgb8",0,"rgbn",0,"cdxl",0,"anim",0,"pi1",0,"pi2",0,"pi3",0
     db "pc1",0,"pc2",0,"pc3",0,"neo",0,"spc",0,"sps",0,"koa",0,"kla",0
     db "dd",0,"ddl",0,"aas",0,"fli",0,"flc",0,"macp",0,"mpnt",0,"img",0
+    db "spu",0,"ximg",0,"doo",0,"sd0",0,"sd1",0,"sd2",0,"ca1",0,"ca2",0,"ca3",0
     db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"cpc",0,"hgr",0,"shr",0
     db "mag",0,"chr",0,"gbt",0,"xga",0,0
 
@@ -6490,7 +6610,7 @@ FileBufEnsure:
     cmp rdx,67108864
     ja .fail
     mov eax,[rcx+340]
-    and eax,3
+    and eax,WORKER_MASK
     mov [rbp-24],rax
     lea rcx,[threadFileBufCap]
     mov rax,[rcx+rax*8]
@@ -6668,7 +6788,7 @@ ReadRestReuse:
     mov [rbp-24],r8
     mov [rbp-32],r9
     mov eax,[rcx+340]
-    and eax,3
+    and eax,WORKER_MASK
     lea rcx,[threadFileBufPtr]
     mov rax,[rcx+rax*8]
     mov [rbp-40],rax
@@ -7086,6 +7206,63 @@ DecodeNativeAll:
     cmp qword [rbp-24],8
     jb .closefail
     mov rcx,[rbp-8]
+    lea rdx,[szExtIlbmAliases]
+    call IsExtIn
+    test eax,eax
+    jz .not_ilbm_alias
+    mov rax,[rbp-16]
+    cmp qword [rbp-24],12
+    jb .sigunk
+    cmp dword [rax],'FORM'
+    jne .sigunk
+    cmp dword [rax+8],'ILBM'
+    jne .sigunk
+    jmp .retroamiga
+.not_ilbm_alias:
+    mov rcx,[rbp-8]
+    lea rdx,[szExtVnLfg]
+    call IsExtIn
+    test eax,eax
+    jnz .vnlfg
+    mov rcx,[rbp-8]
+    lea rdx,[szExtVnWcg]
+    call IsExtIn
+    test eax,eax
+    jnz .vnwcg
+    mov rcx,[rbp-8]
+    lea rdx,[szExtVnRct]
+    call IsExtIn
+    test eax,eax
+    jnz .vnrct
+    mov rcx,[rbp-8]
+    lea rdx,[szExtVnCrx]
+    call IsExtIn
+    test eax,eax
+    jnz .vncrx
+    mov rcx,[rbp-8]
+    lea rdx,[szExtVnLgf]
+    call IsExtIn
+    test eax,eax
+    jnz .vnlgf
+    mov rcx,[rbp-8]
+    lea rdx,[szExtVnVsp]
+    call IsExtIn
+    test eax,eax
+    jnz .vnvsp
+    mov rcx,[rbp-8]
+    lea rdx,[szExtVnWip]
+    call IsExtIn
+    test eax,eax
+    jnz .vnwip
+    mov rax,[rbp-16]
+    cmp dword [rax],'WIPF'
+    je .vnwip
+    mov rcx,[rbp-8]
+    lea rdx,[szExtVnG00]
+    call IsExtIn
+    test eax,eax
+    jnz .vng00
+    mov rcx,[rbp-8]
     lea rdx,[szExtVnHg]
     call IsExtIn
     test eax,eax
@@ -7322,6 +7499,46 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'R'
     jmp .whole
+.vnlfg:
+    lea rax,[DecodeVnLfgNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
+.vnwcg:
+    lea rax,[DecodeVnWcgNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
+.vnrct:
+    lea rax,[DecodeVnRctNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
+.vncrx:
+    lea rax,[DecodeVnCrxNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
+.vnlgf:
+    lea rax,[DecodeVnLgfNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
+.vnvsp:
+    lea rax,[DecodeVnVspNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
+.vnwip:
+    lea rax,[DecodeVnWipNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
+.vng00:
+    lea rax,[DecodeVnG00Native]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'v'
+    jmp .whole
 .vnhg:
     lea rax,[DecodeVnHgNative]
     mov [rbp-32],rax
@@ -7549,7 +7766,7 @@ DecodeNativeAll:
     jae .svgcapchk
     mov rax,[rbp-8]
     mov edx,[rax+340]           ; worker id
-    and edx,3
+    and edx,WORKER_MASK
     mov [rbp-56],rdx
     lea rcx,[threadIdx]
     mov r8d,[rcx+rdx*4]         ; index en cours publie par le worker
@@ -7605,6 +7822,13 @@ DecodeNativeAll:
 %include "vn_native.inc" ; QNT/PMS, native straight BGRA
 %include "vn_more.inc" ; GGA/GGS/VRS/PDT/RC8, native BGRA
 %include "vn_tlg.inc" ; TLG5 raw and TLG0 wrapper
+%include "vn_lfg.inc"
+%include "vn_wcg.inc"
+%include "vn_rct.inc"
+%include "vn_crx.inc"
+%include "vn_lgf_vsp.inc"
+%include "vn_wip.inc"
+%include "vn_g00.inc"
 %include "vn_hg.inc" ; HG2/HG3 sparse zlib/planes
 %include "psp.inc" ; v41 Paint Shop Pro maison
 %include "dxf.inc" ; v41 DXF ASCII/binaire rendu maison
@@ -8375,7 +8599,7 @@ DecodeAvifNative:
 ; MainBudgetInit(rcx=worker) ; MainBudgetCharge(rcx=worker,rdx=unites)
 ; -> eax 1/0, preserve tout sauf rax ; SetPhase(rcx=entree,edx=phase).
 MainBudgetInit:
-    and ecx,3
+    and ecx,WORKER_MASK
     lea rax,[threadBudgetUnits]
     mov qword [rax+rcx*8],300000000
     push rcx
@@ -8395,7 +8619,7 @@ MainBudgetCharge:
     push rdx
     push r8
     push r9
-    and ecx,3
+    and ecx,WORKER_MASK
     lea r8,[threadBudgetUnits]
     mov rax,[r8+rcx*8]
     mov r9,rax
@@ -8435,7 +8659,7 @@ MainBudgetCharge:
     ret
 SetPhase:
     mov eax,[rcx+340]
-    and eax,3
+    and eax,WORKER_MASK
     lea rcx,[threadPhase]
     mov [rcx+rax*4],edx
     ret
@@ -8587,7 +8811,7 @@ DecodeThumb:
     call SetPhase
     mov rax,[rbp-8]
     mov eax,[rax+340]
-    and eax,3
+    and eax,WORKER_MASK
     lea rcx,[threadBudgetUnits]
     cmp qword [rcx+rax*8],0
     jl .storedone               ; budget depasse : pas de store
@@ -8603,7 +8827,13 @@ DecodeThumb:
     cmp dword [cacheStoreDisabled],0
     jne .storedone
     cmp qword [cacheDiskBytes],CACHE_DISK_MAX
-    jae .storedone
+    jb .snapshot
+    call CacheKey
+    mov rcx,rax
+    call CacheIndexContains
+    test eax,eax
+    jz .storedone
+    mov rcx,[rbp-8]
     jmp .snapshot
 .dc_capacity:
     cmp dword [dcCacheReady],0
@@ -9343,7 +9573,8 @@ ThumbWorker:
     mov edx,[cacheAsyncQueued]
     mov r8d,[cacheAsyncDrops]
     mov r9d,[cacheAsyncCompleted]
-    mov qword [rsp+32],0
+    mov eax,[cacheAsyncBudgetDrops]
+    mov [rsp+32],rax
     call LogFmt4
     lea rcx,[szFmtPerf3]
     mov edx,[cntCache]
@@ -9400,6 +9631,7 @@ ThumbWorker:
     xor edx,edx
     div qword [rbp-168]
     mov rdx,rax
+    mov r8d,[workerCount]
     lea rcx,[szFmtTarget]
     call LogFmt2
     call LogPlaceholderBilan    ; v27 bilan placeholders generation
@@ -9953,7 +10185,7 @@ PostBlockedStatus:
 WatchdogThread:
     push rbp
     mov rbp,rsp
-    sub rsp,320                 ; args pile rsp+32..96 sous les locaux
+    sub rsp,640                 ; args pile rsp+32..96 sous les locaux
     mov dword [rbp-208],65536
     lea rcx,[rbp-208]
     call SetThreadStackGuarantee
@@ -10001,12 +10233,12 @@ WatchdogThread:
 .snapshot:
     xor r10d,r10d
 .snaploop:
-    cmp r10d,4
+    cmp r10d,WORKER_LIMIT
     jae .current
     lea rcx,[threadIdx]
     mov eax,[rcx+r10*4]
     movsxd rax,eax
-    lea rcx,[rbp-64]
+    lea rcx,[rbp-320]
     mov [rcx+r10*8],rax         ; idx[w] : -64,-56,-48,-40
     cmp rax,0
     jl .snapzero
@@ -10026,7 +10258,7 @@ WatchdogThread:
 .snapzero:
     xor eax,eax
 .snapstore:
-    lea rcx,[rbp-96]
+    lea rcx,[rbp-416]
     mov [rcx+r10*8],rax         ; duree[w] : -96,-88,-80,-72
     inc r10d
     jmp .snaploop
@@ -10061,31 +10293,31 @@ WatchdogThread:
     mov r9d,[failCount]
     mov eax,[activeDecode]
     mov [rsp+32],rax
-    mov rax,[rbp-64]            ; w0 index
+    mov rax,[rbp-320]            ; w0 index
     mov [rsp+40],rax
-    mov rax,[rbp-96]            ; w0 duree
+    mov rax,[rbp-416]            ; w0 duree
     mov [rsp+48],rax
-    mov rax,[rbp-56]            ; w1 index (pas -72 : duree w3)
+    mov rax,[rbp-312]            ; w1 index (pas -72 : duree w3)
     mov [rsp+56],rax
-    mov rax,[rbp-88]            ; w1 duree (pas -104 : hors tableau)
+    mov rax,[rbp-408]            ; w1 duree (pas -104 : hors tableau)
     mov [rsp+64],rax
-    mov rax,[rbp-48]            ; w2 index (pas -80 : duree w2)
+    mov rax,[rbp-304]            ; w2 index (pas -80 : duree w2)
     mov [rsp+72],rax
-    mov rax,[rbp-80]            ; w2 duree (pas -112 : hors tableau)
+    mov rax,[rbp-400]            ; w2 duree (pas -112 : hors tableau)
     mov [rsp+80],rax
-    mov rax,[rbp-40]            ; w3 index (pas -88 : duree w1)
+    mov rax,[rbp-296]            ; w3 index (pas -88 : duree w1)
     mov [rsp+88],rax
-    mov rax,[rbp-72]            ; w3 duree (pas -120 : hors tableau)
+    mov rax,[rbp-392]            ; w3 duree (pas -120 : hors tableau)
     mov [rsp+96],rax
     call LogFmt12
     ; v32 nom + phase par worker actif (gen24 : indices/durees seuls
     ; ne disaient ni quel fichier ni quelle phase coincait)
     mov qword [rbp-168],0
 .currentfileloop:
-    cmp qword [rbp-168],4
+    cmp qword [rbp-168],WORKER_LIMIT
     jae .blockedcheck
     mov rax,[rbp-168]
-    lea rcx,[rbp-64]
+    lea rcx,[rbp-320]
     mov rax,[rcx+rax*8]
     cmp rax,0
     jl .currentfilenext
@@ -10163,16 +10395,16 @@ WatchdogThread:
 .threadlines:
     mov qword [rbp-24],0
 .threadloop:
-    cmp qword [rbp-24],4
+    cmp qword [rbp-24],WORKER_LIMIT
     jae .threaddone
     mov rax,[rbp-24]
-    lea rcx,[rbp-64]
+    lea rcx,[rbp-320]
     mov rax,[rcx+rax*8]         ; idx[w]
     cmp rax,0
     jl .threadnext
     mov [rbp-136],rax
     mov rax,[rbp-24]
-    lea rcx,[rbp-96]
+    lea rcx,[rbp-416]
     mov rax,[rcx+rax*8]         ; duree[w]
     mov [rbp-144],rax
     ; marquer signale : le controle par worker ne redoublera pas la
@@ -10219,16 +10451,16 @@ WatchdogThread:
     ; le progres reel des autres).
     mov qword [rbp-24],0        ; w
 .perworkerloop:
-    cmp qword [rbp-24],4
+    cmp qword [rbp-24],WORKER_LIMIT
     jae .heartbeat
     mov rax,[rbp-24]
-    lea rcx,[rbp-64]
+    lea rcx,[rbp-320]
     mov rax,[rcx+rax*8]         ; idx[w]
     cmp rax,0
     jl .perworkernext
     mov [rbp-136],rax
     mov rax,[rbp-24]
-    lea rcx,[rbp-96]
+    lea rcx,[rbp-416]
     mov rax,[rcx+rax*8]         ; duree[w]
     cmp rax,BLOCKED_AFTER_MS
     jb .perworkernext
@@ -10332,8 +10564,16 @@ WatchdogThread:
 ScanThread:
     push rbp
     mov rbp,rsp
-    sub rsp,512
+    sub rsp,576
     mov [rbp-40],rcx
+%ifdef PROFILE_BUILD
+    mov qword [rbp-480],0
+    cmp dword [profileEnabled],0
+    je .profile_scan_begin_off
+    call NowUs
+    mov [rbp-480],rax
+.profile_scan_begin_off:
+%endif
     mov dword [rbp-472],65536
     lea rcx,[rbp-472]
     call SetThreadStackGuarantee
@@ -10413,6 +10653,8 @@ ScanThread:
 %ifdef PROFILE_BUILD
     cmp dword [profileEnabled],0
     je .profile_scan_off
+    call NowUs
+    mov [rbp-488],rax
     call ProfileLog
     call ProfileReset
 .profile_scan_off:
@@ -10490,7 +10732,7 @@ ScanThread:
     mov dword [svgClaimLog],0
     xor ecx,ecx
 .rstthreadidx:
-    cmp ecx,4
+    cmp ecx,WORKER_LIMIT
     jae .rstthreadidxdone
     lea rax,[threadIdx]
     mov dword [rax+rcx*4],-1
@@ -10570,6 +10812,13 @@ ScanThread:
     mov dword [dirCount],0
     mov byte [firstName],0
 .keepviewport:
+%ifdef PROFILE_BUILD
+    cmp qword [rbp-480],0
+    je .profile_reset_done_off
+    call NowUs
+    mov [rbp-496],rax
+.profile_reset_done_off:
+%endif
     mov eax,[rbp-40]
     mov [scanGen],eax
     mov eax,[rbp-56]
@@ -10620,6 +10869,24 @@ ScanThread:
 .clearrefreshdone:
     mov dword [reqLock],0
 .inventorydone:
+%ifdef PROFILE_BUILD
+    cmp qword [rbp-480],0
+    je .profile_inventory_off
+    call NowUs
+    sub rax,[rbp-496]
+    mov [rsp+40],rax
+    mov rax,[rbp-496]
+    sub rax,[rbp-488]
+    mov [rsp+32],rax
+    mov r9,[rbp-488]
+    sub r9,[rbp-480]
+    lea rcx,[profileScanPhasesFmt]
+    mov edx,[rbp-40]
+    mov r8d,[rbp-64]
+    ; fmt: generation, reuse, quiescence wait, reset, enumeration us
+    call LogFmt5
+.profile_inventory_off:
+%endif
     call GetTickCount64
     sub rax,[rbp-32]
     cmp rax,86400000
@@ -10718,6 +10985,8 @@ ScanThread:
     ret
 
 ; rcx generation. Scanner owns spawn, one set per generation.
+%include "worker_policy.inc"
+
 SpawnInventoryWorkers:
     push rbp
     mov rbp,rsp
@@ -10728,15 +10997,14 @@ SpawnInventoryWorkers:
     ; v43 workers = clamp(processeurs logiques,1,4), jamais > slots
     lea rcx,[rbp-128]
     call GetSystemInfo
-    mov eax,[rbp-96]             ; dwNumberOfProcessors (+32)
-    cmp eax,1
-    jae .wminok
-    mov eax,1
-.wminok:
-    cmp eax,4
-    jbe .wmaxok
-    mov eax,4
-.wmaxok:
+    lea rcx,[szWorkerEnv]
+    lea rdx,[rbp-68]            ; separate from SYSTEM_INFO (-128..-81)
+    mov r8d,4
+    call GetEnvironmentVariableA
+    mov ecx,[rbp-96]
+    lea rdx,[rbp-68]
+    mov r8d,eax
+    call SelectWorkers
     mov [workerCount],eax
     xor r10d,r10d
 .spawn:
@@ -10788,6 +11056,14 @@ StartScanRequest:
     mov [rbp-32],edx
     cmp dword [closing],0
     jne .done                   ; aucun nouveau scan pendant la fermeture
+%ifdef PROFILE_BUILD
+    mov qword [rbp-40],0
+    cmp dword [profileEnabled],0
+    je .profile_request_off
+    call NowUs
+    mov [rbp-40],rax
+.profile_request_off:
+%endif
     mov dword [dragCandidate],0 ; post-v44 changement de dossier : candidat drag de l'ancien dossier desarme
     ; post-v29 : bilan partiel de la generation interrompue avant
     ; d'incrementer generation (compteurs encore ceux de l'ancien
@@ -10853,6 +11129,15 @@ StartScanRequest:
     lock inc dword [generation]
     mov eax,[generation]
     mov [rbp-16],rax
+%ifdef PROFILE_BUILD
+    cmp qword [rbp-40],0
+    je .profile_request_done
+    mov rcx,[rbp-40]
+    mov edx,eax
+    mov r8d,[rbp-24]
+    call ProfileRequestBegin
+.profile_request_done:
+%endif
     mov dword [reqLock],0
     call WorkerWakeAll          ; generation cancelled, even idle workers leave
     mov dword [working],1
@@ -11850,9 +12135,6 @@ PaintGrid:
     cmp eax,[visEnd]
     jae .countdone
     inc qword [rbp-376]
-    cmp qword [rcx+E_THUMB],0
-    je .countdone
-    inc qword [rbp-368]
 .countdone:
     cmp dword [rcx+E_STATE],1
     jne .placeholder
@@ -11923,6 +12205,10 @@ PaintGrid:
     mov rdx,[rax+E_THUMB]
     call SelectObject
     mov [rbp-168],rax
+    test rax,rax
+    jz .placeholder
+    cmp rax,-1
+    je .placeholder
     mov edx,[thumbSize]
     sub edx,[rbp-224]
     shr edx,1
@@ -11986,6 +12272,49 @@ PaintGrid:
     mov qword [rsp+80],SRCCOPY
     call StretchBlt
 .drawn:
+    ; Count only successful bitmap transfers (not published handles).
+    test eax,eax
+    jz .drawnrestore
+    mov eax,[rbp-112]
+    cmp eax,[visStart]
+    jb .drawnrestore
+    cmp eax,[visEnd]
+    jae .drawnrestore
+    ; At least one image pixel must intersect actual client bounds.
+    mov rax,[rbp-264]
+    add rax,[rbp-224]
+    test eax,eax
+    jle .drawnrestore
+    mov eax,[rbp-264]
+    cmp eax,[rbp-24]
+    jge .drawnrestore
+    mov rax,[rbp-272]
+    add rax,[rbp-232]
+    test eax,eax
+    jle .drawnrestore
+    mov eax,[rbp-272]
+    cmp eax,[rbp-32]
+    jge .drawnrestore
+    ; A dirty caption/margin alone is not a painted thumbnail pixel.
+    cmp qword [rbp-352],0
+    je .drawncount
+    mov rax,[rbp-264]
+    add rax,[rbp-224]
+    cmp eax,[rbp-320]
+    jle .drawnrestore
+    mov eax,[rbp-264]
+    cmp eax,[rbp-312]
+    jge .drawnrestore
+    mov rax,[rbp-272]
+    add rax,[rbp-232]
+    cmp eax,[rbp-316]
+    jle .drawnrestore
+    mov eax,[rbp-272]
+    cmp eax,[rbp-308]
+    jge .drawnrestore
+.drawncount:
+    inc qword [rbp-368]
+.drawnrestore:
     mov rcx,[rbp-160]
     mov rdx,[rbp-168]
     call SelectObject
@@ -12174,6 +12503,12 @@ PaintGrid:
     mov qword [rsp+64],SRCCOPY
     call BitBlt
 .blitdone:
+    test eax,eax
+    jnz .blitsucceeded
+    mov qword [rbp-368],0
+    mov qword [rbp-376],0
+    mov dword [paintRetry],1
+.blitsucceeded:
     mov eax,[rbp-368]
     mov [paintVisReady],eax
     mov eax,[rbp-376]
@@ -13981,7 +14316,7 @@ WinMain:
     call SetThreadStackGuarantee
     xor ecx,ecx
 .initthreadidx:
-    cmp ecx,4
+    cmp ecx,WORKER_LIMIT
     jae .initthreadidxdone
     lea rax,[threadIdx]
     mov dword [rax+rcx*4],-1
@@ -14247,9 +14582,21 @@ WinMain:
     mov [hwndStatus],rax
     call TreeAddDrives
     lea rcx,[curDir]
+    ; Optional directory for isolated benchmarks. No change to normal startup.
+    lea rdx,[curDir]
+    lea rcx,[szStartEnv]
+    mov r8d,260
+    call GetEnvironmentVariableA
+    test eax,eax
+    jz .defaultStart
+    cmp eax,260
+    jb .startReady
+.defaultStart:
+    lea rcx,[curDir]
     lea rdx,[szDefDir]
-    mov r8,260
+    mov r8d,260
     call lstrcpynA
+.startReady:
     mov rcx,[hwndMain]
     mov edx,1
     mov r8,500

@@ -4,6 +4,11 @@ from test import qnt,pms
 from test_more import gga,ggs,vrs,pdt10,pdt11,rc8
 from test_tlg import tlg5,chunk,tag
 from test_hg import hg2,hg3
+from test_g00 import rgb,indexed
+from test_wip import wip
+from test_lgf_vsp import lgf,vsp
+from test_rct_crx import rct,crx
+from test_lfg_wcg import lfg,wcg
 ROOT=P.Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as td:
  d=P.Path(td);o=d/'probe.o'
@@ -40,5 +45,22 @@ with tempfile.TemporaryDirectory() as td:
  add('old.hg2',hg2(160,160,4,0x10)[:2])
  add('modern.hg2',hg2(160,160,3,0x25)[:2])
  add('rgba.hg3',hg3(160,160,4,meta=True)[:2])
+ add('rgb.g00',rgb(160,160))
+ add('indexed.G00',indexed(160,160))
+ add('rgb.wip',wip(160,160,24))
+ add('indexed.WI0',wip(160,160,8))
+ add('mask.msk',wip(160,160,8))
+ add('will.mos',wip(160,160,24))
+ add('leaf.LGF',lgf(160,160,9))
+ add('leaf24.lgf',lgf(160,160,24))
+ add('leaf32.lgf',lgf(160,160,32))
+ add('alice.vsp',vsp(160,160))
+ add('majiro.rct',rct(160,160,1))
+ add('circus24.crx',crx(160,160,0,1,16,[0 if y==0 else y%4 for y in range(160)]))
+ add('circus32.crx',crx(160,160,1,0,0,[0 if y==0 else y%4 for y in range(160)]))
+ add('circus-palette.crx',crx(160,160,17))
+ add('leaf1.lfg',lfg(160,160,1,3))
+ add('leaf0.lfg',lfg(160,160,0,255))
+ add('liar.wcg',wcg(160,160))
  cache=d/'cache';cache.mkdir()
  S.run([str(d/'test'),str(cache),*paths],cwd=d,env=dict(os.environ,NAV_PROFILE='0'),check=True,timeout=120)

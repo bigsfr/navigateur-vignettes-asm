@@ -393,6 +393,7 @@ DCCacheStore:
     sub rsp,896
     mov [rbp-8],rcx
     mov [rbp-16],rdx           ; independent writer-owned scratch
+    mov [rbp-64],r8             ; actual allocation capacity
     cmp dword [dcCacheReady],0
     je .done
     call ThumbJobCurrent
@@ -409,7 +410,7 @@ DCCacheStore:
     jz .done
     mov rcx,[rbp-8]
     mov rdx,[rbp-16]
-    mov r8d,270336
+    mov r8,[rbp-64]
     call DCCachePack
     test eax,eax
     jz .done

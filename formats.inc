@@ -1,6 +1,6 @@
 ; Table des formats IMAGE uniquement : extension, route (lettre historique,
 ; le dispatch reel se fait par signature dans main.asm/decoders*.inc).
-; 441 extensions reconnues (inventaire, non nombre de decodeurs) (revue secu :
+; 466 extensions reconnues (inventaire, non nombre de decodeurs) (revue secu :
 ; .scr retire, voir ci-dessous ; v53 : .nc retire, G-code CNC pas une
 ; image, NetCDF reste reconnu via .cdf). Reconnu != decode : les formats sans
 ; decodeur maison donnent un placeholder raison=7 (voir README).
@@ -21,6 +21,16 @@ fmtTable:
     db "tlg5",0,"S"
     db "hg2",0,"S"
     db "hg3",0,"S"
+    db "g00",0,"S"
+    db "lgf",0,"S"
+    db "vsp",0,"S"
+    db "rct",0,"S"
+    db "crx",0,"S"
+    db "lfg",0,"S"
+    db "wcg",0,"S"
+    db "wip",0,"S"
+    db "wi0",0,"S"
+    db "msk",0,"S"
     ; Photo / web / general - JPEG
     db "jpg",0
     db "G"
@@ -721,6 +731,12 @@ fmtTable:
     db "lbm",0
     db "S"
     ; Retro / ordinateurs anciens - Amiga HAM
+    db "ham6",0
+    db "S"
+    db "ham8",0
+    db "S"
+    db "256",0
+    db "S"
     db "ham",0
     db "S"
     ; Retro / ordinateurs anciens - Amiga SHAM
@@ -748,6 +764,18 @@ fmtTable:
     db "S"
     db "pi3",0
     db "S"
+    db "pc1",0,"S"
+    db "pc2",0,"S"
+    db "pc3",0,"S"
+    db "spu",0,"S"
+    db "ximg",0,"S"
+    db "doo",0,"S"
+    db "sd0",0,"S"
+    db "sd1",0,"S"
+    db "sd2",0,"S"
+    db "ca1",0,"S"
+    db "ca2",0,"S"
+    db "ca3",0,"S"
     ; Retro / ordinateurs anciens - NEOchrome Atari
     db "neo",0
     db "S"

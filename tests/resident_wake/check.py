@@ -4,7 +4,7 @@ import tempfile,subprocess as S,sys
 R=Path(__file__).resolve().parents[2];s=(R/'main.asm').read_text()
 arg=sys.argv[1] if len(sys.argv)>1 else 'HEAD^'
 base=Path(arg).read_text() if Path(arg).is_file() else S.check_output(['git','show',arg+':main.asm'],cwd=R,text=True)
-defs='\n'.join(x for x in s.splitlines() if x.startswith('%define ') and x.split()[1] in {'MAXENT','ENTRY_SIZE','E_STATE','E_THUMB','DECODE_ALL_MAX','WINDOW_MAX','MAXREADY','CACHE_RAM_MAX'})
+defs='\n'.join(x for x in s.splitlines() if x.startswith('%define ') and x.split()[1] in {'WORKER_LIMIT','WORKER_MASK','WORKER_STORAGE','MAXENT','ENTRY_SIZE','E_STATE','E_THUMB','DECODE_ALL_MAX','WINDOW_MAX','MAXREADY','CACHE_RAM_MAX'})
 def routine(t,label,end):
  i=t.index(label+':');return t[i:t.index(end,i)]
 a='bits 64\ndefault rel\n'+defs+'''

@@ -26,6 +26,8 @@ profileFmt db "profile gen=%u format=%s cache=%s n=%u fail=%u mean_us=%u lookup=
 profileQuantFmt db "profile gen=%u format=%s cache=%s p50_upper_us=%u p95_upper_us=%u",13,10,0
 profilePaintFmt db "profile gen=%u paints=%u paint_mean_us=%u cells=%u cell_mean_us=%u views=%u first_samples=%u first_mean_us=%u first_max_us=%u full_samples=%u full_mean_us=%u full_max_us=%u",13,10,0
 profileMemFmt db "profile gen=%u working_set_KiB=%u peak_WS_KiB=%u private_KiB=%u GDI=%u work_KiB=%u pix_KiB=%u file_KiB=%u entries_KiB=%u resident_KiB=%u",13,10,0
+profileScanPhasesFmt db "profile scan gen=%u reuse=%u quiesce_wait_us=%u reset_us=%u inventory_us=%u",13,10,0
+profileRequestFmt db "profile request gen=%u mode=%u input_first_us=%u input_full_paint_us=%u cache_payload_KiB=%u cache_alloc_fails=%u",13,10,0
 profileWriterFmt db "profile writer session attempts=%u service_mean_us=%u",13,10,0
 
 section .bss
@@ -35,9 +37,16 @@ alignb 64
 profileMemFn resq 1
 profileWriterCount resq 1
 profileWriterUs resq 1
+; Latest request timing survives ScanThread profile reset; only UI thread
+; updates request fields. Mode 0 folder/F5, 1 zoom. 0 us means absent.
+profileRequestTick resq 1
+profileRequestFirst resq 1
+profileRequestFull resq 1
+profileRequestGen resd 1
+profileRequestMode resd 1
 ; per-generation state
 profileResetStart:
-profileJobs resq 4*4                  ; read, resize, GDI, padding
+profileJobs resq WORKER_STORAGE*4                  ; read, resize, GDI, padding
 alignb 64
 profileStats resb PROFILE_BUCKETS*PROFILE_STRIDE
 profilePaintCells resq 1
@@ -92,7 +101,7 @@ ProfileAccumulate:
     cmp edx,2
     ja .done
     mov eax,[rcx+340]
-    and eax,3
+    and eax,WORKER_MASK
     shl eax,5
     lea rcx,[profileJobs]
     add rcx,rax
@@ -124,7 +133,7 @@ ProfileEnd:
 
 ProfileJobReset:
     mov eax,[rcx+340]
-    and eax,3
+    and eax,WORKER_MASK
     shl eax,5
     lea rcx,[profileJobs]
     vpxor ymm0,ymm0,ymm0
@@ -267,7 +276,7 @@ ProfileCommit:
     lock add [rcx+PF_ENQUEUE],rax
     mov rax,[rbp-8]
     mov eax,[rax+340]
-    and eax,3
+    and eax,WORKER_MASK
     shl eax,5
     lea rdx,[profileJobs]
     add rdx,rax
@@ -363,9 +372,55 @@ ProfileWindowStart:
     ret
 
 ; UI only after actual blit, rcx elapsed paint microseconds from NowUs.
+ProfileRequestBegin:
+    mov [profileRequestTick],rcx
+    mov [profileRequestGen],edx
+    mov [profileRequestMode],r8d
+    mov qword [profileRequestFirst],0
+    mov qword [profileRequestFull],0
+    ret
+
+; ProfilePaint callers have confirmed final screen transfer success.
+ProfileRequestPaint:
+    cmp qword [profileRequestTick],0
+    je .done
+    mov eax,[generation]
+    cmp eax,[profileRequestGen]
+    jne .done
+    cmp eax,[scanGen]
+    jne .done
+    cmp dword [paintVisReady],0
+    je .done
+    cmp qword [profileRequestFull],0
+    jne .done
+    push rbp
+    mov rbp,rsp
+    sub rsp,32
+    call NowUs
+    sub rax,[profileRequestTick]
+    jbe .ret
+    cmp qword [profileRequestFirst],0
+    jne .full
+    mov [profileRequestFirst],rax
+.full:
+    mov ecx,[visEnd]
+    sub ecx,[visStart]
+    cmp ecx,[paintVisTotal]
+    jne .ret
+    cmp ecx,[paintVisReady]
+    jne .ret
+    mov [profileRequestFull],rax
+.ret:
+    leave
+.done:
+    ret
+
 ProfilePaint:
     cmp dword [profileEnabled],0
     je .done
+    sub rsp,40
+    call ProfileRequestPaint
+    add rsp,40
     cmp qword [profileViewTick],0
     je .done
     cmp dword [paintVisReady],0
@@ -536,6 +591,22 @@ ProfileLog:
     mov r8,[paintCount]
     mov r9,rax
     call LogFmt12
+    mov eax,[scanGen]
+    cmp eax,[profileRequestGen]
+    jne .request_log_done
+    lea rcx,[profileRequestFmt]
+    mov edx,eax
+    mov r8d,[profileRequestMode]
+    mov r9,[profileRequestFirst]
+    mov rax,[profileRequestFull]
+    mov [rsp+32],rax
+    mov rax,[cacheAsyncBytes]
+    shr rax,10
+    mov [rsp+40],rax
+    mov eax,[cacheAsyncAllocFails]
+    mov [rsp+48],rax
+    call LogFmt6
+.request_log_done:
     ; PROCESS_MEMORY_COUNTERS_EX, optional dynamically loaded Win7+ export.
     lea rax,[rbp-128]
     vpxor ymm0,ymm0,ymm0
@@ -568,26 +639,29 @@ ProfileLog:
     mov [rsp+32],rax
     xor eax,eax
     lea rdx,[threadWorkCap]
-    add rax,[rdx]
-    add rax,[rdx+8]
-    add rax,[rdx+16]
-    add rax,[rdx+24]
+    %assign wi 0
+    %rep WORKER_LIMIT
+    add rax,[rdx+8*wi]
+    %assign wi wi+1
+    %endrep
     shr rax,10
     mov [rsp+48],rax
     xor eax,eax
     lea rdx,[threadPixCap]
-    add rax,[rdx]
-    add rax,[rdx+8]
-    add rax,[rdx+16]
-    add rax,[rdx+24]
+    %assign wi 0
+    %rep WORKER_LIMIT
+    add rax,[rdx+8*wi]
+    %assign wi wi+1
+    %endrep
     shr rax,10
     mov [rsp+56],rax
     xor eax,eax
     lea rdx,[threadFileBufCap]
-    add rax,[rdx]
-    add rax,[rdx+8]
-    add rax,[rdx+16]
-    add rax,[rdx+24]
+    %assign wi 0
+    %rep WORKER_LIMIT
+    add rax,[rdx+8*wi]
+    %assign wi wi+1
+    %endrep
     shr rax,10
     mov [rsp+64],rax
     mov eax,[entryCommitted]

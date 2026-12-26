@@ -4,7 +4,7 @@ import tempfile,subprocess as S
 import numpy as np
 from PIL import Image
 R=Path(__file__).resolve().parents[2];s=(R/'main.asm').read_text()
-defs='\n'.join(x for x in s.splitlines() if x.startswith('%define ') and x.split()[1] in {'E_PATH','E_JOB_SIZE','E_JOB_GEN','E_ALPHA','PIXEL_MAX','MEM_COMMIT','MEM_RESERVE','MEM_RELEASE','PAGE_READWRITE'})
+defs='\n'.join(x for x in s.splitlines() if x.startswith('%define ') and x.split()[1] in {'WORKER_LIMIT','WORKER_MASK','WORKER_STORAGE','E_PATH','E_JOB_SIZE','E_JOB_GEN','E_ALPHA','PIXEL_MAX','MEM_COMMIT','MEM_RESERVE','MEM_RELEASE','PAGE_READWRITE'})
 a='bits 64\ndefault rel\n'+defs+'''
 %define JXL_DC_PREVIEW_EXPERIMENT 1
 global DirectDecode

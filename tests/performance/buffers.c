@@ -4,8 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 #define MS __attribute__((ms_abi))
-void *threadWorkPtr[4],*threadPixPtr[4],*threadFileBufPtr[4];
-uint64_t threadWorkCap[4],threadPixCap[4],threadFileBufCap[4];
+void *threadWorkPtr[16],*threadPixPtr[16],*threadFileBufPtr[16];
+uint64_t threadWorkCap[16],threadPixCap[16],threadFileBufCap[16];
 static int allocfail,freefail,allocs,frees;
 MS uint64_t GetTickCount64(void){return 1;}
 MS void* VirtualAlloc(void *p,size_t n,unsigned type,unsigned prot){(void)p;(void)type;(void)prot;if(allocfail)return NULL;allocs++;return malloc(n);}
@@ -27,7 +27,7 @@ int main(void){
  freefail=1;assert(!FileBufEnsure(e,2<<20));assert(threadFileBufPtr[0]==prev);freefail=0;
  allocfail=1;assert(!FileBufEnsure(e,2<<20));assert(!threadFileBufPtr[0]&&!threadFileBufCap[0]);assert(!FileBufEnsure(e,650));allocfail=0;
  assert(FileBufEnsure(e,650));assert(!FileBufEnsure(e,UINT64_MAX));assert(!FileBufEnsure(e,0));
- for(int i=0;i<4;i++){memcpy(e+340,&i,4);assert(EnsureThreadBuffers(e));assert(FileBufEnsure(e,650));}
- for(int i=0;i<4;i++){assert(VirtualFree(threadWorkPtr[i],0,0));assert(VirtualFree(threadPixPtr[i],0,0));assert(VirtualFree(threadFileBufPtr[i],0,0));}
- assert(allocs==frees);printf("PASS 20000 reuse calls, failures on free/alloc, recovery, caps, 4 workers, %d allocations matched frees\n",allocs);
+ for(int i=0;i<12;i++){memcpy(e+340,&i,4);assert(EnsureThreadBuffers(e));assert(FileBufEnsure(e,650));}
+ for(int i=0;i<12;i++){assert(VirtualFree(threadWorkPtr[i],0,0));assert(VirtualFree(threadPixPtr[i],0,0));assert(VirtualFree(threadFileBufPtr[i],0,0));}
+ assert(allocs==frees);printf("PASS 20000 reuse calls, failures on free/alloc, recovery, caps, 12 workers, %d allocations matched frees\n",allocs);
 }

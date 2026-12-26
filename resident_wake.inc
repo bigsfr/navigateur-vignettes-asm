@@ -63,7 +63,7 @@ WorkerWakeInit:
     lea rcx,[workerWakeEvents]
     mov [rcx+rdx*8],rax
     inc dword [rbp-4]
-    cmp dword [rbp-4],4
+    cmp dword [rbp-4],WORKER_LIMIT
     jb .loop
     leave
     ret
@@ -82,7 +82,7 @@ WorkerWakeAll:
     call SetEvent
 .next:
     inc dword [rbp-4]
-    cmp dword [rbp-4],4
+    cmp dword [rbp-4],WORKER_LIMIT
     jb .loop
     leave
     ret
