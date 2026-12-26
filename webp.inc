@@ -1125,116 +1125,46 @@ WlPredict:
     call WlAvg2
     jmp .ret
 .m11:
-    ; Select : dL = somme |T-TL|, dT = somme |L-TL| par canal
-    xor r8d,r8d                 ; dL
-    xor r9d,r9d                 ; dT
-    xor r10d,r10d               ; decalage canal
-.sel:
-    cmp r10d,32
-    jae .seldone
-    mov ecx,r10d
-    mov eax,[rbp-16]
-    shr eax,cl
-    and eax,255
-    mov edx,[rbp-24]
-    shr edx,cl
-    and edx,255
-    sub eax,edx
-    mov r11d,eax
-    neg eax
-    cmovl eax,r11d              ; |T-TL| (si diff<0, eax=-diff deja)
-    ; attention : cmovl ci-dessus restaure si diff>=0 via r11
-    add r8d,eax
-    mov eax,[rbp-8]
-    shr eax,cl
-    and eax,255
-    sub eax,edx
-    mov r11d,eax
-    neg eax
-    cmovl eax,r11d
-    add r9d,eax
-    add r10d,8
-    jmp .sel
-.seldone:
-    cmp r8d,r9d
+    ; Sum of 4 byte absolute differences; upper bytes of VMOVD are zero.
+    vmovd xmm0,dword [rbp-16]    ; T
+    vmovd xmm1,dword [rbp-24]    ; TL
+    vpsadbw xmm2,xmm0,xmm1
+    vmovd xmm0,dword [rbp-8]     ; L
+    vpsadbw xmm3,xmm0,xmm1
+    vmovd eax,xmm2
+    vmovd edx,xmm3
+    cmp eax,edx
     jb .mL
-    jmp .mT
+    jmp .mT                     ; preserve exact tie rule
 .m12:
-    ; ClampAddSubtractFull(L,T,TL) par canal
-    xor r8d,r8d                 ; resultat
-    xor r10d,r10d
-.c12:
-    cmp r10d,32
-    jae .c12done
-    mov ecx,r10d
-    mov eax,[rbp-8]
-    shr eax,cl
-    and eax,255
-    mov edx,[rbp-16]
-    shr edx,cl
-    and edx,255
-    add eax,edx
-    mov edx,[rbp-24]
-    shr edx,cl
-    and edx,255
-    sub eax,edx
-    cmp eax,0
-    jge .c12hi
-    xor eax,eax
-.c12hi:
-    cmp eax,255
-    jle .c12ok
-    mov eax,255
-.c12ok:
-    mov ecx,r10d
-    shl eax,cl
-    or r8d,eax
-    add r10d,8
-    jmp .c12
-.c12done:
-    mov eax,r8d
+    ; Signed word intermediate in [-255,510], saturating pack clamps.
+    vmovd xmm0,dword [rbp-8]
+    vmovd xmm1,dword [rbp-16]
+    vmovd xmm2,dword [rbp-24]
+    vpmovzxbw xmm0,xmm0
+    vpmovzxbw xmm1,xmm1
+    vpmovzxbw xmm2,xmm2
+    vpaddw xmm0,xmm0,xmm1
+    vpsubw xmm0,xmm0,xmm2
+    vpackuswb xmm0,xmm0,xmm0
+    vmovd eax,xmm0
     jmp .ret
 .m13:
-    ; ClampAddSubtractHalf(Avg2(L,T),TL)
+    ; Avg2 as before, then (a-TL)/2 truncated toward zero per signed word.
     mov eax,[rbp-8]
     mov edx,[rbp-16]
     call WlAvg2
-    mov [rbp-40],rax            ; a
-    xor r8d,r8d
-    xor r10d,r10d
-.c13:
-    cmp r10d,32
-    jae .c13done
-    mov ecx,r10d
-    mov eax,[rbp-40]
-    shr eax,cl
-    and eax,255                 ; a_c
-    mov edx,[rbp-24]
-    shr edx,cl
-    and edx,255                 ; tl_c
-    mov r11d,eax
-    sub eax,edx                 ; a-tl
-    ; division par 2 tronquee vers zero
-    mov edx,eax
-    shr edx,31
-    add eax,edx
-    sar eax,1
-    add eax,r11d
-    cmp eax,0
-    jge .c13hi
-    xor eax,eax
-.c13hi:
-    cmp eax,255
-    jle .c13ok
-    mov eax,255
-.c13ok:
-    mov ecx,r10d
-    shl eax,cl
-    or r8d,eax
-    add r10d,8
-    jmp .c13
-.c13done:
-    mov eax,r8d
+    vmovd xmm0,eax
+    vmovd xmm1,dword [rbp-24]
+    vpmovzxbw xmm0,xmm0
+    vpmovzxbw xmm1,xmm1
+    vpsubw xmm1,xmm0,xmm1
+    vpsrlw xmm2,xmm1,15
+    vpaddw xmm1,xmm1,xmm2
+    vpsraw xmm1,xmm1,1
+    vpaddw xmm0,xmm0,xmm1
+    vpackuswb xmm0,xmm0,xmm0
+    vmovd eax,xmm0
 .ret:
     add rsp,64
     pop rbp
@@ -1279,6 +1209,97 @@ WlInverseSubtractGreen:
     dec rdx
     jmp .tail
 .done:
+    ret
+
+; rcx=BGRA pixels, rdx=count in one color tile, r8d=tile coefficients
+; independent pixels: restore R, then B with signed red/green and arithmetic
+; shift exactly matching scalar. Wrap each result modulo 256, preserve G/A.
+WlInverseCrossColor:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    mov [rbp-8],r8d
+    cmp rdx,8
+    jb .tail
+.vec:
+    vmovdqu ymm0,[rcx]
+    vpslld ymm1,ymm0,16
+    vpsrad ymm1,ymm1,24          ; signed green
+    mov eax,255
+    vmovd xmm5,eax
+    vpbroadcastd ymm5,xmm5
+    movsx eax,byte [rbp-8]
+    vmovd xmm2,eax
+    vpbroadcastd ymm2,xmm2
+    vpmulld ymm2,ymm2,ymm1
+    vpsrad ymm2,ymm2,5
+    vpsrld ymm3,ymm0,16
+    vpaddd ymm3,ymm3,ymm2
+    vpand ymm3,ymm3,ymm5         ; restored red
+    movsx eax,byte [rbp-7]
+    vmovd xmm2,eax
+    vpbroadcastd ymm2,xmm2
+    vpmulld ymm4,ymm2,ymm1
+    vpsrad ymm4,ymm4,5
+    movsx eax,byte [rbp-6]
+    vmovd xmm1,eax
+    vpbroadcastd ymm1,xmm1
+    vpslld ymm2,ymm3,24
+    vpsrad ymm2,ymm2,24
+    vpmulld ymm2,ymm2,ymm1
+    vpsrad ymm2,ymm2,5
+    vpaddd ymm4,ymm4,ymm2
+    vpaddd ymm4,ymm4,ymm0
+    vpand ymm4,ymm4,ymm5         ; restored blue
+    vpslld ymm3,ymm3,16
+    mov eax,0xff00ff00
+    vmovd xmm2,eax
+    vpbroadcastd ymm2,xmm2
+    vpand ymm0,ymm0,ymm2
+    vpor ymm0,ymm0,ymm3
+    vpor ymm0,ymm0,ymm4
+    vmovdqu [rcx],ymm0
+    add rcx,32
+    sub rdx,8
+    cmp rdx,8
+    jae .vec
+    vzeroupper
+.tail:
+    test rdx,rdx
+    jz .done
+    mov r8d,[rcx]
+    mov r9d,r8d
+    shr r9d,8
+    movsx r9d,r9b
+    movsx eax,byte [rbp-8]
+    imul eax,r9d
+    sar eax,5
+    mov r10d,r8d
+    shr r10d,16
+    add eax,r10d
+    and eax,255
+    mov r11d,eax                 ; restored red
+    movsx eax,byte [rbp-7]
+    imul eax,r9d
+    sar eax,5
+    mov r10d,eax
+    movsx eax,byte [rbp-6]
+    movsx r9d,r11b
+    imul eax,r9d
+    sar eax,5
+    add eax,r10d
+    add eax,r8d
+    and eax,255
+    shl r11d,16
+    and r8d,0xff00ff00
+    or eax,r11d
+    or eax,r8d
+    mov [rcx],eax
+    add rcx,4
+    dec rdx
+    jmp .tail
+.done:
+    leave
     ret
 
 ; WlInverseTransforms -> eax 1 ok, 3 work insuffisant (workNeeded pose), 0
@@ -1335,75 +1356,34 @@ WlInverseTransforms:
 .cry:
     cmp r14,[rbx-112]
     jae .tloop
-    xor r15d,r15d               ; x
+    xor r15d,r15d               ; x (tile boundaries)
 .crx:
     cmp r15,[rbx-120]
     jae .crynext
     mov rax,[rbp-72]
-    mov ecx,[rax+8]             ; bits
+    mov ecx,[rax+8]
     mov edx,r14d
     shr edx,cl
-    imul rdx,[rax+24]           ; tilesX
+    imul rdx,[rax+24]
     mov r8d,r15d
     shr r8d,cl
     add rdx,r8
     mov rax,[rax+16]
-    mov eax,[rax+rdx*4]         ; tuile
-    mov [rbp-80],rax
+    mov r8d,[rax+rdx*4]         ; coefficients for tile
+    mov edx,1
+    shl edx,cl                  ; tile width, x always at a boundary
+    mov rax,[rbx-120]
+    sub rax,r15
+    cmp rdx,rax
+    cmova rdx,rax               ; short last tile
+    mov [rbp-80],rdx
     mov rax,r14
     imul rax,[rbx-120]
     add rax,r15
-    mov rsi,[rbx-160]
-    mov eax,[rsi+rax*4]
-    mov [rbp-88],rax            ; pixel
-    ; green signe (delta utilise la valeur int8 du canal)
-    mov edx,eax
-    shr edx,8
-    movsx edx,dl
-    mov [rbp-96],rdx
-    ; new_red = red + ((green_to_red * green)>>5), green_to_red = tuile bleu
-    mov rax,[rbp-80]
-    movsx eax,al
-    imul eax,[rbp-96]
-    sar eax,5
-    mov edx,[rbp-88]
-    shr edx,16
-    and edx,255
-    add eax,edx
-    and eax,255
-    mov [rbp-104],rax           ; new_red
-    ; new_blue = blue + ((green_to_blue*green)>>5)
-    ;                  + ((red_to_blue*new_red)>>5)
-    mov rax,[rbp-80]
-    shr eax,8
-    movsx eax,al                ; green_to_blue (tuile green)
-    imul eax,[rbp-96]
-    sar eax,5
-    mov [rbp-112],rax
-    mov rax,[rbp-80]
-    shr eax,16
-    movsx eax,al                ; red_to_blue (tuile red)
-    mov edx,[rbp-104]
-    movsx edx,dl                ; red restaure, signe
-    imul eax,edx
-    sar eax,5
-    add eax,[rbp-112]
-    mov edx,[rbp-88]
-    and edx,255
-    add eax,edx
-    and eax,255                 ; new_blue
-    mov edx,[rbp-88]
-    and edx,0xff00ff00
-    or eax,edx
-    mov edx,[rbp-104]
-    shl edx,16
-    or eax,edx
-    mov rcx,r14
-    imul rcx,[rbx-120]
-    add rcx,r15
-    mov rsi,[rbx-160]
-    mov [rsi+rcx*4],eax
-    inc r15
+    mov rcx,[rbx-160]
+    lea rcx,[rcx+rax*4]
+    call WlInverseCrossColor
+    add r15,[rbp-80]
     jmp .crx
 .crynext:
     inc r14

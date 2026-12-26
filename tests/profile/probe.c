@@ -132,4 +132,5 @@ int main(int argc,char**argv){
  else{for(int i=0;i<24;i++)assert(!profileStats[i*32]);}
  printf("mixed fixtures %u cold+warm exact digest %016llx, workcaps %llu/%llu/%llu/%llu\n",good,(unsigned long long)combined,(unsigned long long)threadWorkCap[0],(unsigned long long)threadWorkCap[1],(unsigned long long)threadWorkCap[2],(unsigned long long)threadWorkCap[3]);
  for(int i=0;i<argc-2;i++)free(saved[i]);
+ return 0;
 }
