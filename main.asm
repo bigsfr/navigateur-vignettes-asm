@@ -5563,6 +5563,90 @@ EnsureThreadBuffers:
     leave
     ret
 
+%define WORK_RETAIN_BYTES 16777216
+%define PIX_RETAIN_BYTES 4194304
+%define FILE_RETAIN_BYTES 1048576
+%define WORKER_TRIM_IDLE_MS 2000
+
+; rcx=slot, exclusively owned by an idle worker, no decoder or cache data
+; refers to these allocations. Published GDI bitmaps and cache snapshots are
+; independent. Release oversized allocations only; lazy reallocate next job.
+; Failed VirtualFree leaves original ptr and cap intact. Never free another slot.
+TrimWorkerBuffers:
+    push rbp
+    mov rbp,rsp
+    sub rsp,80
+    cmp ecx,4
+    jae .done
+    mov [rbp-8],rcx
+%macro TRIM_SLOT 3
+    mov rax,[rbp-8]
+    lea rdx,[%2]
+    cmp qword [rdx+rax*8],%3
+    jbe %%next
+    lea rdx,[%1]
+    mov rcx,[rdx+rax*8]
+    test rcx,rcx
+    jz %%next
+    xor edx,edx
+    mov r8d,MEM_RELEASE
+    call VirtualFree
+    test eax,eax
+    jz %%next
+    mov rax,[rbp-8]
+    lea rdx,[%1]
+    mov qword [rdx+rax*8],0
+    lea rdx,[%2]
+    mov qword [rdx+rax*8],0
+%%next:
+%endmacro
+    TRIM_SLOT threadWorkPtr, threadWorkCap, WORK_RETAIN_BYTES
+    TRIM_SLOT threadPixPtr, threadPixCap, PIX_RETAIN_BYTES
+    TRIM_SLOT threadFileBufPtr, threadFileBufCap, FILE_RETAIN_BYTES
+.done:
+    leave
+    ret
+
+; rcx=slot, rdx=idle-start tick (zero sentinel), rax=next idle tick.
+; Poll only if there are large allocations. Called between claims, never on
+; hot decode path. After 2s of no claim, release once. If release fails, retry
+; only after another grace interval. A successful claim clears the timer.
+MaybeTrimWorkerBuffers:
+    push rbp
+    mov rbp,rsp
+    sub rsp,64
+    cmp ecx,4
+    jae .clear
+    mov [rbp-8],rcx
+    mov [rbp-16],rdx
+    lea rax,[threadWorkCap]
+    cmp qword [rax+rcx*8],WORK_RETAIN_BYTES
+    ja .large
+    lea rax,[threadPixCap]
+    cmp qword [rax+rcx*8],PIX_RETAIN_BYTES
+    ja .large
+    lea rax,[threadFileBufCap]
+    cmp qword [rax+rcx*8],FILE_RETAIN_BYTES
+    jbe .clear
+.large:
+    call GetTickCount64
+    mov rdx,[rbp-16]
+    test rdx,rdx
+    jz .done
+    sub rax,rdx
+    cmp rax,WORKER_TRIM_IDLE_MS
+    jb .keep
+    mov rcx,[rbp-8]
+    call TrimWorkerBuffers
+.clear:
+    xor eax,eax
+    jmp .done
+.keep:
+    mov rax,[rbp-16]
+.done:
+    leave
+    ret
+
 ; GrowBuffer(rcx=entree, edx=0 work/1 pix, r8=taille requise) -> eax
 GrowBuffer:
     push rbp
@@ -8696,10 +8780,11 @@ EvictThumbs:
 ThumbWorker:
     push rbp
     mov rbp,rsp
-    sub rsp,256
+    sub rsp,352
     mov rax,rcx
     and eax,255
     mov [rbp-8],rax             ; id
+    mov qword [rbp-224],0       ; idle-start tick
     mov rax,rcx
     shr rax,8
     mov [rbp-72],rax            ; generation
@@ -8747,6 +8832,7 @@ ThumbWorker:
     mov edx,3
     lock cmpxchg [rcx+E_STATE],edx
     jne .loop
+    mov qword [rbp-224],0       ; actual claim restarts the grace interval
     lock inc dword [activeDecode]
     ; post-v29 publication fichier en cours : index=-1, copie chemin,
     ; tick de debut, puis index valide en dernier (xchg atomique).
@@ -9102,6 +9188,10 @@ ThumbWorker:
     xor r9d,r9d
     call PostMessageA
 .wait:
+    mov ecx,[rbp-8]
+    mov rdx,[rbp-224]
+    call MaybeTrimWorkerBuffers
+    mov [rbp-224],rax
     mov ecx,[rbp-8]
     call WorkerWait
     mov eax,[generation]
