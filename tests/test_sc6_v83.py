@@ -23,7 +23,8 @@ if __name__=='__main__':
         for n in (24576,27136,0x76a0,32768):
             data,expected,h=fixture(n)
             hdr,out=run(data);assert hdr[:5]==(1,512,h,512,h) and out==expected
+            hdr,out=run(data[7:]);assert hdr[:5]==(1,512,h,512,h) and out==expected
             for bad in (data[:-1],data+b'x',b'\0'+data[1:],data[:1]+b'\1'+data[2:],data[:5]+b'\1'+data[6:]):
                 hdr,out=run(bad)
                 assert hdr[0]==0 and not out
-    print('SC6: 4 exact BGRA + 20 invalid refused')
+    print('SC6: 8 exact BGRA (4 BSAVE + 4 raw) + 20 invalid refused')

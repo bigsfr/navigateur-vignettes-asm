@@ -789,6 +789,21 @@ Vp8Avg2:
 ; Vp8PredictSub : entrees -564 j, -572 mode, -580 useResidue(0/1)
 ; mx=[rbx-404] my=[rbx-412]. Abuf[0..7]=A8, Lbuf[0..3]=L, P=-1060,
 ; Bbuf sortie puis ecrit dans Y (+ residue si demande).
+%macro V85_ADD_CLIP4 1
+    vpmovzxbw ymm0,xmm0
+    ; saturating word add is equivalent before final [0,255] clamp, even at 32767+255.
+    vpaddsw ymm0,ymm0,[%1-524]
+    vextracti128 xmm1,ymm0,1
+    vpackuswb xmm0,xmm0,xmm1
+    vzeroupper
+%endmacro
+%macro V85_STORE4 0
+    lea rax,[r10+r11*2]
+    vmovd [r10],xmm0
+    vpextrd [r10+r11],xmm0,1
+    vpextrd [rax],xmm0,2
+    vpextrd [rax+r11],xmm0,3
+%endmacro
 Vp8PredictSub:
     push r12
     push r13
@@ -1430,36 +1445,18 @@ Vp8PredictSub:
     V8B 3,3
     jmp .write
 .write:
-    xor r8d,r8d
-.wrow:
-    cmp r8d,4
-    jae .done
-    xor r9d,r9d
-.wcol:
-    cmp r9d,4
-    jae .wnext
-    lea rax,[rbx-1069]
-    lea rcx,[r8*4+r9]
-    movzx eax,byte [rax+rcx]
+    ; r10 = four destination rows, r11 = plane pitch. Predictions are packed.
+    mov r11,[rbx-80]
+    mov r10,r15
+    imul r10,r11
+    add r10,r14
+    add r10,[rbx-364]
+    vmovdqu xmm0,[rbx-1069]
     cmp qword [rbx-588],0
-    je .nores
-    lea rdx,[rbx-524]
-    movsx edx,word [rdx+rcx*2]
-    add eax,edx
-    call Vp8Clamp255
-.nores:
-    mov rcx,r15
-    add rcx,r8
-    imul rcx,[rbx-80]
-    add rcx,r14
-    add rcx,r9
-    mov rdx,[rbx-364]
-    mov [rdx+rcx],al
-    inc r9d
-    jmp .wcol
-.wnext:
-    inc r8d
-    jmp .wrow
+    je .store4
+    V85_ADD_CLIP4 rbx
+.store4:
+    V85_STORE4
 .done:
     pop rsi
     pop rdi
@@ -3119,47 +3116,20 @@ Vp8ClampQ:
 .ok:
     ret
 
-; Vp8AddResidue : -564 plane -572 pw -580 x -588 y, residue -492
+; Add a signed 4x4 residual to four strided rows; read/write exactly 4 bytes per row.
 Vp8AddResidue:
-    push r12
-    push r13
-    xor r12d,r12d
-.row:
-    cmp r12d,4
-    jae .done
-    xor r13d,r13d
-.col:
-    cmp r13d,4
-    jae .next
-    mov rax,[rbp-596]
-    add rax,r12
-    imul rax,[rbp-580]
-    add rax,[rbp-588]
-    add rax,r13
-    mov rcx,[rbp-572]
-    movzx eax,byte [rcx+rax]
-    push rax
-    lea rax,[r12*4+r13]
-    lea rcx,[rbp-524]
-    movsx ecx,word [rcx+rax*2]
-    pop rax
-    add eax,ecx
-    call Vp8Clamp255
-    mov rcx,[rbp-596]
-    add rcx,r12
-    imul rcx,[rbp-580]
-    add rcx,[rbp-588]
-    add rcx,r13
-    mov rdx,[rbp-572]
-    mov [rdx+rcx],al
-    inc r13d
-    jmp .col
-.next:
-    inc r12d
-    jmp .row
-.done:
-    pop r13
-    pop r12
+    mov r11,[rbp-580]
+    mov r10,[rbp-596]
+    imul r10,r11
+    add r10,[rbp-588]
+    add r10,[rbp-572]
+    lea rax,[r10+r11*2]
+    vmovd xmm0,[r10]
+    vpinsrd xmm0,xmm0,[r10+r11],1
+    vpinsrd xmm0,xmm0,[rax],2
+    vpinsrd xmm0,xmm0,[rax+r11],3
+    V85_ADD_CLIP4 rbp
+    V85_STORE4
     ret
 
 ; Vp8LoopFilterAll

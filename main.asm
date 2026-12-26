@@ -240,7 +240,7 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v84"
+%define APP_VERSION "v85"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
@@ -2857,99 +2857,81 @@ CacheAsyncWriter:
 ; RouteForName(rcx=nom) -> eax route 'N','G','S' ou 0 (hash, aucun appel
 ; par extension candidate ; verification exacte sur collision)
 RouteForName:
-    push rbp
-    mov rbp,rsp
-    sub rsp,160
-    mov [rbp-8],rcx
-    xor edx,edx
-    mov [rbp-24],rdx
+    ; Volatile registers only. Exact ASCII compare on hash collisions.
+    xor r8d,r8d
 .scan:
-    mov rcx,[rbp-8]
-    mov al,[rcx+rdx]
-    test al,al
-    jz .have
-    cmp al,'.'
-    jne .next
-    lea rax,[rdx+1]
-    mov [rbp-24],rax
-.next:
-    inc rdx
-    jmp .scan
-.have:
-    cmp qword [rbp-24],0
-    je .none
-    mov rax,[rbp-8]
-    add rax,[rbp-24]
-    mov [rbp-32],rax
-    lea rdi,[rbp-96]
-    mov rsi,[rbp-32]
-    xor ecx,ecx
-    mov eax,2166136261
-    mov [rbp-40],rax
-.copy:
-    cmp ecx,15
-    jae .copydone
-    mov al,[rsi+rcx]
-    test al,al
-    jz .copydone
-    cmp al,'A'
-    jb .store
-    cmp al,'Z'
-    ja .store
-    add al,32
-.store:
-    mov [rdi+rcx],al
-    movzx eax,al
-    xor [rbp-40],rax
-    mov rax,[rbp-40]
-    imul rax,16777619
-    mov [rbp-40],rax
+    movzx eax,byte [rcx]
     inc rcx
-    jmp .copy
-.copydone:
-    test ecx,ecx
-    jz .none
-    mov byte [rdi+rcx],0
-    mov rax,[rbp-40]
-    and eax,1023
-    mov [rbp-48],rax
-    mov qword [rbp-56],0
-.probe:
-    cmp qword [rbp-56],1024
-    jae .none
-    lea rcx,[extHashPtr]
-    mov rax,[rbp-48]
-    cmp qword [rcx+rax*8],0
-    je .none
-    lea rcx,[extHashVal]
-    mov eax,[rcx+rax*4]
-    cmp eax,[rbp-40]
-    jne .probe_next
-    lea rcx,[rbp-96]
-    lea rdx,[extHashPtr]
-    mov rax,[rbp-48]
-    mov rdx,[rdx+rax*8]
-    call lstrcmpiA
     test eax,eax
-    jnz .probe_next
+    jz .ext
+    cmp eax,'.'
+    cmove r8,rcx
+    jmp .scan
+.ext:
+    test r8,r8
+    jz .none
+    cmp byte [r8],0
+    je .none
+    mov ecx,2166136261
+    xor edx,edx
+.hash:
+    movzx eax,byte [r8+rdx]
+    test eax,eax
+    jz .lookup
+    cmp edx,15
+    jae .none
+    lea r9d,[rax-'A']
+    cmp r9d,25
+    ja .folded
+    add eax,32
+.folded:
+    xor ecx,eax
+    imul ecx,16777619
+    inc edx
+    jmp .hash
+.lookup:
+    mov r9d,ecx
+    and r9d,1023
+    mov r10d,1024
+.probe:
+    lea rax,[extHashPtr]
+    mov r11,[rax+r9*8]
+    test r11,r11
+    jz .none
+    lea rax,[extHashVal]
+    cmp ecx,[rax+r9*4]
+    jne .next
+    xor edx,edx
+.same:
+    movzx eax,byte [r8+rdx]
+    cmp al,'A'
+    jb .exact
+    cmp al,'Z'
+    ja .exact
+    add al,32
+.exact:
+    cmp al,[r11+rdx]
+    jne .next
+    inc edx
+    test al,al
+    jnz .same
+    lea rcx,[extHashCheck84]
+    movzx edx,byte [rcx+r9]
     lea rcx,[extHashRoute]
-    mov rax,[rbp-48]
-    lea rdx,[extHashCheck84]
-    movzx edx,byte [rdx+rax]     ; secondary result for inventory; zero for normal
-    movzx eax,byte [rcx+rax]
-    leave
+    movzx eax,byte [rcx+r9]
     ret
-.probe_next:
-    inc qword [rbp-48]
-    and qword [rbp-48],1023
-    inc qword [rbp-56]
-    jmp .probe
+.next:
+    inc r9d
+    and r9d,1023
+    dec r10d
+    jnz .probe
 .none:
+    xor edx,edx
     xor eax,eax
-    leave
     ret
 
 %include "inventory_gate84.inc"
+%include "inventory_pool85.inc"
 %include "inventory.inc"
 
 ; AddFile(rcx=chemin complet, rdx=nom, r8d=route, r9=taille)
@@ -3115,16 +3097,14 @@ ScanDir:
     lea rax,[rbp-1024]
     lea rcx,[rax+44]
     mov [rbp-40],rcx
-    mov rcx,[rbp-40]
-    lea rdx,[szDot]
-    call lstrcmpiA
-    test eax,eax
-    jz .next
-    mov rcx,[rbp-40]
-    lea rdx,[szDotDot]
-    call lstrcmpiA
-    test eax,eax
-    jz .next
+    ; DOS directory markers have exact ASCII spelling; no locale calls needed.
+    cmp byte [rcx],'.'
+    jne .notdots
+    cmp byte [rcx+1],0
+    je .next
+    cmp word [rcx+1],'.'
+    je .next
+.notdots:
     ; v32 noms non-ANSI : FindFirstFileA rend '?' hors page de code,
     ; caractere interdit en ouverture (erreur 123, gen11). Si le nom
     ; contient '?' et qu'un nom court 8.3 existe (cAlternateFileName
@@ -3207,6 +3187,7 @@ ScanDir:
     inc dword [dirCount]
     cmp dword [rbp-16],0
     je .next
+    call ScanFlush85
     lea rcx,[rbp-1300]
     mov edx,1
     mov r8d,[rbp-24]
@@ -3218,28 +3199,7 @@ ScanDir:
     mov rcx,[rbp-40]             ; original long name provides suffix
     lea rdx,[rbp-1300]           ; verified path (possibly 8.3)
     lea r8,[rbp-1024]            ; WIN32_FIND_DATAA metadata
-    call ScanRoute84
-    test eax,eax
-    jz .next
-    mov [rbp-48],rax
-    cmp dword [count],0
-    jne .notfirst
-    lea rcx,[firstName]
-    mov rdx,[rbp-40]
-    mov r8,260
-    call lstrcpynA
-.notfirst:
-    lea rax,[rbp-1024]
-    mov rcx,[rax+20]
-    mov [scanMtime],rcx
-    mov r9d,[rax+32]
-    mov eax,[rax+28]
-    shl rax,32
-    or r9,rax
-    lea rcx,[rbp-1300]
-    mov rdx,[rbp-40]
-    mov r8,[rbp-48]
-    call AddFile
+    call ScanStage85
 .next:
     mov rcx,[rbp-32]
     lea rdx,[rbp-1024]
@@ -3251,6 +3211,7 @@ ScanDir:
     je .abortclose
     inc dword [scanDirErrorCount]
 .abortclose:
+    call ScanFlush85
     mov rcx,[rbp-32]
     call FindClose
 .done:
@@ -7130,6 +7091,8 @@ DecodeJpegEntry:
     test eax,eax
     jnz .avifwhole
     mov rax,[rbp-16]
+    cmp dword [rax],0x01000000  ; extended ftyp: read brands, then validate
+    je .avifwhole
     cmp dword [rax+8],'mif1'
     je .avifwhole
     cmp dword [rax+8],'jpeg'
@@ -8087,6 +8050,8 @@ DecodeNativeAll:
     test eax,eax
     jnz .avifwhole2
     mov rax,[rbp-16]
+    cmp dword [rax],0x01000000  ; extended ftyp: read brands, then validate
+    je .avifwhole2
     cmp dword [rax+8],'mif1'
     je .avifwhole2
     cmp dword [rax+8],'jpeg'
@@ -11297,6 +11262,14 @@ ScanThread:
     mov edx,[rbp-80]
     xor r8d,r8d
     call ScanDir
+%ifidn __OUTPUT_FORMAT__,win64
+    mov rcx,[s85Work]
+    test rcx,rcx
+    jz .s85closed
+    call CloseThreadpoolWork
+    mov qword [s85Work],0
+.s85closed:
+%endif
     mov dword [scanAppendActive],0
     ; entry index is the enumeration order (old order[] was identity and unused).
 .orddone:

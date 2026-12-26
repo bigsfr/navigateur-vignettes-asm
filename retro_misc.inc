@@ -190,9 +190,19 @@ RM_ENTRY DecodeRetroMsxSc5Native,2,'5'
     mov qword [rbp+RM_STRIDE],128
     mov qword [rbp+RM_AUXB],0x7680
     jmp RMMsxNibbleBody
-; MSX2 SCREEN 6: one standalone BSAVE, 512x192/212, packed 2 bpp.
+; MSX2 SCREEN 6: standalone BSAVE or exact bare VRAM, 512x192/212, packed 2 bpp.
 RM_ENTRY DecodeRetroMsxSc6Native,40,'6'
     mov rcx,[rbp+RM_BUF]
+    mov rax,[rbp+RM_LEN]
+    mov qword [rbp+RM_DATAOFF],0
+    cmp rax,24576
+    je .extent
+    cmp rax,27136
+    je .extent
+    cmp rax,0x76a0
+    je .extent
+    cmp rax,32768
+    je .extent
     cmp qword [rbp+RM_LEN],7
     jb RMFail
     cmp byte [rcx],0xfe
@@ -206,6 +216,8 @@ RM_ENTRY DecodeRetroMsxSc6Native,40,'6'
     lea rdx,[rax+7]
     cmp rdx,[rbp+RM_LEN]
     jne RMFail
+    mov qword [rbp+RM_DATAOFF],7
+.extent:
     mov qword [rbp+RM_H],192
     cmp eax,24576
     je .setup
@@ -218,7 +230,6 @@ RM_ENTRY DecodeRetroMsxSc6Native,40,'6'
     jne RMFail
 .setup:
     mov [rbp+RM_EXTENT],rax
-    mov qword [rbp+RM_DATAOFF],7
     mov qword [rbp+RM_W],512
     call RMCheck
     cmp eax,1
@@ -232,7 +243,7 @@ RM_ENTRY DecodeRetroMsxSc6Native,40,'6'
     call RMMsxDefaultPal
 .begin:
     mov r9,[rbp+RM_BUF]
-    add r9,7
+    add r9,[rbp+RM_DATAOFF]
     mov r11,[rbp+RM_OUTCUR]
     mov r10,[rbp+RM_H]
     shl r10,7

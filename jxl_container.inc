@@ -608,9 +608,9 @@ JxlContainerExtract:
     jc .err_from_header
     cmp dword [rbp-152],'ftyp'
     jne .err_bad_pos
-    cmp qword [rbp-128],20
+    cmp qword [rbp-144],12       ; major, minor and one compatible brand
     jb .err_bad_pos
-    mov rax,[rbp-128]
+    mov rax,[rbp-144]
     and eax,3
     jnz .err_bad_pos            ; taille ftyp multiple de 4
     mov rax,[rbp-136]

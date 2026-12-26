@@ -276,6 +276,17 @@ DecodeJxlNative:
     jmp .ret
 .ordinary_decode:
 %endif
+    ; A validated jxlp sequence may contain just one non-empty extent.
+    ; Avoid staging this extent in work memory. Multiple extents still copy.
+    ; Select here, after the DC decision: quality and cache keys stay unchanged.
+    cmp qword [rbp-1352],0
+    jne .cs_ready85
+    cmp dword [rbp-1344+JXLC_N_SEGMENTS],1
+    jne .cs_ready85
+    mov rcx,[rbp-8]
+    add rcx,[rbp-1344+JXLC_SEGMENTS_OFF]
+    mov [rbp-1352],rcx
+.cs_ready85:
     ; --- outCap (avant work, modele JP2 : growpix puis growwork)
     mov rax,[rbp-1376]
     shl rax,2

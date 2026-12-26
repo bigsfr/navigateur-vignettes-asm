@@ -769,33 +769,39 @@ AvifIsAvif:
     cmp dword [rcx+4],'ftyp'
     jne .no
     mov eax,[rcx]
-    bswap eax                   ; taille boite ftyp
-    cmp eax,16
+    bswap eax
+    mov r10d,8
+    cmp eax,1
+    jne .size
+    cmp rdx,24
     jb .no
+    mov rax,[rcx+8]
+    bswap rax
+    mov r10d,16
+.size:
+    lea r11,[r10+8]             ; at least major brand + minor version
+    cmp rax,r11
+    jb .no
+    test al,3
+    jnz .no
     cmp rax,rdx
-    jbe .sizeok
-    mov rax,rdx                 ; scan borne au fichier reel
-.sizeok:
-    cmp rax,264
-    jbe .capok
-    mov eax,264                 ; max 64 brands scannes
-.capok:
-    lea r8,[rcx+8]              ; major brand
-    lea r9,[rcx+rax]            ; fin de scan
+    cmova rax,rdx               ; partial prefix is valid for preselection
+    lea r9,[r10+256]
+    cmp rax,r9
+    cmova rax,r9
+    cmp dword [rcx+r10],'avif'
+    je .yes
+    cmp dword [rcx+r10],'avis'
+    je .yes
+    sub rax,4                   ; last complete compatible brand
 .scan:
-    cmp r8,r9
-    jae .no
-    cmp dword [r8],'avif'
+    cmp r11,rax
+    ja .no
+    cmp dword [rcx+r11],'avif'
     je .yes
-    cmp dword [r8],'avis'
+    cmp dword [rcx+r11],'avis'
     je .yes
-    add r8,4
-    cmp r8,rcx
-    ; premier brand = major a +8, suivants a +16 (minor a +12 saute)
-    lea rax,[rcx+12]
-    cmp r8,rax
-    jne .scan
-    add r8,4
+    add r11,4
     jmp .scan
 .yes:
     mov eax,1
