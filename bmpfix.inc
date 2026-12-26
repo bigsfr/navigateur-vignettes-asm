@@ -727,39 +727,39 @@ DecodeBmpRleNative:
 ; MakeThumb center-aligned, two-step rounded bilinear, opaque alpha.
 ; All other variants and malformed headers fall back to original decoder.
 %define BMP_THUMB_TAG 0x424d5054
-DecodeBmpThumbNative:
+BmpThumbEligible:
     cmp rdx,54
-    jb DecodeBmpRleNative
+    jb .ineligible
     cmp word [rcx],0x4d42
-    jne DecodeBmpRleNative
+    jne .ineligible
     cmp dword [rcx+14],40
-    jb DecodeBmpRleNative
+    jb .ineligible
     cmp word [rcx+26],1
-    jne DecodeBmpRleNative
+    jne .ineligible
     cmp dword [rcx+30],0
-    jne DecodeBmpRleNative
+    jne .ineligible
     movzx eax,word [rcx+28]
     cmp eax,24
     je .bpp_ok
     cmp eax,32
-    jne DecodeBmpRleNative
+    jne .ineligible
 .bpp_ok:
     cmp r8d,64
-    jb DecodeBmpRleNative
+    jb .ineligible
     cmp r8d,256
-    ja DecodeBmpRleNative
+    ja .ineligible
     mov eax,[rcx+18]
     test eax,eax
-    jle DecodeBmpRleNative
+    jle .ineligible
     cmp eax,16384
-    ja DecodeBmpRleNative
+    ja .ineligible
     mov r10d,[rcx+22]
     test r10d,r10d
-    jz DecodeBmpRleNative
+    jz .ineligible
     cmp r10d,-16384
-    jl DecodeBmpRleNative
+    jl .ineligible
     cmp r10d,16384
-    jg DecodeBmpRleNative
+    jg .ineligible
     mov r11d,r10d
     neg r11d
     test r10d,r10d
@@ -767,21 +767,21 @@ DecodeBmpThumbNative:
     mov r11d,eax
     imul r11d,r10d
     cmp r11d,67108864
-    ja DecodeBmpRleNative
+    ja .ineligible
     ; Strict large-photo downscale only; no pixel-art/upscale semantics.
     mov r11d,eax
     cmp r11d,r10d
     cmovb r11d,r10d
     cmp r11d,128
-    jbe DecodeBmpRleNative
+    jbe .ineligible
     cmp r11d,r8d
-    jbe DecodeBmpRleNative
+    jbe .ineligible
     ; Validate header and complete raw stride range before writing output.
     mov eax,[rcx+14]
     add rax,14
     mov r11d,[rcx+10]
     cmp rax,r11
-    ja DecodeBmpRleNative
+    ja .ineligible
     mov eax,[rcx+18]
     movzx r11d,word [rcx+28]
     shr r11d,3
@@ -792,7 +792,48 @@ DecodeBmpThumbNative:
     mov r11d,[rcx+10]
     add rax,r11
     cmp rax,rdx
-    ja DecodeBmpRleNative
+    ja .ineligible
+    mov eax,1
+    ret
+.ineligible:
+    xor eax,eax
+    ret
+
+; Internal row staging layout. Header prefix 512, 256 row-pointer pairs,
+; checked descriptor, then bounded contiguous scanline storage.
+%define BMP_ROWS_PREFIX 512
+%define BMP_ROWS_TABLE 512
+%define BMP_ROWS_META 4608
+%define BMP_ROWS_DATA 4672
+%define BMP_ROWS_MAX (16*1024*1024)
+
+DecodeBmpThumbRowsNative:
+    sub rsp,40
+    call BmpThumbEligible
+    add rsp,40
+    test eax,eax
+    jz .bad
+    cmp dword [rcx+BMP_ROWS_META+8],r8d
+    jne .bad
+    mov r11,[rcx+BMP_ROWS_META]
+    cmp r11,BMP_ROWS_DATA
+    jb .bad
+    cmp r11,BMP_ROWS_MAX
+    ja .bad
+    mov r11d,1
+    jmp DecodeBmpThumbNative.eligible
+.bad:
+    xor eax,eax
+    ret
+
+DecodeBmpThumbNative:
+    sub rsp,40
+    call BmpThumbEligible
+    add rsp,40
+    test eax,eax
+    jz DecodeBmpRleNative
+    xor r11d,r11d
+.eligible:
     ; Fast path descriptor + x table (3 dwords per destination x).
     push rbp
     mov rbp,rsp
@@ -804,6 +845,8 @@ DecodeBmpThumbNative:
     push r14
     push r15
     sub rsp,3272
+    mov [rbp-128],r11             ; 0 full memory, 1 sampled file rows
+    mov [rbp-136],rcx             ; staging base / header
     mov r12,r9                    ; info
     mov r13,rcx                   ; source file
     mov eax,[r13+22]
@@ -903,6 +946,8 @@ DecodeBmpThumbNative:
     mov r8d,[rbp-104]
     call PngThumbAxis
     mov [rbp-120],r8d
+    cmp qword [rbp-128],0
+    jne .stagedrows
     cmp dword [rbp-112],0
     jl .topdown
     mov ecx,r15d
@@ -918,6 +963,30 @@ DecodeBmpThumbNative:
     imul rdx,[rbp-88]
     lea r8,[r13+rax]             ; row0
     lea r9,[r13+rdx]             ; row1
+    jmp .rows_ready
+.stagedrows:
+    ; Trusted loader fills pointers for each destination row. Bound each
+    ; pointer and full row within initialized staging before pixel loads.
+    mov rax,[rbp-136]
+    mov rcx,rsi
+    shl rcx,4
+    lea rdx,[rax+BMP_ROWS_TABLE+rcx]
+    mov r8,[rdx]
+    mov r9,[rdx+8]
+    mov rdx,[rax+BMP_ROWS_META]
+    add rdx,rax
+    lea rax,[rax+BMP_ROWS_DATA]
+    cmp r8,rax
+    jb .fail
+    cmp r9,rax
+    jb .fail
+    sub rdx,[rbp-88]
+    jc .fail
+    cmp r8,rdx
+    ja .fail
+    cmp r9,rdx
+    ja .fail
+.rows_ready:
     ; FY saved before coordinate arithmetic; vector lane weights.
     mov eax,[rbp-120]
     mov edx,256

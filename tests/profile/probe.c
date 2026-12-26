@@ -31,6 +31,8 @@ static uint64_t ft(struct stat*s){return (uint64_t)(s->st_mtim.tv_sec+1164447360
 MS int GetFileAttributesExA(char*p,int cls,void*out){(void)cls;struct stat s;if(lstat(p,&s))return 0;memset(out,0,36);p32(out,0,0x80);p64(out,20,ft(&s));p32(out,28,(uint64_t)s.st_size>>32);p32(out,32,s.st_size);return 1;}
 MS uint32_t GetFileAttributesA(char*p){struct stat s;return lstat(p,&s)?~0u:(S_ISDIR(s.st_mode)?0x10:0x80);}
 MS int64_t CreateFileA(char*p,uint32_t flags,uint32_t share,void*sec,uint32_t disp,uint32_t opts,void*templ){(void)share;(void)sec;(void)opts;(void)templ;int f=flags==0x80000000?O_RDONLY:O_WRONLY;if(disp==1)f|=O_CREAT|O_EXCL;else if(disp==2)f|=O_CREAT|O_TRUNC;else if(disp==4)f|=O_CREAT;return open(p,f|O_NOFOLLOW,0600);}
+MS unsigned GetFileType(int64_t fd){struct stat s;return !fstat(fd,&s)&&S_ISREG(s.st_mode)?1:0;}
+MS int SetFilePointerEx(int64_t fd,int64_t offset,int64_t *out,unsigned method){assert(method==0);off_t a=lseek(fd,offset,SEEK_SET);if(a<0)return 0;if(out)*out=a;return 1;}
 MS int GetFileSizeEx(int64_t fd,uint64_t*n){struct stat s;if(fstat(fd,&s))return 0;*n=s.st_size;return 1;}
 MS int ReadFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){(void)ov;ssize_t a=read(fd,p,n);if(a<0)return 0;*got=a;return 1;}
 MS int WriteFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){(void)ov;ssize_t a=write(fd,p,n);if(a<0)return 0;*got=a;return 1;}

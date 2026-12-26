@@ -43,6 +43,7 @@ static uint32_t attr(struct stat*s){return S_ISDIR(s->st_mode)?0x10:S_ISLNK(s->s
 MS int GetFileAttributesExA(char*p,int cls,void*out){struct stat s;if(lstat(p,&s))return 0;memset(out,0,36);u32(out,0,attr(&s));u64(out,20,ft(&s));u32(out,28,(uint64_t)s.st_size>>32);u32(out,32,s.st_size);return 1;}
 MS uint32_t GetFileAttributesA(char*p){struct stat s;return lstat(p,&s)?~0u:attr(&s);}
 MS int64_t CreateFileA(char*p,uint32_t flags,uint32_t share,void*sec,uint32_t disp,uint32_t opts,void*templ){int f=flags==0x80000000?O_RDONLY:O_WRONLY;if(disp==1)f|=O_CREAT|O_EXCL;else if(disp==2)f|=O_CREAT|O_TRUNC;else if(disp==4)f|=O_CREAT;f|=O_NOFOLLOW;int fd=open(p,f,0600);if(fd<0)return -1;if(disp==4&&flock(fd,LOCK_EX|LOCK_NB)){close(fd);return -1;}return fd;}
+MS unsigned GetFileType(int64_t fd){struct stat s;return !fstat(fd,&s)&&S_ISREG(s.st_mode)?1:0;}
 MS int GetFileSizeEx(int64_t fd,uint64_t*n){struct stat s;if(fstat(fd,&s))return 0;*n=s.st_size;return 1;}
 MS int ReadFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){ssize_t a=read(fd,p,n);if(a<0)return 0;*got=a;return 1;}
 MS int WriteFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){ssize_t a=write(fd,p,n);if(a<0)return 0;*got=a;return 1;}
@@ -81,9 +82,10 @@ int main(int argc,char**argv){
  slot=CacheAsyncTake();assert(slot);CacheStore(slot+64,slot+448);CacheAsyncRelease(slot);
  assert(cacheStores==1);char nr[640];snprintf(nr,sizeof nr,"%s%016llx.v18",cacheDir,(unsigned long long)CacheKey(en));
  assert(CacheLoad(en)==bitmap&&bitmap_size==bytes&&!memcmp(bitmap,out,bytes));
- FILE *nf=fopen(nr,"rb");assert(nf);uint8_t *nb=malloc(bytes+32);assert(nb&&fread(nb,1,bytes+32,nf)==bytes+32);fclose(nf);
+ FILE *nf=fopen(nr,"rb");assert(nf);uint8_t *nb=malloc(bytes+33);assert(nb&&fread(nb,1,bytes+32,nf)==bytes+32);fclose(nf);
  nb[bytes+31]^=1;writefile(nr,nb,bytes+32);assert(!CacheLoad(en));nb[bytes+31]^=1;
  memset(nb+24,0,8);writefile(nr,nb,bytes+32);assert(CacheLoad(en)==bitmap&&!memcmp(bitmap,out,bytes)); // old cache accepted
+ nb[bytes+32]=0;writefile(nr,nb,bytes+33);assert(!CacheLoad(en));
  writefile(nr,nb,bytes+31);assert(!CacheLoad(en));free(nb);assert(!unlink(nr));
  generation++;memcpy(scratch+32,out,bytes);CacheStore(en,scratch);assert(access(nr,F_OK));generation--;
  printf("normal .v18 snapshot write/reopen, CRC corruption, legacy, truncated and stale rejection passed\n");
@@ -98,7 +100,8 @@ int main(int argc,char**argv){
  for(int j=0;j<352;j++)assert(!DCCacheValidate(e,b,j));
  e[32]^=1;assert(!DCCacheValidate(e,b,len));e[32]^=1;u32(e,292,thumbSize-16);assert(!DCCacheValidate(e,b,len));u32(e,292,thumbSize);
  u64(e,24,ft(&st)+1);assert(!DCCacheValidate(e,b,len));u64(e,24,ft(&st));u64(e,16,n+1);assert(!DCCacheValidate(e,b,len));u64(e,16,n);
- b[len-1]^=1;writefile(record,b,len);assert(!DCCacheLoad(e)&&access(record,F_OK)&&dcCacheInvalid==1);b[len-1]^=1;
+ uint8_t*extra=malloc(len+1);assert(extra);memcpy(extra,b,len);extra[len]=0;writefile(record,extra,len+1);assert(!DCCacheLoad(e)&&access(record,F_OK)&&dcCacheInvalid==1);free(extra);
+ b[len-1]^=1;writefile(record,b,len);assert(!DCCacheLoad(e)&&access(record,F_OK)&&dcCacheInvalid==2);b[len-1]^=1;
  // Stale write must not create final/temp; full reservation cannot exceed cap.
  generation++;memcpy(scratch+32,out,bytes);DCCacheStore(e,scratch);assert(access(record,F_OK));generation--;
  dcCacheBytes=(128u<<20)-1;assert(!DCCacheReserve(2));dcCacheBytes=0;memcpy(scratch+32,out,bytes);DCCacheStore(e,scratch);assert(!access(record,F_OK));
