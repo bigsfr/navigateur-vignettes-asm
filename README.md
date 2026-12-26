@@ -15,6 +15,7 @@ aucun GDI+, aucun runtime .NET ni Python requis pour utiliser l'exécutable.
   japonais : QNT, PMS, GGA, GGS, VRS, PDT et RC8.
 - V70-VN : candidat cumulatif, ajoute TLG5 (KiriKiri), HG2 et HG3
   (CatSystem), avec limitations de variantes explicites ci-dessous.
+  Validation native Windows : [72 parcours GDI froid/chaud et 13 refus](RAPPORT-WINDOWS-V70.md). Aucun test de jeu reel ni de GUI standard.
 - Une fusion Git ne constitue ni une release binaire ni une installation.
   Les preuves locales Linux sont distinctes des tests du véritable Win32.
 

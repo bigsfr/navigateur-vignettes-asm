@@ -54,5 +54,6 @@ Les rapports sont historiques et documentent leur périmètre à la date du test
 - [RAPPORT-VN-V69](../RAPPORT-VN-V69.md)
 - [RAPPORT-VN-V69-LOT2](../RAPPORT-VN-V69-LOT2.md)
 - [RAPPORT-VN-V70](../RAPPORT-VN-V70.md)
+- [RAPPORT-WINDOWS-V70](../RAPPORT-WINDOWS-V70.md)
 - [Plan visual novels](PLAN-VN.md)
 - [Historique ancien README](HISTORIQUE-README-V67.md)
