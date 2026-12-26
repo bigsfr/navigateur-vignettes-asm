@@ -1,6 +1,6 @@
 ; RealLive G00 standalone types 0 (BGR24), 1 (indexed BGRA palette).
 ; Format facts: morkt GARbro ImageG00.cs (MIT), original NASM.
-; Type 2 tile/composition deliberately unsupported. No external files.
+; Type 2: one region, one or more BGRA rectangles, transparent canvas.
 DecodeVnG00Native:
     push rbp
     mov rbp,rsp
@@ -21,13 +21,26 @@ DecodeVnG00Native:
     cmp rdx,0x7fffffff
     ja .bad
     movzx eax,byte [rsi]
-    cmp eax,1
+    cmp eax,2
     ja .unsupported
     mov [rbp-72],eax
     cmp rdx,13
     jb .bad
+    mov qword [rbp-120],13
+    cmp dword [rbp-72],2
+    jne .normal
+    cmp rdx,41
+    jb .bad
+    cmp dword [rsi+5],1
+    jne .unsupported
+    mov qword [rbp-120],41
+    mov eax,[rsi+33]
+    add rax,33
+    jmp .checksize
+.normal:
     mov eax,[rsi+5]
     add rax,5
+ .checksize:
     cmp rax,rdx
     jne .bad
     movzx r14d,word [rsi+1]
@@ -35,8 +48,11 @@ DecodeVnG00Native:
     call DecodeVnNative.geometry
     cmp eax,1
     jne .done
-    mov eax,[rsi+9]
+    mov rax,[rbp-120]
+    mov eax,[rsi+rax-4]
     mov [rbp-96],rax
+    cmp dword [rbp-72],2
+    je .tiledsize
     cmp dword [rbp-72],0
     jne .indexed
     mov rcx,[rbp-88]
@@ -46,6 +62,12 @@ DecodeVnG00Native:
     mov dword [rbp-104],3
     mov dword [rbp-108],1
     jmp .alloc
+.tiledsize:
+    cmp eax,224
+    jb .bad
+    cmp eax,67108864
+    ja .unsupported
+    jmp .bytes
 .indexed:
     mov rcx,[rbp-88]
     add rcx,6                  ; 2-byte count and at least one BGRA entry
@@ -54,6 +76,7 @@ DecodeVnG00Native:
     add rcx,1020
     cmp rax,rcx
     ja .bad
+.bytes:
     mov dword [rbp-104],1
     mov dword [rbp-108],2
 .alloc:
@@ -63,7 +86,9 @@ DecodeVnG00Native:
     call DecodeVnNative.budget
     test eax,eax
     jz .bad
-    lea r13,[rsi+13]
+    mov r13,[rbp-120]
+    add r13,rsi
+    mov [rbp-128],rsi
     add rsi,[rbp-64]           ; exclusive input end
     mov rbx,[r12+INF_WORKPTR]
     mov rdi,rbx
@@ -135,6 +160,8 @@ DecodeVnG00Native:
     jne .bad
     mov rdi,[r12+INF_OUTPTR]
     mov rcx,[rbp-88]
+    cmp dword [rbp-72],2
+    je .tiled
     cmp dword [rbp-72],0
     jne .palette
 .rgb:
@@ -168,6 +195,76 @@ DecodeVnG00Native:
     stosd
     dec rcx
     jnz .pixels
+    jmp .ok
+.tiled:
+    cmp dword [rbx],1
+    jne .bad
+    cmp dword [rbx+4],12
+    jne .unsupported
+    mov eax,[rbx+8]
+    add rax,12
+    cmp rax,[rbp-96]
+    jne .bad
+    cmp word [rbx+12],1
+    jne .unsupported
+    movzx r15d,word [rbx+14]
+    test r15d,r15d
+    jz .bad
+    ; Keep total work bounded by packed input plus the already charged canvas.
+    xor eax,eax
+    rep stosd
+    lea rsi,[rbx+128]
+.rect:
+    lea rdx,[rsi+92]
+    cmp rdx,r14
+    ja .bad
+    mov r10,[rbp-128]
+    movzx eax,word [rsi]
+    movsxd r8,dword [r10+9]
+    add r8,rax
+    movzx eax,word [rsi+2]
+    movsxd r9,dword [r10+13]
+    add r9,rax
+    movzx r11d,word [rsi+6]
+    test r11d,r11d
+    jz .bad
+    movzx ebx,word [rsi+8]
+    test ebx,ebx
+    jz .bad
+    mov r10d,[r12+INF_SRCW]
+    cmp r8,r10
+    jae .bad
+    lea rax,[r8+r11]
+    cmp rax,r10
+    ja .bad
+    mov eax,[r12+INF_SRCH]
+    cmp r9,rax
+    jae .bad
+    lea rcx,[r9+rbx]
+    cmp rcx,rax
+    ja .bad
+    imul r9,r10
+    add r9,r8
+    mov rdi,[r12+INF_OUTPTR]
+    lea rdi,[rdi+r9*4]
+    mov rsi,rdx
+    mov eax,ebx
+    imul rax,r11
+    lea rax,[rsi+rax*4]
+    cmp rax,r14
+    ja .bad
+    sub r10,r11
+    shl r10,2
+.row:
+    mov ecx,r11d
+    rep movsd
+    add rdi,r10
+    dec ebx
+    jnz .row
+    dec r15d
+    jnz .rect
+    cmp rsi,r14
+    jne .bad
 .ok:
     jmp DecodeVnNative.ok
 .bad:

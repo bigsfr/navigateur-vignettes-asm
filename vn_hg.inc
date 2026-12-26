@@ -80,8 +80,57 @@ DecodeVnHgNative:
     jb .bad
     cmp dword [rsi+8],0x300
     jne .unsupported
-    cmp dword [rsi+12],0       ; single frame only
-    jne .unsupported
+    ; Walk frame and tag headers only. Bound the first image to frame 0.
+    lea r8,[rsi+12]
+    mov r9,r13
+    mov ecx,4096
+    mov r11d,65536
+.hgchain:
+    lea rdx,[r8+24]
+    cmp rdx,r9
+    ja .bad
+    mov eax,[r8]
+    mov r10,r9
+    test eax,eax
+    jz .hgchainend
+    lea r10,[r8+rax]
+    cmp r10,r9
+    jae .bad
+.hgchainend:
+    cmp rdx,r10
+    ja .bad
+    cmp ecx,4096
+    jne .hgchaintags
+    mov r13,r10
+.hgchaintags:
+    lea rax,[r8+8]
+.hgtag:
+    dec r11d
+    jz .unsupported
+    lea rdx,[rax+16]
+    cmp rdx,r10
+    ja .bad
+    mov ebx,[rax+12]
+    add rdx,rbx
+    cmp rdx,r10
+    ja .bad
+    mov ebx,[rax+8]
+    test ebx,ebx
+    jz .hgframetail
+    add rax,rbx
+    cmp rax,rdx
+    jb .bad
+    jmp .hgtag
+.hgframetail:
+    cmp rdx,r10
+    jne .bad
+    cmp r10,r9
+    je .hgchainok
+    mov r8,r10
+    dec ecx
+    jnz .hgchain
+    jmp .unsupported
+.hgchainok:
     mov rax,0x006f666e69647473 ; stdinfo NUL
     cmp [rsi+20],rax
     jne .unsupported

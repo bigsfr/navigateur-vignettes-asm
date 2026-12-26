@@ -24,8 +24,8 @@ At73Raw:
     jb RetroCore.fail
     cmp word [rbx],0x4143
     jne RetroCore.fail
-    cmp byte [rbx+2],0
-    jne RetroCore.fail
+    cmp byte [rbx+2],1
+    ja RetroCore.fail
     cmp byte [rbx+3],al
     jne RetroCore.fail
     mov r12d,36
@@ -36,6 +36,8 @@ At73Raw:
     je .ca_size
     mov r12d,4
 .ca_size:
+    cmp byte [rbx+2],1
+    je At76Ca
     lea rdx,[r12+32000]
     cmp r14,rdx
     jne RetroCore.fail
@@ -45,6 +47,7 @@ At73Raw:
     call RInitDims
     cmp eax,1
     jne RetroCore.ret
+.palette:
     cmp qword [rbp+RL_RES],2
     je .mono
     ; 16 palette words (Dali or low CA), 4 in medium CA.
@@ -83,6 +86,8 @@ At73Raw:
     mov dword [rbp-1536],0xffffffff
     mov dword [rbp-1532],0xff000000
 .draw:
+    cmp qword [rbp+RL_WORKNEED],0
+    jne At76Render
     lea rax,[rbx+r12]
     mov [rbp+RL_SRCPTR],rax
     call RRenderST

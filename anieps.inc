@@ -969,12 +969,14 @@ LzwTiffDecode:
 ; TiffDecode(rcx=buf, rdx=len, r8d=thumb, r9=info) -> eax 1/0/2/3
 ; Sous-ensemble apercu EPS / TIFF simple : II ou MM, IFD0, strips,
 ; compression 1, LZW 5, JPEG 7 (strip unique, voir .jpegstrip) ou
-; PackBits 32773, predictor 1/2, planar 1, photometric 0/1 gris,
+; zlib Deflate 8/32946, PackBits 32773, predictor 1/2, planar 1, photometric 0/1 gris,
 ; 2 RGB, 3 palette, 6 YCbCr (JPEG seulement) ; bps 1/4 (spp=1), 8,
 ; 16 (>>8, hors palette) ; spp 1..4, sample alpha en dernier si spp
 ; excedentaire (index+alpha de mclogo.eps : spp=2). Tuiles/planar
-; 2/deflate/old-JPEG 6/predictor 3 : refus detail 37.
+; 2/old-JPEG 6/predictor 3 : refus detail 37.
 TiffDecode:
+    xor r10d,r10d
+TiffDecodeAt76:
     push rbp
     mov rbp,rsp
     sub rsp,640
@@ -1002,7 +1004,9 @@ TiffDecode:
     add rcx,4
     mov rdx,[rbp-32]
     call TiffRd32
-    mov [rbp-40],rax              ; IFD offset
+    test r10,r10
+    cmovnz rax,r10
+    mov [rbp-40],rax              ; 0: IFD0; otherwise validated preview
     add rax,2
     cmp rax,[rbp-16]
     ja .fail
@@ -1292,6 +1296,10 @@ TiffDecode:
     je .compok
     cmp qword [rbp-80],7
     je .compok
+    cmp qword [rbp-80],8
+    je .compok
+    cmp qword [rbp-80],32946
+    je .compok
     cmp qword [rbp-80],32773
     jne .fail
 .compok:
@@ -1421,6 +1429,10 @@ TiffDecode:
     mov qword [rbp-328],1024
 .workchk:
     mov qword [rbp-544],0         ; stripBufSize
+    cmp qword [rbp-80],8
+    je .needbuf
+    cmp qword [rbp-80],32946
+    je .needbuf
     cmp qword [rbp-80],32773
     je .needbuf
     cmp qword [rbp-80],5
@@ -1439,6 +1451,14 @@ TiffDecode:
     mov rax,[rbp-328]
     add rax,[rbp-544]
     mov [rbp-536],rax             ; offset tables LZW dans work
+    cmp qword [rbp-80],8
+    je .deftables
+    cmp qword [rbp-80],32946
+    jne .testlzw
+.deftables:
+    add rax,8192                 ; separate inflate tables from palette and strip
+    jmp .workneed2
+.testlzw:
     cmp qword [rbp-80],5
     jne .workneed2
     add rax,28672
@@ -1584,6 +1604,10 @@ TiffDecode:
     mov rax,rcx
     imul rax,[rbp-184]            ; octets bruts requis
     mov [rbp-424],rax
+    cmp qword [rbp-80],8
+    je .deflate
+    cmp qword [rbp-80],32946
+    je .deflate
     cmp qword [rbp-80],32773
     je .packbits
     cmp qword [rbp-80],5
@@ -1612,6 +1636,65 @@ TiffDecode:
     mov [rcx+r10],al
     inc r10
     jmp .rawcopyloop
+.deflate:
+    ; Each strip contains its own complete RFC 1950 stream.
+    mov rcx,[rbp-8]
+    add rcx,[rbp-304]
+    mov rdx,[rbp-312]
+    cmp rdx,6
+    jb .fail
+    cmp byte [rcx],0x78
+    ja .fail                      ; CM=8 checked by PcxPsdInflateStrict
+    sub rdx,4
+    mov eax,[rcx+rdx]
+    bswap eax
+    mov [rbp-576],eax
+    mov rax,[rbp-24]
+    mov [rsp+40],rax
+    mov r8,[rax+INF_WORKPTR]
+    mov rax,r8
+    add rax,[rbp-536]
+    mov [rsp+32],rax
+    add r8,[rbp-328]
+    mov [rbp-208],r8
+    mov r9,[rbp-424]
+    call PcxPsdInflateStrict
+    test eax,eax
+    jz .fail
+    mov rcx,[rbp-208]
+    mov rdx,[rbp-424]
+    mov eax,1
+    xor r8d,r8d
+.adlerblock:
+    mov r9d,5552                  ; NMAX for 32-bit accumulators
+    cmp rdx,r9
+    cmovb r9,rdx
+    sub rdx,r9
+.adlerbyte:
+    movzx r10d,byte [rcx]
+    inc rcx
+    add eax,r10d
+    add r8d,eax
+    dec r9d
+    jnz .adlerbyte
+    mov r11,rdx
+    mov r10d,65521
+    xor edx,edx
+    div r10d
+    mov r9d,edx
+    mov eax,r8d
+    xor edx,edx
+    div r10d
+    mov r8d,edx
+    mov eax,r9d
+    mov rdx,r11
+    test rdx,rdx
+    jnz .adlerblock
+    shl r8d,16
+    or eax,r8d
+    cmp eax,[rbp-576]
+    jne .fail
+    jmp .predictor
 .lzw:
     mov rcx,[rbp-8]
     add rcx,[rbp-304]
@@ -2285,6 +2368,23 @@ DecodeAniEpsNative:
     mov r8,[rbp-24]
     mov r9,[rbp-32]
     call TiffDecode
+    test eax,eax
+    jnz .tiffret
+    mov rcx,[rbp-32]
+    cmp byte [rcx+INF_DETAIL],33      ; never retry a budget expiry
+    je .tiffret
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-16]
+    call DngPreviewIfd76
+    test rax,rax
+    jz .tiffret
+    mov r10,rax
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-16]
+    mov r8,[rbp-24]
+    mov r9,[rbp-32]
+    call TiffDecodeAt76
+.tiffret:
     leave
     ret
 .fail37:
@@ -2416,3 +2516,5 @@ DecodeAniEpsNative:
     xor eax,eax
     leave
     ret
+
+%include "dng_preview_v76.inc"

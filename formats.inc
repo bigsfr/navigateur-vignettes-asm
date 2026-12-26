@@ -19,6 +19,7 @@ fmtTable:
     db "rc8",0,"S"
     db "tlg",0,"S"
     db "tlg5",0,"S"
+    db "tlg6",0,"S"
     db "hg2",0,"S"
     db "hg3",0,"S"
     db "g00",0,"S"
@@ -29,6 +30,10 @@ fmtTable:
     db "lfg",0,"S"
     db "wcg",0,"S"
     db "wip",0,"S"
+    db "gal",0,"S"
+    db "drg",0,"S"
+    db "ggd",0,"S"
+    db "dgd",0,"S"
     db "wi0",0,"S"
     db "msk",0,"S"
     ; Photo / web / general - JPEG
@@ -726,6 +731,10 @@ fmtTable:
     ; Retro / ordinateurs anciens - IFF/ILBM Amiga
     db "iff",0
     db "S"
+    db "info",0
+    db "S"
+    db "deep",0
+    db "S"
     db "ilbm",0
     db "S"
     db "lbm",0
@@ -776,6 +785,16 @@ fmtTable:
     db "ca1",0,"S"
     db "ca2",0,"S"
     db "ca3",0,"S"
+    db "lpk",0,"S"
+    db "mpk",0,"S"
+    db "hpk",0,"S"
+    db "tn4",0,"S"
+    db "tn5",0,"S"
+    db "tn6",0,"S"
+    db "tny",0,"S"
+    db "tn1",0,"S"
+    db "tn2",0,"S"
+    db "tn3",0,"S"
     ; Retro / ordinateurs anciens - NEOchrome Atari
     db "neo",0
     db "S"

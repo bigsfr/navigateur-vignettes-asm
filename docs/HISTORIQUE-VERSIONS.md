@@ -13,6 +13,13 @@ Les versions ci-dessous décrivent les **sources intégrées**. Une fusion n’e
 | Après V56 | JPEG XL VarDCT et vignettes rapides, molette, cache JXL et zoom, parcours récursif. | [JPEG XL](../RAPPORT-JXL-VARDCT-NATIVE.md) · [Zoom](../RAPPORT-JXL-THUMB-CACHE-ZOOM.md) · [PR #15](https://github.com/bigsfr/navigateur-vignettes-asm/pull/15) |
 | V42–V56 et versions antérieures | JPEG et PNG natifs, AVIF par étapes, formats rétro, XCF, puis JPEG XL. | [Archive historique détaillée](HISTORIQUE-README-V67.md) · [Index des preuves](INDEX.md) |
 
+## V76 : candidat
+
+- Visual novels TLG6, GAL, DRG/GGD/DGD, G00 tuilé et premières images WIPF/HG3.
+- Amiga ILBM32, PCHG Huffman, DEEP, INFO classique ; Atari ST Dali/CrackArt compressés, Tiny Stuff, STAD.
+- TIFF Deflate, OpenEXR scanline brut, DNG aperçu JPEG ; KTX/KTX2/PVR limités, ICNS PNG, ASTC constants, DDS alpha, SVGZ.
+- 483 extensions uniques, cache normal rendu 59, cache JXDC inchangé. [Formats](FORMATS-IMAGES.md).
+
 ## V71–V75 : consolidation proposée
 
 - V75 : [file de cache adaptée aux rafales](V75-CACHE.md).

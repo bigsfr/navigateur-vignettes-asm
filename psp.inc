@@ -2957,7 +2957,12 @@ PspInflateHuff:
 ; PspInflateZlib(rcx=src, rdx=len, r8=dst, r9=attendu) -> eax 1/0.
 ; LZ77 PSP = zlib (en-tete + DEFLATE + Adler-32 verifie) ; repli DEFLATE
 ; brut si l'en-tete zlib est invalide. Sortie exacte exigee.
+PspInflateStrictRaw:
+    mov r10d,1
+    jmp PspInflateZlib.common
 PspInflateZlib:
+    xor r10d,r10d
+.common:
     push rbp
     mov rbp,rsp
     sub rsp,224
@@ -2967,12 +2972,25 @@ PspInflateZlib:
     mov [rbp-32],r9
     mov [rbp-184],r13            ; sauvegarde (r13 = cadre inflate)
     mov r13,rbp
+    test r10d,r10d
+    jz .legacyinfo
+    mov rax,[rbp+48]
+    jmp .haveinfo
+.legacyinfo:
+    mov rax,L_INFO
+.haveinfo:
+    mov [rbp-192],rax ; info for raw and legacy callers
     mov qword [rbp-40],0          ; zlib ?
     mov qword [rbp-144],0         ; pos
     mov qword [rbp-152],0         ; bitBuf
     mov qword [rbp-160],0         ; bitCnt
     mov qword [rbp-168],0         ; dstPos
     mov qword [rbp-176],0         ; symboles
+    test r10d,r10d
+    jz .zlibdetect
+    mov qword [rbp-40],2 ; strict raw, no zlib autodetect
+    jmp .blocks
+.zlibdetect:
     cmp qword [rbp-16],2
     jb .blocks
     mov rax,[rbp-8]
@@ -3058,7 +3076,7 @@ PspInflateZlib:
     add [rbp-168],rcx
     jmp .blockdone
 .fixed:
-    mov rax,L_INFO
+    mov rax,[rbp-192]
     mov rax,[rax+INF_WORKPTR]
     add rax,2048
     mov [rbp-136],rax             ; longueurs
@@ -3126,7 +3144,7 @@ PspInflateZlib:
     je .fail
     add rax,4
     mov [rbp-80],rax              ; HCLEN
-    mov rax,L_INFO
+    mov rax,[rbp-192]
     mov rax,[rax+INF_WORKPTR]
     add rax,2048
     mov [rbp-136],rax
@@ -3155,7 +3173,7 @@ PspInflateZlib:
     inc qword [rbp-88]
     jmp .clloop
 .clbuild:
-    mov rax,L_INFO
+    mov rax,[rbp-192]
     mov rax,[rax+INF_WORKPTR]
     mov rcx,[rbp-136]
     add rcx,320
@@ -3170,7 +3188,7 @@ PspInflateZlib:
     add rax,[rbp-72]
     cmp [rbp-88],rax
     jae .dyncheck
-    mov rax,L_INFO
+    mov rax,[rbp-192]
     mov rax,[rax+INF_WORKPTR]
     lea rcx,[rax+3072]
     call PspInflateHuff
@@ -3246,7 +3264,7 @@ PspInflateZlib:
     cmp byte [rcx+256],0
     je .fail                      ; fin de bloc absente
 .build:
-    mov rax,L_INFO
+    mov rax,[rbp-192]
     mov rax,[rax+INF_WORKPTR]
     mov rcx,[rbp-136]
     mov rdx,[rbp-64]
@@ -3254,7 +3272,7 @@ PspInflateZlib:
     call PspHuffBuild
     test eax,eax
     jz .fail
-    mov rax,L_INFO
+    mov rax,[rbp-192]
     mov rax,[rax+INF_WORKPTR]
     mov rcx,[rbp-136]
     add rcx,[rbp-64]
@@ -3269,11 +3287,12 @@ PspInflateZlib:
     and rax,8191
     jnz .symdecode
     mov edx,2048
-    call PspCharge
+    mov rcx,[rbp-192]
+    call BudgetCharge
     test eax,eax
     jz .fail
 .symdecode:
-    mov rax,L_INFO
+    mov rax,[rbp-192]
     mov rcx,[rax+INF_WORKPTR]
     call PspInflateHuff
     cmp rax,-1
@@ -3296,7 +3315,7 @@ PspInflateZlib:
     cmp rax,-1
     je .fail
     add [rbp-104],rax
-    mov rax,L_INFO
+    mov rax,[rbp-192]
     mov rax,[rax+INF_WORKPTR]
     lea rcx,[rax+1024]
     call PspInflateHuff
@@ -3353,6 +3372,13 @@ PspInflateZlib:
     mov rax,[rbp-168]
     cmp rax,[rbp-32]
     jne .fail                     ; sortie exacte exigee
+    cmp qword [rbp-40],2
+    jne .notstrictraw
+    mov rax,[rbp-144]
+    cmp rax,[rbp-16]
+    jne .fail ; exact consumed bytes; no appended members
+    jmp .ok
+.notstrictraw:
     cmp qword [rbp-40],0
     je .ok                        ; DEFLATE brut : pas d'Adler
     mov rcx,[rbp-144]

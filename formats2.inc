@@ -935,11 +935,11 @@ F2DdsDx10:
     je F2DdsDx10Rgba
     cmp eax,87                    ; B8G8R8A8
     je F2DdsDx10Bgra
-    cmp eax,88
+    cmp eax,91                    ; B8G8R8A8_UNORM_SRGB
     je F2DdsDx10Bgra
-    cmp eax,91                    ; B8G8R8X8
+    cmp eax,88                    ; B8G8R8X8_UNORM
     je F2DdsDx10Bgrx
-    cmp eax,92
+    cmp eax,93                    ; B8G8R8X8_UNORM_SRGB; 92 is TYPELESS
     je F2DdsDx10Bgrx
     cmp eax,61                    ; R8
     je F2DdsDx10R8

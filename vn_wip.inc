@@ -1,4 +1,4 @@
-; Will Co WIPF single-frame planar BGR24 or indexed RGBX.
+; Will Co WIPF first frame of planar BGR24 or indexed RGBX.
 ; Format facts: GARbro ImageWIP.cs (morkt, MIT). Original NASM.
 ; No neighboring .msk reads, no frame selection or multi-frame composition.
 DecodeVnWipNative:
@@ -22,8 +22,11 @@ DecodeVnWipNative:
     ja .bad
     cmp dword [rsi],'WIPF'
     jne .unsupported
-    cmp word [rsi+4],1
-    jne .unsupported
+    movzx ecx,word [rsi+4]
+    test ecx,ecx
+    jz .bad
+    cmp ecx,4096
+    ja .unsupported
     movzx eax,word [rsi+6]
     cmp eax,24
     je .depthok
@@ -31,12 +34,45 @@ DecodeVnWipNative:
     jne .unsupported
 .depthok:
     mov [rbp-72],eax
+    ; Validate directory and payload boundaries before decoding frame zero.
+    imul eax,ecx,24
+    add eax,8
+    cmp rax,[rbp-64]
+    ja .bad
+    mov [rbp-120],rax           ; offset of first palette or bitstream
+    lea r10,[rsi+8]
+    xor r11d,r11d
+.frame:
+    cmp dword [r10],0
+    je .bad
+    cmp dword [r10+4],0
+    je .bad
+    mov edx,[r10+20]
+    test edx,edx
+    jz .bad
+    cmp dword [rbp-72],8
+    jne .no_palette
+    add rax,1024
+.no_palette:
+    add rax,rdx
+    cmp rax,[rbp-64]
+    ja .bad
+    test r11d,r11d
+    jnz .next
+    mov [rbp-128],rax           ; end of frame zero (exclusive)
+.next:
+    inc r11d
+    add r10,24
+    dec ecx
+    jnz .frame
+    cmp rax,[rbp-64]
+    jne .bad
     mov r14d,[rsi+8]
     mov r15d,[rsi+12]
     call DecodeVnNative.geometry
     cmp eax,1
     jne .done
-    mov eax,32
+    mov rax,[rbp-120]
     mov rcx,[rbp-88]
     cmp dword [rbp-72],8
     jne .planar
@@ -48,10 +84,6 @@ DecodeVnWipNative:
     mov [rbp-96],rcx
     lea r13,[rsi+rax]
     mov [rbp-104],rsi
-    mov edx,[rsi+28]
-    add rax,rdx
-    cmp rax,[rbp-64]
-    jne .bad
     lea rax,[rcx+4096]
     mov [rbp-112],r13
     call DecodeVnNative.workspace
@@ -61,7 +93,7 @@ DecodeVnWipNative:
     test eax,eax
     jz .bad
     mov rsi,[rbp-104]
-    add rsi,[rbp-64]
+    add rsi,[rbp-128]
     mov r13,[rbp-112]
     mov rbx,[r12+INF_WORKPTR]
     mov rdi,rbx
@@ -146,7 +178,7 @@ DecodeVnWipNative:
     jmp .ok
 .indexed:
     mov rbx,[rbp-104]
-    add rbx,32
+    add rbx,[rbp-120]
 .pal:
     movzx eax,byte [rsi]
     inc rsi

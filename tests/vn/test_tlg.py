@@ -97,7 +97,7 @@ def main():
     for k in (b'addalpha',b'unknown'):
         f1=tlg5(3,3,4,4,1,'mixed',True,chunk(b'tags',tag(b'mode',k)))[0]
         assert decode(f1)[0]==4
-    a=bytearray(tlg5(3,3)[0]);a[3]=ord('6');assert decode(bytes(a))[0]==4
+    a=bytearray(tlg5(3,3)[0]);a[3]=ord('6');assert decode(bytes(a))[0]!=1
     a=tlg5(3,3,4,4,0,'mixed',True,chunk(b'tags',b'100:mode=1:x,'))[0];assert decode(a)[0]==0
-    print('additive/unknown mode, TLG6 and malformed SDS refused')
+    print('additive/unknown mode, mislabeled TLG5 and malformed SDS refused')
 if __name__=='__main__':main()

@@ -24,7 +24,22 @@ def indexed(w,h,n=256):
     idx=bytes((i*7+i//11)%n for i in range(w*h))
     raw=struct.pack('<H',n)+pal+idx
     return pack(1,w,h,raw),b''.join(pal[i*4:i*4+4] for i in idx)
+def tiled(w,h):
+    canvas=bytearray(w*h*4)
+    rects=[]
+    for j,(x,y,rw,rh) in enumerate([(0,0,w-2,h-2),(1,1,1,1)]):
+        pixels=bytes((17+i*31+j*19)%256 for i in range(rw*rh*4))
+        for row in range(rh):
+            pos=((row+y+1)*w+x+1)*4
+            canvas[pos:pos+4*rw]=pixels[row*4*rw:(row+1)*4*rw]
+        rects.append(struct.pack('<5H',x,y,0,rw,rh)+bytes(82)+pixels)
+    tile=struct.pack('<HH',1,len(rects))+bytes(112)+b''.join(rects)
+    packet=pack(2,w,h,struct.pack('<3I',1,12,len(tile))+tile)
+    outer=struct.pack('<7I',1,1,1,w-1,h-1,0,0)
+    return packet[:5]+outer+packet[5:],bytes(canvas)
 def fixtures():
+    for w,h in [(4,4),(33,29),(160,160)]:
+        yield f'tiled-{w}.g00',*tiled(w,h)
     for w,h in [(1,1),(3,5),(16,3),(33,33),(160,160),(320,200)]:
         yield f'rgb-{w}x{h}.g00',*rgb(w,h)
         for n in (1,17,256):yield f'pal-{n}-{w}x{h}.g00',*indexed(w,h,n)
@@ -57,14 +72,14 @@ def main():
         assert decode(data+b'\0')[0]!=1
     print(len(cases),'exact G00 fixture pairs inc overlap, palette alpha; caps/budget/trailing')
     rng=random.Random(7100);n=0
-    for name,data,px in cases[-10:]:
+    for name,data,px in cases[:3]+cases[-10:]:
         for k in range(min(len(data),150)):
             assert decode(data[:k])[0]!=1;n+=1
         for k in range(100):
             b=bytearray(data);pos=rng.randrange(len(b));b[pos]^=rng.randrange(1,256)
             decode(bytes(b));n+=1
-    assert decode(b'\x02'+cases[0][1][1:])[0]==4
+    assert decode(b'\x03'+cases[0][1][1:])[0]==4
     invalid=pack(1,1,1,b'\x01\x00\x01\x02\x03\xff\x01')
     assert decode(invalid)[0]==0
-    print(n,'guarded truncations/mutations; type2 and invalid palette index refused')
+    print(n,'guarded truncations/mutations; unknown type and invalid palette index refused')
 if __name__=='__main__':main()

@@ -1,4 +1,4 @@
-"""Original synthetic single-frame Will WIPF. No external masks."""
+"""Original synthetic single/multi-frame Will WIPF. No external masks."""
 import ctypes as C,os,pathlib as P,random,struct,subprocess as S,tempfile
 from test import Guard,Info
 ROOT=P.Path(__file__).resolve().parents[2]
@@ -18,6 +18,12 @@ def wip(w,h,depth,tokens=None,raw=None):
     expected=b''.join(bytes([palette[v*4+2],palette[v*4+1],palette[v*4],255]) for v in raw) if depth==8 else b''.join(bytes([raw[i],raw[i+n],raw[i+2*n],255]) for i in range(n))
     return struct.pack('<4sHHIIiiII',b'WIPF',1,depth,w,h,0,0,0,len(data))+palette+data,expected
 def fixtures():
+    for depth in (8,24):
+        frames=[wip(w,h,depth) for w,h in [(7,3),(3,2),(5,5)]]
+        for count in (2,3):
+            selected=frames[:count]
+            data=b'WIPF'+struct.pack('<HH',count,depth)+b''.join(d[8:32] for d,_ in selected)+b''.join(d[32:] for d,_ in selected)
+            yield f'multi-{count}-{depth}.wip',data,selected[0][1]
     for w,h in [(1,1),(3,5),(16,3),(33,33),(160,160),(320,200)]:
         for depth in (8,24):yield f'{depth}-{w}x{h}.wip',*wip(w,h,depth)
     yield 'zero.wip',*wip(17,1,8,[(0,17)],bytes(17))
@@ -48,13 +54,13 @@ def main():
         assert decode(data+b'\0')[0]!=1
     print(len(cases),'exact WIPF fixture pairs incl overlap/ring wrap; caps/budget/trailing')
     rng=random.Random(7101);n=0
-    for name,data,px in cases[-10:]:
+    for name,data,px in cases[:4]+cases[-10:]:
         for k in range(min(len(data),150)):
             assert decode(data[:k])[0]!=1;n+=1
         for k in range(100):
             b=bytearray(data);pos=rng.randrange(len(b));b[pos]^=rng.randrange(1,256)
             decode(bytes(b));n+=1
-    bad=bytearray(cases[0][1]);bad[4]=2
-    assert decode(bytes(bad))[0]==4
-    print(n,'guarded truncations/mutations; multiframes refused')
+    bad=bytearray(cases[0][1]);bad[4]=0
+    assert decode(bytes(bad))[0]!=1
+    print(n,'guarded truncations/mutations; invalid count refused')
 if __name__=='__main__':main()
