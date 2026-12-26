@@ -37,6 +37,7 @@ MS int64_t CreateFileA(char*p,uint32_t flags,uint32_t share,void*sec,uint32_t di
 MS unsigned GetFileType(int64_t fd){struct stat s;return !fstat(fd,&s)&&S_ISREG(s.st_mode)?1:0;}
 MS int SetFilePointerEx(int64_t fd,int64_t offset,int64_t *out,unsigned method){assert(method==0);off_t a=lseek(fd,offset,SEEK_SET);if(a<0)return 0;if(out)*out=a;return 1;}
 MS int GetFileSizeEx(int64_t fd,uint64_t*n){struct stat s;if(fstat(fd,&s))return 0;*n=s.st_size;return 1;}
+MS int GetFileTime(int64_t fd,uint64_t*c,uint64_t*a,uint64_t*m){struct stat s;if(fstat(fd,&s))return 0;if(c)*c=0;if(a)*a=0;if(m)*m=ft(&s);return 1;}
 MS int ReadFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){(void)ov;ssize_t a=read(fd,p,n);if(a<0)return 0;*got=a;return 1;}
 MS int WriteFile(int64_t fd,void*p,uint32_t n,uint32_t*got,void*ov){(void)ov;ssize_t a=write(fd,p,n);if(a<0)return 0;*got=a;return 1;}
 MS int CloseHandle(int64_t fd){return close(fd)==0;}

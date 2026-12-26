@@ -208,6 +208,64 @@ RM_ENTRY DecodeRetroAppleHgrNative,7,'H'
     jmp RMHgrBody
 RM_ENTRY DecodeRetroAppleShrNative,8,'A'
     jmp RMShrBody
+%include "apple_apf.inc"
+
+RM_ENTRY DecodeAppleDhr77,14,'H'
+    cmp qword [rbp+RM_LEN],16384
+    jne RMFail
+    mov qword [rbp+RM_W],560
+    mov qword [rbp+RM_H],384
+    call RMCheck
+    cmp eax,1
+    jne RMExit
+    mov r9,[rbp+RM_OUTCUR]
+    xor r8d,r8d
+.row:
+    mov eax,r8d
+    and eax,7
+    shl eax,10
+    mov ecx,r8d
+    shr ecx,3
+    and ecx,7
+    shl ecx,7
+    add eax,ecx
+    mov ecx,r8d
+    shr ecx,6
+    imul ecx,40
+    add eax,ecx
+    add rax,[rbp+RM_BUF]
+    mov r10d,40
+.pair:
+    movzx ecx,byte [rax]
+    and ecx,127
+    movzx edx,byte [rax+8192]
+    shl edx,7
+    or ecx,edx
+    mov r11d,14
+.bits:
+    shr ecx,1
+    sbb edx,edx
+    or edx,0xff000000
+    mov [r9],edx
+    mov [r9+2240],edx
+    add r9,4
+    dec r11d
+    jnz .bits
+    inc rax
+    dec r10d
+    jnz .pair
+    add r9,2240
+    inc r8d
+    cmp r8d,192
+    jb .row
+    jmp RMOk
+
+RM_ENTRY DecodeAppleBrooks77,15,'A'
+    cmp qword [rbp+RM_LEN],38400
+    jne RMFail
+    jmp RMShrBody
+%include "retro_pc98_v78.inc"
+
 RM_ENTRY DecodeRetroMagNative,9,'M'
     jmp RMMagBody
 RM_ENTRY DecodeRetroNesChrNative,10,'N'
@@ -1161,6 +1219,10 @@ RMShrBody:
     mov [rbp+RM_AUXB],rax
 .qstore:
     mov rcx,rax
+    cmp qword [rbp+RM_MODE],1
+    jne .palready
+    xor ecx,15                    ; Brooks stores colour 15 first.
+.palready:
     call RMStorePalSeq
     cmp qword [rbp+RM_W],640
     jne .qnext
@@ -1182,8 +1244,9 @@ RMShrBody:
     shr rax,cl
     and rax,3
     mov rcx,[rbp+RM_J]
+    xor ecx,2
     shl rcx,2
-    add rcx,rax                   ; indice = position*4 + valeur
+    add rcx,rax                   ; palette bases 8,12,0,4
     call RMStorePalSeq
     inc qword [rbp+RM_J]
     jmp .p640
@@ -2059,9 +2122,21 @@ RMMiscExtTab:
     dq RMEsc7, DecodeRetroMsxSc7Native
     dq RMEsc8, DecodeRetroMsxSc8Native
     dq RMEge5, DecodeRetroMsxGe5Native
+    dq RMEsgx, DecodeSymbosGraphic
     dq RMEcpc, DecodeRetroCpcNative
+    dq RMEa2apf, DecodeAppleApf
+    dq RMEa2dhgr, DecodeAppleDhr77
+    dq RMEa2dhr, DecodeAppleDhr77
+    dq RMEa23200, DecodeAppleBrooks77
+    dq RMEa2sh3, DecodeAppleBrooks77
     dq RMEhgr, DecodeRetroAppleHgrNative
     dq RMEshr, DecodeRetroAppleShrNative
+    dq RMEarv78, DecodePc98Arv78
+    dq RMEkty78, DecodePc88Kitty78
+    dq RMEkt478, DecodePc88Kitty78
+    dq RMEebd78, DecodePc98Ebd78
+    dq RMEnl378, DecodePc98Nl378
+    dq RMEmki78, DecodeRetroMagNative
     dq RMEmag, DecodeRetroMagNative
     dq RMEchr, DecodeRetroNesChrNative
     dq RMEgbt, DecodeRetroGbTilesNative
@@ -2072,11 +2147,26 @@ RMEsc5 db "sc5",0
 RMEsc7 db "sc7",0
 RMEsc8 db "sc8",0
 RMEge5 db "ge5",0
+RMEsgx db "sgx",0
 RMEcpc db "cpc",0
+RMEa2apf db "apf",0
+RMEa2dhgr db "dhgr",0
+RMEa2dhr db "dhr",0
+RMEa23200 db "3200",0
+RMEa2sh3 db "sh3",0
 RMEhgr db "hgr",0
 RMEshr db "shr",0
+RMEarv78 db "arv",0
+RMEkty78 db "kty",0
+RMEkt478 db "kt4",0
+RMEebd78 db "ebd",0
+RMEnl378 db "nl3",0
+RMEmki78 db "mki",0
 RMEmag db "mag",0
 RMEchr db "chr",0
 RMEgbt db "gbt",0
 RMExga db "xga",0
 section .text
+
+%include "symbos_sgx.inc"
+%include "simple_raster78.inc"

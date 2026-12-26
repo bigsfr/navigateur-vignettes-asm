@@ -1,6 +1,6 @@
 ; Table des formats IMAGE uniquement : extension, route (lettre historique,
 ; le dispatch reel se fait par signature dans main.asm/decoders*.inc).
-; 466 extensions reconnues (inventaire, non nombre de decodeurs) (revue secu :
+; 508 extensions reconnues (inventaire, non nombre de decodeurs) (revue secu :
 ; .scr retire, voir ci-dessous ; v53 : .nc retire, G-code CNC pas une
 ; image, NetCDF reste reconnu via .cdf). Reconnu != decode : les formats sans
 ; decodeur maison donnent un placeholder raison=7 (voir README).
@@ -328,6 +328,7 @@ fmtTable:
     db "ecw",0
     db "S"
     ; Photo / web / general - AVS X image
+    db "aai",0,"S" ; Dune AAI raster
     db "avs",0
     db "S"
     ; Photo / web / general - EPT EPS+TIFF
@@ -729,6 +730,12 @@ fmtTable:
     db "afdesign",0
     db "S"
     ; Retro / ordinateurs anciens - IFF/ILBM Amiga
+    db "ce1",0
+    db "S"
+    db "tg1",0
+    db "S"
+    db "coke",0
+    db "S"
     db "iff",0
     db "S"
     db "info",0
@@ -808,6 +815,23 @@ fmtTable:
     ; le lister exposait a l'execution au double-clic (ShellExecute).
     ; Le format ZX Spectrum n'avait pas de decodeur (placeholder) :
     ; aucun pixel perdu. Garde supplementaire : securite.inc.
+    ; C64 / C128 formats V77
+    db "p64",0
+    db "S"
+    db "hbm",0
+    db "S"
+    db "hir",0
+    db "S"
+    db "hpi",0
+    db "S"
+    db "fgs",0
+    db "S"
+    db "ami",0
+    db "S"
+    db "vbm",0
+    db "S"
+    db "bm",0
+    db "S"
     ; Retro / ordinateurs anciens - C64 Koala
     db "koa",0
     db "S"
@@ -837,9 +861,15 @@ fmtTable:
     db "ge5",0
     db "S"
     ; Retro / ordinateurs anciens - Amstrad CPC ecran
+    db "sgx",0,"S"
     db "cpc",0
     db "S"
     ; Retro / ordinateurs anciens - Apple II HGR
+    db "apf",0,"S"
+    db "dhr",0,"S"
+    db "dhgr",0,"S"
+    db "3200",0,"S"
+    db "sh3",0,"S"
     db "hgr",0
     db "S"
     ; Retro / ordinateurs anciens - Apple II SHR
@@ -854,6 +884,12 @@ fmtTable:
     db "img",0
     db "S"
     ; Retro / ordinateurs anciens - PC-98 MAG
+    db "arv",0,"S"
+    db "kty",0,"S"
+    db "kt4",0,"S"
+    db "ebd",0,"S"
+    db "nl3",0,"S"
+    db "mki",0,"S"
     db "mag",0
     db "S"
     ; Retro / ordinateurs anciens - PC-98 Pi (decodeur natif PiDecode)
@@ -1211,6 +1247,7 @@ fmtTable:
     db "xyze",0
     db "S"
     ; HDR / cinema - PFM
+    db "fl32",0,"S" ; FilmLight float raster
     db "pfm",0
     db "S"
     ; HDR / cinema - DPX

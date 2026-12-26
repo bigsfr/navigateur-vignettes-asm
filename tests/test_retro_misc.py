@@ -44,7 +44,7 @@ MODES = {
     "1": (1, "2"), "2": (2, "5"), "3": (3, "7"), "4": (4, "8"),
     "5": (5, "G"), "6": (6, "C"), "7": (7, "H"), "8": (8, "A"),
     "9": (9, "M"), "a": (10, "N"), "b": (11, "B"), "c": (12, "X"),
-    "d": (13, "Z"),
+    "d": (13, "Z"), "s": (14, "S"),
 }
 
 GUARD_C = r"""
@@ -72,12 +72,19 @@ extern int DecodeRetroMsxSc7Native(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroMsxSc8Native(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroMsxGe5Native(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroCpcNative(const uint8_t*, uint64_t, uint32_t, Info*);
+extern int DecodeAppleApf(const uint8_t*, uint64_t, uint32_t, Info*);
+extern int DecodeAppleDhr77(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroAppleHgrNative(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroAppleShrNative(const uint8_t*, uint64_t, uint32_t, Info*);
+extern int DecodePc98Arv78(const uint8_t*, uint64_t, uint32_t, Info*);
+extern int DecodePc88Kitty78(const uint8_t*, uint64_t, uint32_t, Info*);
+extern int DecodePc98Ebd78(const uint8_t*, uint64_t, uint32_t, Info*);
+extern int DecodePc98Nl378(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroMagNative(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroNesChrNative(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroGbTilesNative(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroFalconXgaNative(const uint8_t*, uint64_t, uint32_t, Info*);
+extern int DecodeSymbosGraphic(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int DecodeRetroZxScreenNative(const uint8_t*, uint64_t, uint32_t, Info*);
 extern int rm_check_regs(void*, const uint8_t*, uint64_t, uint32_t, Info*);
 /* Appelle le decodeur en convention Win64 avec des sentinelles dans
@@ -137,11 +144,18 @@ int main(int argc, char **argv) {
     case '5': fn = (Fn)DecodeRetroMsxGe5Native; break;
     case '6': fn = (Fn)DecodeRetroCpcNative; break;
     case '7': fn = (Fn)DecodeRetroAppleHgrNative; break;
+    case 'f': fn = (Fn)DecodeAppleApf; break;
+    case 'e': fn = (Fn)DecodeAppleDhr77; break;
     case '8': fn = (Fn)DecodeRetroAppleShrNative; break;
+    case 'i': fn = (Fn)DecodePc98Arv78; break;
+    case 'h': fn = (Fn)DecodePc88Kitty78; break;
+    case 'j': fn = (Fn)DecodePc98Ebd78; break;
+    case 'g': fn = (Fn)DecodePc98Nl378; break;
     case '9': fn = (Fn)DecodeRetroMagNative; break;
     case 'a': fn = (Fn)DecodeRetroNesChrNative; break;
     case 'b': fn = (Fn)DecodeRetroGbTilesNative; break;
     case 'c': fn = (Fn)DecodeRetroFalconXgaNative; break;
+    case 's': fn = (Fn)DecodeSymbosGraphic; break;
     case 'd': fn = (Fn)DecodeRetroZxScreenNative; break;
     default: return 2;
     }
@@ -460,7 +474,7 @@ def ref_shr(data):
     out = bytearray()
     for y in range(200):
         if brooks:
-            scb, pal = 0, shr_pal(data, 32000 + y * 32)
+            scb, pal = 0, shr_pal(data, 32000 + y * 32)[::-1]
         else:
             scb = data[0x7D00 + y]
             pal = shr_pal(data, 0x7E00 + (scb & 15) * 32)
@@ -469,7 +483,7 @@ def ref_shr(data):
             b = data[y * 160 + xb]
             if scb & 0x80:
                 for pos in range(4):
-                    out += pal[pos * 4 + ((b >> (6 - 2 * pos)) & 3)]
+                    out += pal[(pos ^ 2) * 4 + ((b >> (6 - 2 * pos)) & 3)]
             else:
                 for v in (b >> 4, b & 15):
                     if scb & 0x20:

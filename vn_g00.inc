@@ -1,6 +1,6 @@
 ; RealLive G00 standalone types 0 (BGR24), 1 (indexed BGRA palette).
 ; Format facts: morkt GARbro ImageG00.cs (MIT), original NASM.
-; Type 2: one region, one or more BGRA rectangles, transparent canvas.
+; Type 2: first populated region, one or more BGRA rectangles, transparent canvas.
 DecodeVnG00Native:
     push rbp
     mov rbp,rsp
@@ -31,11 +31,19 @@ DecodeVnG00Native:
     jne .normal
     cmp rdx,41
     jb .bad
-    cmp dword [rsi+5],1
-    jne .unsupported
-    mov qword [rbp-120],41
-    mov eax,[rsi+33]
-    add rax,33
+    mov ecx,[rsi+5]
+    test ecx,ecx
+    jz .bad
+    cmp ecx,4096
+    ja .unsupported
+    mov [rbp-136],ecx
+    imul eax,ecx,24
+    add eax,17
+    cmp rax,rdx
+    ja .bad
+    mov [rbp-120],rax
+    mov ecx,[rsi+rax-8]
+    lea rax,[rax+rcx-8]
     jmp .checksize
 .normal:
     mov eax,[rsi+5]
@@ -197,23 +205,51 @@ DecodeVnG00Native:
     jnz .pixels
     jmp .ok
 .tiled:
-    cmp dword [rbx],1
+    mov ecx,[rbp-136]
+    cmp ecx,[rbx]
     jne .bad
-    cmp dword [rbx+4],12
+    lea r10,[rcx*8+4]
+    cmp r10,[rbp-96]
+    ja .bad
+    xor r8d,r8d
+    xor r9d,r9d
+    xor r11d,r11d
+.region:
+    mov edx,[rbx+r8*8+8]
+    test edx,edx
+    jz .skipregion
+    mov eax,[rbx+r8*8+4]
+    cmp rax,r10                 ; ordered nonoverlapping blocks only
     jne .unsupported
-    mov eax,[rbx+8]
-    add rax,12
-    cmp rax,[rbp-96]
+    cmp edx,116
+    jb .bad
+    add r10,rdx
+    cmp r10,[rbp-96]
+    ja .bad
+    test r9,r9
+    jnz .skipregion
+    lea r9,[rbx+rax]
+    lea r11,[rbx+r10]
+    imul eax,r8d,24
+    add [rbp-128],rax           ; remembered REGION's placement
+.skipregion:
+    inc r8d
+    cmp r8d,ecx
+    jb .region
+    cmp r10,[rbp-96]
     jne .bad
-    cmp word [rbx+12],1
+    test r9,r9
+    jz .bad
+    mov r14,r11
+    cmp word [r9],1
     jne .unsupported
-    movzx r15d,word [rbx+14]
+    movzx r15d,word [r9+2]
     test r15d,r15d
     jz .bad
-    ; Keep total work bounded by packed input plus the already charged canvas.
+    mov rcx,[rbp-88]
     xor eax,eax
     rep stosd
-    lea rsi,[rbx+128]
+    lea rsi,[r9+116]
 .rect:
     lea rdx,[rsi+92]
     cmp rdx,r14

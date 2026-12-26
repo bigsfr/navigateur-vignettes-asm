@@ -972,14 +972,15 @@ LzwTiffDecode:
 ; zlib Deflate 8/32946, PackBits 32773, predictor 1/2, planar 1, photometric 0/1 gris,
 ; 2 RGB, 3 palette, 6 YCbCr (JPEG seulement) ; bps 1/4 (spp=1), 8,
 ; 16 (>>8, hors palette) ; spp 1..4, sample alpha en dernier si spp
-; excedentaire (index+alpha de mclogo.eps : spp=2). Tuiles/planar
-; 2/old-JPEG 6/predictor 3 : refus detail 37.
+; excedentaire (index+alpha de mclogo.eps : spp=2).
+; Tuiles/planar 2 : branche stricte TiffLayout78 (8/16 unsigned,
+; gris/RGB et alpha non associe). Old-JPEG 6/predictor 3 : refus detail 37.
 TiffDecode:
     xor r10d,r10d
 TiffDecodeAt76:
     push rbp
     mov rbp,rsp
-    sub rsp,640
+    sub rsp,1024
     mov [rbp-8],rcx
     mov [rbp-16],rdx
     mov [rbp-24],r9
@@ -1049,6 +1050,16 @@ TiffDecodeAt76:
     mov qword [rbp-400],0         ; orientation entry
     mov qword [rbp-448],0         ; predictor entry
     mov qword [rbp-504],0         ; JPEGTables entry
+    mov qword [rbp-584],0         ; FillOrder entry
+    mov qword [rbp-592],0         ; T4Options entry
+    mov qword [rbp-600],0         ; T6Options entry
+    mov qword [rbp-608],0         ; nonzero only for fax strips
+    mov qword [rbp-616],0         ; tile width entry
+    mov qword [rbp-624],0         ; tile height entry
+    mov qword [rbp-632],0         ; tile offsets entry
+    mov qword [rbp-640],0         ; tile byte counts entry
+    mov qword [rbp-648],0         ; ExtraSamples entry
+    mov qword [rbp-656],0         ; SampleFormat entry
     mov qword [rbp-408],0         ; i
 .tagloop:
     mov rax,[rbp-408]
@@ -1088,6 +1099,24 @@ TiffDecodeAt76:
     je .t_orient
     cmp eax,317
     je .t_predictor
+    cmp eax,266
+    je .t_fill77
+    cmp eax,292
+    je .t_t4opts77
+    cmp eax,293
+    je .t_t6opts77
+    cmp eax,322
+    je .t_twidth78
+    cmp eax,323
+    je .t_theight78
+    cmp eax,324
+    je .t_toffset78
+    cmp eax,325
+    je .t_tcount78
+    cmp eax,338
+    je .t_extra78
+    cmp eax,339
+    je .t_sample78
     cmp eax,347
     je .t_jpegtables
     jmp .tagnext
@@ -1143,6 +1172,42 @@ TiffDecodeAt76:
     mov rax,[rbp-416]
     mov [rbp-448],rax
     jmp .tagnext
+.t_fill77:
+    mov rcx,[rbp-416]
+    mov [rbp-584],rcx
+    jmp .tagnext
+.t_t4opts77:
+    mov rcx,[rbp-416]
+    mov [rbp-592],rcx
+    jmp .tagnext
+.t_t6opts77:
+    mov rcx,[rbp-416]
+    mov [rbp-600],rcx
+    jmp .tagnext
+.t_twidth78:
+    mov rax,[rbp-416]
+    mov [rbp-616],rax
+    jmp .tagnext
+.t_theight78:
+    mov rax,[rbp-416]
+    mov [rbp-624],rax
+    jmp .tagnext
+.t_toffset78:
+    mov rax,[rbp-416]
+    mov [rbp-632],rax
+    jmp .tagnext
+.t_tcount78:
+    mov rax,[rbp-416]
+    mov [rbp-640],rax
+    jmp .tagnext
+.t_extra78:
+    mov rax,[rbp-416]
+    mov [rbp-648],rax
+    jmp .tagnext
+.t_sample78:
+    mov rax,[rbp-416]
+    mov [rbp-656],rax
+    jmp .tagnext
 .t_jpegtables:
     mov rax,[rbp-416]
     mov [rbp-504],rax
@@ -1156,8 +1221,16 @@ TiffDecodeAt76:
     je .fail
     cmp qword [rbp-368],0
     je .fail
+    mov rax,[rbp-616]
+    or rax,[rbp-624]
+    or rax,[rbp-632]
+    or rax,[rbp-640]
+    mov [rbp-704],rax            ; any tile tag -> dedicated layout
+    test rax,rax
+    jnz .newlayout78
     cmp qword [rbp-120],0
     je .fail
+.newlayout78:
     ; lecture scalaires via macro manuelle repetee : W
     mov rcx,[rbp-8]
     mov rdx,[rbp-16]
@@ -1273,6 +1346,10 @@ TiffDecodeAt76:
     call TiffVal
     mov [rbp-496],rax
 .npredictor:
+    cmp qword [rbp-704],0
+    jne TiffLayout78
+    cmp qword [rbp-104],2
+    je TiffLayout78
     ; validations
     cmp qword [rbp-56],0
     jle .fail
@@ -1290,6 +1367,75 @@ TiffDecodeAt76:
     jne .fail                     ; orientation != 1 : refus explicite
     cmp qword [rbp-104],1
     jne .fail
+    mov rax,[rbp-80]
+    sub rax,2
+    cmp rax,2
+    ja .notfax77
+    cmp qword [rbp-72],1
+    jne .fail
+    cmp qword [rbp-96],1
+    jne .fail
+    cmp qword [rbp-88],1
+    ja .fail
+    cmp qword [rbp-496],1
+    jne .fail
+    cmp qword [rbp-128],0
+    je .fail
+    mov rax,[rbp-80]
+    mov [rbp-608],rax
+%macro FAX77OPTION 3
+    mov r8,[rbp-%1]
+    test r8,r8
+    jz %%absent
+    lea rcx,[r8+2]
+    mov rdx,[rbp-32]
+    call TiffRd16
+    cmp eax,%2
+    jne .fail
+    mov rcx,[rbp-%1]
+    add rcx,4
+    call TiffRd32
+    cmp eax,1
+    jne .fail
+    mov rcx,[rbp-%1]
+    add rcx,8
+    %if %2 = 3
+    call TiffRd16
+    %else
+    call TiffRd32
+    %endif
+    jmp %%done
+%%absent:
+    mov eax,%3
+%%done:
+%endmacro
+    FAX77OPTION 584,3,1
+    cmp eax,1
+    je .fillok77
+    cmp eax,2
+    jne .fail
+    or dword [rbp-608],256
+.fillok77:
+    FAX77OPTION 592,4,0
+    test eax,~5
+    jnz .fail                     ; no uncompressed-mode extension
+    test eax,eax
+    jz .optsok77
+    cmp qword [rbp-80],3
+    jne .fail
+    test eax,1
+    jz .nomixed77
+    or dword [rbp-608],512
+.nomixed77:
+    test eax,4
+    jz .optsok77
+    or dword [rbp-608],1024
+.optsok77:
+    FAX77OPTION 600,4,0
+    test eax,eax
+    jnz .fail
+    jmp .compok
+.notfax77:
     cmp qword [rbp-80],1
     je .compok
     cmp qword [rbp-80],5
@@ -1429,6 +1575,8 @@ TiffDecodeAt76:
     mov qword [rbp-328],1024
 .workchk:
     mov qword [rbp-544],0         ; stripBufSize
+    cmp qword [rbp-608],0
+    jne .needbuf
     cmp qword [rbp-80],8
     je .needbuf
     cmp qword [rbp-80],32946
@@ -1451,6 +1599,12 @@ TiffDecodeAt76:
     mov rax,[rbp-328]
     add rax,[rbp-544]
     mov [rbp-536],rax             ; offset tables LZW dans work
+    cmp qword [rbp-608],0
+    je .notfaxwork77
+    mov rcx,[rbp-56]
+    lea rax,[rax+rcx*8+32]        ; two change arrays of width+4 uint32
+    jmp .workneed2
+.notfaxwork77:
     cmp qword [rbp-80],8
     je .deftables
     cmp qword [rbp-80],32946
@@ -1604,6 +1758,8 @@ TiffDecodeAt76:
     mov rax,rcx
     imul rax,[rbp-184]            ; octets bruts requis
     mov [rbp-424],rax
+    cmp qword [rbp-608],0
+    jne .faxstrip77
     cmp qword [rbp-80],8
     je .deflate
     cmp qword [rbp-80],32946
@@ -1636,6 +1792,26 @@ TiffDecodeAt76:
     mov [rcx+r10],al
     inc r10
     jmp .rawcopyloop
+.faxstrip77:
+    mov rcx,[rbp-8]
+    add rcx,[rbp-304]
+    mov rdx,[rbp-312]
+    mov rax,[rbp-24]
+    mov r8,[rax+INF_WORKPTR]
+    mov r9,[rbp-224]
+    mov [rbp-208],r8
+    mov [rsp+56],rax
+    mov rax,[rbp-536]
+    add rax,r8
+    mov [rsp+48],rax
+    mov rax,[rbp-608]
+    mov [rsp+40],rax
+    mov rax,[rbp-56]
+    mov [rsp+32],rax
+    call FaxStrip77
+    test eax,eax
+    jz .fail
+    jmp .rows
 .deflate:
     ; Each strip contains its own complete RFC 1950 stream.
     mov rcx,[rbp-8]
@@ -2518,3 +2694,8 @@ DecodeAniEpsNative:
     ret
 
 %include "dng_preview_v76.inc"
+
+%include "fax_decode_v77.inc"
+%include "fax_sff_v77.inc"
+
+%include "tiff_layout78.inc"

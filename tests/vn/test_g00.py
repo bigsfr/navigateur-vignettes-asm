@@ -24,7 +24,7 @@ def indexed(w,h,n=256):
     idx=bytes((i*7+i//11)%n for i in range(w*h))
     raw=struct.pack('<H',n)+pal+idx
     return pack(1,w,h,raw),b''.join(pal[i*4:i*4+4] for i in idx)
-def tiled(w,h):
+def tiled(w,h,regions=1):
     canvas=bytearray(w*h*4)
     rects=[]
     for j,(x,y,rw,rh) in enumerate([(0,0,w-2,h-2),(1,1,1,1)]):
@@ -34,12 +34,16 @@ def tiled(w,h):
             canvas[pos:pos+4*rw]=pixels[row*4*rw:(row+1)*4*rw]
         rects.append(struct.pack('<5H',x,y,0,rw,rh)+bytes(82)+pixels)
     tile=struct.pack('<HH',1,len(rects))+bytes(112)+b''.join(rects)
-    packet=pack(2,w,h,struct.pack('<3I',1,12,len(tile))+tile)
-    outer=struct.pack('<7I',1,1,1,w-1,h-1,0,0)
+    entries=[b'']*(regions//2)+[tile]*(regions-regions//2)
+    offs=4+len(entries)*8;directory=bytearray(struct.pack('<I',regions))
+    for e in entries:
+        directory.extend(struct.pack('<2I',offs if e else 0,len(e)));offs+=len(e)
+    packet=pack(2,w,h,bytes(directory)+b''.join(entries))
+    outer=struct.pack('<I',regions)+b''.join(struct.pack('<6I',1 if e else 0,1 if e else 0,w-1,h-1,0,0) for e in entries)
     return packet[:5]+outer+packet[5:],bytes(canvas)
 def fixtures():
     for w,h in [(4,4),(33,29),(160,160)]:
-        yield f'tiled-{w}.g00',*tiled(w,h)
+        for n in (1,2,4):yield f'tiled-{w}-{n}.g00',*tiled(w,h,n)
     for w,h in [(1,1),(3,5),(16,3),(33,33),(160,160),(320,200)]:
         yield f'rgb-{w}x{h}.g00',*rgb(w,h)
         for n in (1,17,256):yield f'pal-{n}-{w}x{h}.g00',*indexed(w,h,n)

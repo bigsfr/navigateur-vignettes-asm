@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as td:
  add('old.hg2',hg2(160,160,4,0x10)[:2])
  add('modern.hg2',hg2(160,160,3,0x25)[:2])
  add('rgba.hg3',hg3(160,160,4,meta=True)[:2])
- add('tiles.g00',tiled(160,160))
+ add('tiles.g00',tiled(160,160,4))
  add('rgb.g00',rgb(160,160))
  add('indexed.G00',indexed(160,160))
  wf=[wip(160,160,8),wip(3,3,8)]

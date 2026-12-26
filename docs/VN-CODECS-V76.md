@@ -4,7 +4,7 @@ Les extensions n’indiquent pas à elles seules la prise en charge : voir [la m
 - TLG6 : oracle de test indépendant KiriKiri, dépôt [krkrz_tools](https://github.com/wamsoft/krkrz_tools/tree/f0231dd967b3732237056a45a83942e53d40b4d6/libs/tlg), révision f0231dd967b3732237056a45a83942e53d40b4d6. Les pixels et les fichiers de test ont été produits par notre programme à partir de motifs synthétiques. Le C++ sert **uniquement aux tests** ; aucun objet de référence n’est lié au binaire Windows.
 - Les tables de seuils et les matrices de corrélation sont les paramètres du flux TLG6. [Notice de référence](KIRIKIRI-NOTICE.txt).
 - Le test de bout en bout utilise le fichier de référence inclus : 160×160 BGRA où B=G=R=A=x XOR y. L’encodeur écrit en mode alpha avec wrapper SDS. Le test vérifie les pixels avant le damier d’affichage, la mise en cache et la relecture.
-- G00 type 2 : une région, un ou plusieurs rectangles BGRA (ordre de copie, fond transparent). WIPF et HG3 : aperçu de la première image d’un conteneur valide, pas de lecteur animé et pas d’assemblage de plusieurs images. Les autres trames ne sont pas décompressées.
+- G00 type 2 : première région non vide d’un conteneur mono ou multi-région, un ou plusieurs rectangles BGRA (ordre de copie, fond transparent). WIPF et HG3 : aperçu de la première image d’un conteneur valide, pas de lecteur animé et pas d’assemblage de plusieurs images. Les autres trames ne sont pas décompressées.
 - DRG/GGD/DGD : certaines éditions partagent le même flux d’image DRS standard. Aucun contenu chiffré n’est décodé. GAL : un seul calque visible avec alpha séparé facultatif ; aucun décodeur de blocs mélangés.
 
 ## Reproduire les essais TLG6

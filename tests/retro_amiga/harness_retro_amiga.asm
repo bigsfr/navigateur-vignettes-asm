@@ -22,6 +22,7 @@ global DecodeRetroAmigaNative
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc"
 %include "jpeg-perf-v43.inc"
+%include "psp.inc" ; strict raw DEFLATE shared with native decoders
 %include "retro_amiga.inc"
 %else
 section .bss
@@ -36,6 +37,7 @@ global _start
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc"
 %include "jpeg-perf-v43.inc"
+%include "psp.inc" ; strict raw DEFLATE shared with native decoders
 %include "retro_amiga.inc"
 _start:
     mov rax,[rsp]

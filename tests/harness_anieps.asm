@@ -2,6 +2,7 @@
 ; Decodeurs purs, convention Win64 (rcx,rdx,r8,r9) conservee.
 default rel
 section .text
+global DecodeSff77
 global DecodeAniEpsNative
 global IafRleExpand
 %include "decoders.inc"

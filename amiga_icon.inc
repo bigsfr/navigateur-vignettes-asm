@@ -1,5 +1,10 @@
 ; Classic disk object, normal image only; never dereference serialized pointers.
 RADecodeIcon:
+    call RAGlowIcon
+    cmp eax,-1
+    je .classic
+    ret
+.classic:
     mov rcx,[rbp+RA_LEN]
     cmp rcx,98
     jb .fail
@@ -132,3 +137,5 @@ RADecodeIcon:
 align 4
 RAIconP1: dd 0,0xffffffff,0xff000000,0xffff8800
 RAIconP2: dd 0,0xff000000,0xffffffff,0xff3b67a2,0xff7b7b7b,0xffafafaf,0xffaa907c,0xffffa997
+
+%include "amiga_glow.inc"

@@ -75,6 +75,8 @@ _start:
     mov rdx,rbp
     mov r8,[hdr+32]
     lea r9,[info]
+    cmp eax,'s'
+    je .sff77
     cmp eax,'x'
     je .exr76
     cmp eax,'g'
@@ -90,6 +92,9 @@ _start:
     cmp eax,'r'
     je .iafrle
     jmp .fail
+.sff77:
+    call DecodeSff77
+    jmp .result
 .exr76:
     call DecodeExrScan76
     jmp .result

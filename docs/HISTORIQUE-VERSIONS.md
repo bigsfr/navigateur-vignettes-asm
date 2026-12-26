@@ -13,7 +13,32 @@ Les versions ci-dessous décrivent les **sources intégrées**. Une fusion n’e
 | Après V56 | JPEG XL VarDCT et vignettes rapides, molette, cache JXL et zoom, parcours récursif. | [JPEG XL](../RAPPORT-JXL-VARDCT-NATIVE.md) · [Zoom](../RAPPORT-JXL-THUMB-CACHE-ZOOM.md) · [PR #15](https://github.com/bigsfr/navigateur-vignettes-asm/pull/15) |
 | V42–V56 et versions antérieures | JPEG et PNG natifs, AVIF par étapes, formats rétro, XCF, puis JPEG XL. | [Archive historique détaillée](HISTORIQUE-README-V67.md) · [Index des preuves](INDEX.md) |
 
-## V76 : candidat
+## V81 : intégration cumulée V77–V81, validation Windows synthétique
+- Aperçu des icônes AmigaOS 4 ARGB zlib ; [limites](V78-OS4-ARGB.md).
+- HEIF avec item primaire JPEG déclaré, sans décodage HEVC ; [limites](HEIF-JPEG-V81.md).
+- Orientation KTX 2D et BC1 RGB opaque linéaire/sRGB ; [limites](FORMATS-KTX-METADATA-V78.md).
+- 508 extensions uniques ; cache normal 64, JXDC inchangé.
+- [Validation native i5-12400F, 36 passages et limites](V81-WINDOWS-ALDER-LAKE.md).
+
+## V80 : jalon cloud intégré à V81
+- TIFF classique tuiles/plans séparés, grandes ORA/KRA (aperçu ZIP32 sélectif), CDXL AGAConv première image, NewIcons palette multiligne, RGTC BC4/BC5 UNORM/SNORM et DICOM aperçu non diagnostique.
+- 508 extensions uniques, cache normal rendu 63, JXDC inchangé.
+- [Formats et limites](FORMATS-IMAGES.md). Aucun test GUI Windows physique pour V80.
+
+## V79 : jalon cloud intégré à V81
+- PC88/PC98, NewIcons, HAM-E entrelacé et non entrelacé, DDS BC7 modes 0–7, PFM/FL32/FITS ; 508 extensions uniques, cache normal rendu62, JXDC inchangé.
+- [Formats et limites](FORMATS-IMAGES.md). Aucun test GUI Windows physique pour V79.
+
+## V78 : jalon cloud intégré à V81
+- APF Apple IIgs, ORA/KRA : aperçu composite uniquement, plusieurs rasters autonomes FF/AAI/AVS/MTV/OTB/DCX, GlowIcons, sélection de mipmaps KTX/KTX2 non comprimés.
+- 501 extensions uniques ; cache normal rendu 61, JXDC inchangé.
+- [Formats, sous-ensembles et limites](FORMATS-IMAGES.md). Aucun test GUI Windows physique pour V78.
+
+## V77 : jalon cloud intégré à V81
+- TIFF fax MH/T.4/T.6 et SFF première page ; SGX SymbOS 4/16 couleurs, Apple II DHR/SHR/Brooks, Commodore HBM/VBM/AMI/P64, Atari CE1/TG1/COKE ; G00 type 2 multi-région.
+- 499 extensions uniques, cache normal rendu 60, JXDC inchangé. [Formats](FORMATS-IMAGES.md).
+
+## V76 : fusionnée ([PR #27](https://github.com/bigsfr/navigateur-vignettes-asm/pull/27))
 
 - Visual novels TLG6, GAL, DRG/GGD/DGD, G00 tuilé et premières images WIPF/HG3.
 - Amiga ILBM32, PCHG Huffman, DEEP, INFO classique ; Atari ST Dali/CrackArt compressés, Tiny Stuff, STAD.

@@ -75,3 +75,48 @@ Les rapports sont historiques et documentent leur périmètre à la date du test
 
 - [V74 : Alder Lake, 4–12 voies et mesures natives](V74-ALDER-LAKE.md)
 - [V75 : cache sous plafond fixe et comparaison native](V75-CACHE.md)
+
+## V77
+- [Fax](FAX-V77.md)
+- [Apple II](APPLE-II-V77.md)
+- [Commodore](FORMATS-COMMODORE-V77.md)
+- [Atari CE1/TG1/COKE](V77-Atari-Extra.md)
+
+## V78
+- [Apple APF](APPLE-II-V77.md)
+- [ORA/KRA](V77-LayerZIP.md)
+
+- [Rasters autonomes FF/AAI/AVS/MTV](RAPPORT-SIMPLE-RASTER-V78.md)
+- [OTB/DCX](RAPPORT-OTB-DCX-V78.md)
+- [GlowIcons](V78-GlowIcons.md)
+- [KTX mipmaps](FORMATS-KTX-MIPS-V78.md)
+
+- [Bilan d’intégration V78](V78-INTEGRATION.md)
+
+## V79
+- [PC98](PC98-V78.md)
+- [NewIcons](V78-NewIcons.md)
+- [HAM-E non entrelacé](V78-HAME.md) · [HAM-E entrelacé](V78-HAME-Lace.md)
+- [DDS BC7](FORMATS-BC7-V78.md)
+- [PFM/FL32/FITS](RAPPORT-PFM-FL32-FITS-V78.md)
+- [Textures KTX/PVR BC1/2/3/7](FORMATS-BC-CONTAINERS-V78.md)
+
+- [Bilan d'intégration V79](V79-INTEGRATION.md)
+
+## V80
+- [TIFF tuiles et plans séparés](RAPPORT-TIFF-LAYOUT-V78.md)
+- [Grandes ORA/KRA](../RAPPORT-ZIP-SELECTIF.md)
+- [CDXL AGAConv](V78-CDXL-AGAConv.md)
+- [RGTC](FORMATS-RGTC-V78.md)
+- [NewIcons palette multiligne](V78-NewIcons-Multiline.md)
+- [DICOM aperçu non diagnostique](RAPPORT-DICOM-V78.md)
+
+
+- [Bilan d'intégration V80](V80-INTEGRATION.md)
+
+## V81
+- [AmigaOS 4 ARGB](V78-OS4-ARGB.md)
+- [HEIF primaire JPEG](HEIF-JPEG-V81.md)
+- [KTX orientation et métadonnées](FORMATS-KTX-METADATA-V78.md)
+
+- [Validation native Alder Lake V81](V81-WINDOWS-ALDER-LAKE.md)

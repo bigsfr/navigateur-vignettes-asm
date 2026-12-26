@@ -401,6 +401,78 @@ F2Exit:
     leave
     ret
 
+; External validated BC payload (KTX/PVR): no synthetic DDS copy.
+; rcx=payload, rdx=exact level bytes, r8=height<<32|width, r9=info,
+; [rsp+40]=kind 1/2/3/4/5/7/8/9/10 (8/9 signed, 10 opaque BC1). All container parsing and alpha semantics
+; remain in the caller. Reuse exactly the DDS pixel pipeline.
+DecodeBcBlocksNative:
+    push rbp
+    mov rbp,rsp
+    sub rsp,512
+    push rbx
+    push rdi
+    push rsi
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rbp-F2_BUF],rcx
+    mov [rbp-F2_LEN],rdx
+    mov [rbp-F2_INFO],r9
+    mov rbx,rcx
+    mov r13,rdx
+    mov r12,r9
+    test rcx,rcx
+    jz F2Fail0
+    test r9,r9
+    jz F2Fail0
+    mov eax,r8d
+    mov [rbp-F2_W],rax
+    shr r8,32
+    mov [rbp-F2_H],r8
+    mov qword [rbp-F2_FMTID],2
+    mov eax,[rbp+48]
+    mov [rbp-F2_SUBCTX],rax
+    mov qword [rbp-F2_T3],0
+    mov qword [rbp-F2_T28],1 ; straight alpha
+    mov qword [rbp-F2_T27],0 ; unsigned BC4/5
+    cmp eax,10
+    jne .rgtc
+    mov eax,1
+    mov qword [rbp-F2_T28],3 ; BC1 RGB opaque even index3
+    jmp .kind
+.rgtc:
+    cmp eax,8
+    je .signed
+    cmp eax,9
+    jne .kind
+.signed:
+    sub eax,4
+    mov qword [rbp-F2_T27],1
+.kind:
+    mov [rbp-F2_T1],rax
+    mov qword [rbp-F2_T2],16
+    cmp eax,1
+    je .small
+    cmp eax,4
+    jne .large
+.small:
+    mov qword [rbp-F2_T2],8
+    jmp .havekind
+.large:
+    cmp eax,2
+    je .havekind
+    cmp eax,3
+    je .havekind
+    cmp eax,5
+    je .havekind
+    cmp eax,7
+    jne F2Fail
+.havekind:
+    mov rcx,r9
+    call BudgetInit
+    jmp F2DdsBcSetup
+
 ; ================================================================== HDR
 ; T1=Da T2=Db T3=axeA(0=X,1=Y) T4=signeA T5=signeB T6=xyze
 ; T7=run restant (ancien RLE) T8=pixel precedent T9=canal T10=rempli
@@ -885,6 +957,8 @@ F2RgbeZero:
 ; T18..T21 bits. Palette BC locale rbp-368 (4 dwords),
 ; alpha BC rbp-384 (8 o), alpha2 rbp-392 (8 o).
 F2Dds:
+    mov qword [rbp-F2_T27],0 ; unsigned BC4/5
+    mov qword [rbp-F2_T28],0 ; historical DDS BC1 alpha interpretation
     mov qword [rbp-F2_FMTID],2
     mov qword [rbp-F2_SUBCTX],0xF0
     cmp r13,128
@@ -929,6 +1003,10 @@ F2DdsDx10:
     je F2DdsKind4
     cmp eax,83
     je F2DdsKind5
+    cmp eax,81
+    je F2DdsSigned4Dx10
+    cmp eax,84
+    je F2DdsSigned5Dx10
     cmp eax,28                    ; R8G8B8A8
     je F2DdsDx10Rgba
     cmp eax,29
@@ -947,7 +1025,72 @@ F2DdsDx10:
     je F2DdsDx10Rg8
     cmp eax,65                    ; A8
     je F2DdsKind6
-    jmp F2Fail                    ; BC7 98/99, BC6H, SNORM, autres
+    cmp eax,98                    ; BC7 UNORM
+    je F2DdsKind7
+    cmp eax,99                    ; BC7 UNORM SRGB
+    je F2DdsKind7
+    jmp F2Fail                    ; BC6H, autres
+F2DdsSigned4Dx10:
+    call F2DdsValidateSignedDx10
+    jmp F2DdsSigned4
+F2DdsSigned5Dx10:
+    call F2DdsValidateSignedDx10
+    jmp F2DdsSigned5
+; Failure jumps through a helper return address: discard it to preserve
+; F2Exit's fixed-frame stack.
+F2DdsValidateSignedDx10:
+    test dword [rbx+80],4
+    jz .bad
+    cmp dword [rbx+132],3
+    jne .bad
+    cmp dword [rbx+136],0
+    jne .bad
+    cmp dword [rbx+140],1
+    jne .bad
+    cmp dword [rbx+144],4
+    ja .bad
+    jmp .check2d
+.bad:
+    add rsp,8
+    jmp F2Fail
+.check2d:
+    cmp dword [rbx+24],1
+    ja .bad
+    test dword [rbx+112],0x0020fe00
+    jnz .bad
+    ret
+F2DdsSigned4:
+    call F2DdsValidateSignedDx10.check2d
+    mov qword [rbp-F2_T27],1
+    jmp F2DdsKind4
+F2DdsSigned5:
+    call F2DdsValidateSignedDx10.check2d
+    mov qword [rbp-F2_T27],1
+    jmp F2DdsKind5
+F2DdsKind7:
+    ; New BC7 subset only: ordinary 2D single texture. Premultiplied and
+    ; custom alpha modes are refused rather than displayed incorrectly.
+    test dword [rbx+80],4
+    jz F2Fail
+    cmp dword [rbx+132],3
+    jne F2Fail
+    cmp dword [rbx+136],0
+    jne F2Fail
+    cmp dword [rbx+140],1
+    jne F2Fail
+    cmp dword [rbx+24],1
+    ja F2Fail
+    test dword [rbx+112],0x0020fe00
+    jnz F2Fail
+    mov eax,[rbx+144]
+    cmp eax,3
+    ja F2Fail
+    cmp eax,2
+    je F2Fail
+    mov [rbp-F2_T28],rax ; alpha declaration, 0 unknown, 1 straight, 3 opaque
+    mov qword [rbp-F2_T1],7
+    mov qword [rbp-F2_T2],16
+    jmp F2DdsBcSetup
 F2DdsDx10Rgba:
     mov qword [rbp-F2_T10],0x000000FF
     mov qword [rbp-F2_T11],0x0000FF00
@@ -1004,6 +1147,10 @@ F2DdsFourcc:
     je F2DdsKind5
     cmp eax,0x55354342            ; BC5U
     je F2DdsKind5
+    cmp eax,'BC4S'
+    je F2DdsSigned4
+    cmp eax,'BC5S'
+    je F2DdsSigned5
     jmp F2Fail
 F2DdsKind1:
     mov qword [rbp-F2_T1],1
@@ -1381,6 +1528,8 @@ F2DdsBcBlock:
     add rax,[rbp-F2_T3]
     lea rsi,[rbx+rax]             ; bloc source
     mov [rbp-F2_T20],rsi
+    cmp qword [rbp-F2_T1],7
+    je F2DdsBc7Block
     cmp qword [rbp-F2_T1],4
     je F2DdsBc4Block
     cmp qword [rbp-F2_T1],5
@@ -1394,10 +1543,24 @@ F2DdsBcBlock:
     mov edx,1
     call F2BcColorPal
     jmp F2DdsBcPixels
+F2DdsBc7Block:
+    mov rcx,rsi
+    lea rdx,[rbp-504] ; 16 BGRA pixels in unused MNG info region
+    call DecodeBc7Block
+    test eax,eax
+    jnz F2DdsBcPixels
+    ; Reserved mode in any block invalidates the whole thumbnail.
+    call F2SetDetail
+    mov eax,4
+    jmp F2Exit
 F2DdsBc1Block:
     mov rcx,rsi
     xor edx,edx
     call F2BcColorPal
+    cmp qword [rbp-F2_T28],3
+    jne .pixels
+    or dword [rbp-356],0xff000000 ; black index 3 opaque for RGB DXT1
+.pixels:
     jmp F2DdsBcPixels
 F2DdsBc3Block:
     mov rcx,rsi
@@ -1411,16 +1574,16 @@ F2DdsBc3Block:
 F2DdsBc4Block:
     mov rcx,rsi
     lea rdx,[rbp-384]
-    call F2Bc4Vals
+    call F2Bc4PaletteForMode
     jmp F2DdsBcPixels
 F2DdsBc5Block:
     mov rcx,rsi
     lea rdx,[rbp-384]
-    call F2Bc4Vals
+    call F2Bc4PaletteForMode
     mov rsi,[rbp-F2_T20]
     lea rcx,[rsi+8]
     lea rdx,[rbp-392]
-    call F2Bc4Vals
+    call F2Bc4PaletteForMode
 F2DdsBcPixels:
     mov qword [rbp-F2_T21],0      ; i 0..15
 F2DdsBcPx:
@@ -1445,6 +1608,8 @@ F2DdsBcPx:
     add rcx,[rbp-F2_T22]
     lea rdi,[r14+rcx*4]
     mov rsi,[rbp-F2_T20]
+    cmp qword [rbp-F2_T1],7
+    je F2DdsBc7Px
     cmp qword [rbp-F2_T1],4
     je F2DdsBc4Px
     cmp qword [rbp-F2_T1],5
@@ -1493,6 +1658,15 @@ F2DdsBc3Alpha:
     movzx eax,byte [rcx+rax]
     mov [rdi+3],al
     jmp F2DdsBcPxNext
+F2DdsBc7Px:
+    mov rcx,[rbp-F2_T21]
+    mov eax,[rbp+rcx*4-504]
+    cmp qword [rbp-F2_T28],3
+    jne .store
+    or eax,0xff000000
+.store:
+    mov [rdi],eax
+    jmp F2DdsBcPxNext
 F2DdsBc4Px:
     mov rax,[rsi]
     shr rax,16
@@ -1537,6 +1711,11 @@ F2DdsBcBlockNext:
 F2DdsBcRowNext:
     inc qword [rbp-F2_Y]
     jmp F2DdsBcRow
+
+F2Bc4PaletteForMode:
+    cmp qword [rbp-F2_T27],0
+    jne DecodeBc4SignedPalette
+    jmp F2Bc4Vals
 
 ; F2Bc4Vals(rcx=bloc 8 o, rdx=dest 8 octets) : valeurs BC4/alpha BC3
 ; Ecrase rax,rcx,rdx,r8-r11. Preserve le reste.
@@ -3297,3 +3476,8 @@ F2PictPxNext:
 F2PictRowNext:
     inc qword [rbp-F2_Y]
     jmp F2PictRow
+
+%include "bc7_single.inc" ; V78 BC7 modes 4-6
+%include "bc7_partitioned.inc" ; V78 BC7 modes 0-3 and 7
+
+%include "bc4_signed.inc" ; V78 signed normalized BC4/5
