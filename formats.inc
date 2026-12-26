@@ -1,6 +1,6 @@
 ; Table des formats IMAGE uniquement : extension, route (lettre historique,
 ; le dispatch reel se fait par signature dans main.asm/decoders*.inc).
-; 343 formats image distincts, 430 extensions reconnues (revue secu :
+; 441 extensions reconnues (inventaire, non nombre de decodeurs) (revue secu :
 ; .scr retire, voir ci-dessous ; v53 : .nc retire, G-code CNC pas une
 ; image, NetCDF reste reconnu via .cdf). Reconnu != decode : les formats sans
 ; decodeur maison donnent un placeholder raison=7 (voir README).
@@ -9,6 +9,18 @@
 ; (.scr/.exe/.bat/... liste complete dans securite.inc) : le double-clic
 ; ouvre le fichier via ShellExecute, un .scr Windows est un executable.
 fmtTable:
+    ; AliceSoft visual novel standalone image codecs
+    db "qnt",0,"S"
+    db "pms",0,"S"
+    db "gga",0,"S"
+    db "ggs",0,"S"
+    db "vrs",0,"S"
+    db "pdt",0,"S"
+    db "rc8",0,"S"
+    db "tlg",0,"S"
+    db "tlg5",0,"S"
+    db "hg2",0,"S"
+    db "hg3",0,"S"
     ; Photo / web / general - JPEG
     db "jpg",0
     db "G"

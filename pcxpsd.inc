@@ -868,12 +868,18 @@ PcxPsdHuffBuild:
 ; -88 hlit, -96 hdist, -104 hclen, -112 i, -120 symbole, -128 longueur,
 ; -136 distance, -144 dernier budget dst, -152 tmp, -160 longueur code,
 ; -168 info
+PcxPsdInflateStrict:
+    mov r10d,1
+    jmp PcxPsdInflateCommon
 PcxPsdInflate:
+    xor r10d,r10d
+PcxPsdInflateCommon:
     push rbp
     mov rbp,rsp
     sub rsp,256
     push rdi
     push rsi
+    mov [rbp-184],r10d           ; strict stream consumption (QNT only)
     mov [rbp-8],rcx
     mov [rbp-16],rdx
     mov [rbp-24],r8
@@ -1244,6 +1250,12 @@ PcxPsdInflate:
     mov rax,[rbp-72]
     cmp rax,[rbp-32]
     jne .fail                     ; sortie incomplete/surplus
+    cmp dword [rbp-184],0
+    je .legacyend
+    mov rax,[rbp-48]
+    cmp rax,[rbp-16]
+    jne .fail
+.legacyend:
     mov rcx,[rbp-168]
     mov rdx,[rbp-72]
     sub rdx,[rbp-144]
