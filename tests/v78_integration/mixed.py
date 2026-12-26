@@ -1,0 +1,56 @@
+"""Small/moderate synthetic cross-lot concurrency test (not performance benchmark)."""
+from pathlib import Path
+import tempfile,subprocess as S,os,sys,random
+from PIL import Image
+ROOT=Path(__file__).resolve().parents[2]
+for p in ['tests','tests/vn','tests/fax77','tests/texture78']:
+ sys.path.insert(0,str(ROOT/p))
+import test_apple_apf as apf
+import test_layerzip as layer
+import test_symbos_sgx as sgx
+import test_atari77_extra as atari
+from test_g00 import tiled
+from test_fax import fixture as fax
+from sff import sff
+from mips import ktx1,ktx2,levels
+from test_otbdcx78 import otb,dcx
+from test_amiga_glow import fixture as glow
+import struct
+def fixtures(d):
+ def add(name,data): (d/name).write_bytes(data)
+ for i,(h,w) in enumerate([(31,320),(200,320)]):add(f'a{i}.apf',apf.make(h)[0])
+ for ext,m in [('ora','image/openraster'),('kra','application/x-krita')]:add('alpha.'+ext,layer.fixture(m,160,160)[0])
+ for k,w,h in [(0,19,17),(2,31,17)]:add(f'c{k}.sgx',sgx.part(k,w,h,4)[0])
+ for i,(ext,ctx,data,w,h,ref) in enumerate(atari.fixtures()):add(f'at{i}.{ext}',data)
+ add('regions.g00',tiled(160,160,4)[0])
+ add('sff.sff',sff(160,160,'stripe',True)[0])
+ for i,(c,t) in enumerate([('tiff_ccitt',0),('group3',5),('group4',0)]):add(f'fax{i}.tif',fax(160,160,'lines',c,t,2)[0])
+ rng=random.Random(78)
+ add('commodore.hbm',b'\0\x20'+rng.randbytes(8000))
+ add('apple.dhr',rng.randbytes(16384))
+ add('apple.sh3',rng.randbytes(38400))
+ shr=bytearray(rng.randbytes(32768));shr[32000:32200]=bytes(i%16 for i in range(200));add('apple.shr',shr)
+ add('image.otb',otb(63,47,True)[0]);add('multi.dcx',dcx(160,160,2)[0])
+ add('glow.info',glow(48,48,8,1,1,True)[0])
+ add('raw.ff',b'farbfeld'+struct.pack('>II',160,160)+rng.randbytes(8*160*160))
+ add('raw.aai',struct.pack('<II',160,160)+rng.randbytes(4*160*160))
+ im=levels(512,256,5);add('mip.ktx',ktx1(im,'RGBA'));add('mip.ktx2',ktx2(im,'RGBA'))
+ # Bounded contemporary files; several larger images require distinct lane buffers.
+ for i in range(12):
+  w,h=1024,768
+  b=bytes((p//3+p%7+i)%251 for p in range(w*h*3))
+  im=Image.frombytes('RGB',(w,h),b);ext=['jpg','png','tif'][i%3]
+  im.save(d/f'modern{i}.{ext}',**({'compression':'tiff_adobe_deflate'} if ext=='tif' else {}))
+with tempfile.TemporaryDirectory() as td:
+ d=Path(td);o=d/'probe.o';cc=d/'probe-c.o'
+ S.run([os.environ.get('NASM','nasm'),'-f','elf64','-I',str(ROOT)+'/',str(ROOT/'tests/profile/probe.asm'),'-o',str(o)],cwd=ROOT,check=True)
+ S.run(['cc','-O2','-pthread','-c',str(ROOT/'tests/v76_integration/memory.c'),'-o',str(cc)],check=True)
+ defs={l.split()[-1] for l in S.check_output(['nm','--defined-only',str(cc)],text=True).splitlines() if l.strip()}
+ und={l.split()[-1] for l in S.check_output(['nm','-u',str(o)],text=True).splitlines() if l.strip()}
+ (d/'s.c').write_text('#include <stdlib.h>\n#include <stdint.h>\n'+'\n'.join(f'__attribute__((ms_abi)) uintptr_t {n}(void){{abort();}}' for n in sorted(und-defs)))
+ S.run(['cc','-O2','-pthread','-no-pie',str(cc),str(d/'s.c'),str(o),'-o',str(d/'run')],check=True)
+ f=d/'images';f.mkdir();fixtures(f)
+ paths=sorted(f.iterdir())
+ for w in [4,6,12]:
+  cache=d/f'cache-{w}';cache.mkdir()
+  S.run([str(d/'run'),str(cache),str(w),*map(str,paths)],cwd=d,env=dict(os.environ,NAV_PROFILE='0'),check=True,timeout=240)

@@ -240,11 +240,11 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v76"
+%define APP_VERSION "v81"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
-%define RENDER_VERSION 59 ; V76 extended decoder coverage and DDS alpha correction; normal only
+%define RENDER_VERSION 64 ; V81 OS4 ARGB, HEIF JPEG, KTX orientation/BC1 RGB; normal cache only
 ; REGLE CACHE (revue secu, a appliquer a chaque changement) :
 ; bumper RENDER_VERSION des qu'un changement modifie les PIXELS
 ; produits pour un meme fichier (correction/ajout de decodeur,
@@ -411,7 +411,7 @@ default rel
 %define CACHE_RAM_MAX 268435456
 %define CACHE_DISK_MAX 536870912
 
-extern GetModuleHandleA, ExitProcess, CreateFileA, ReadFile, WriteFile, SetFilePointerEx
+extern GetModuleHandleA, ExitProcess, CreateFileA, ReadFile, WriteFile, SetFilePointerEx, GetFileTime
 extern GetEnvironmentVariableA, GetProcAddress, GetCurrentProcess, GetGuiResources
 extern CloseHandle, FindFirstFileA, FindNextFileA, FindClose
 extern lstrlenA, lstrcpyA, lstrcatA, lstrcmpiA, lstrcpynA
@@ -6110,6 +6110,8 @@ DecodeViaDecoder:
     je .nodecoder7
     cmp qword [rbp-32],'2'      ; v46 JP2 variante non supportee -> raison 7
     je .nodecoder7
+    cmp qword [rbp-32],'H'      ; HEIF JPEG primary item
+    je .nodecoder7
     cmp qword [rbp-32],'A'      ; v48 AVIF hors sous-ensemble -> raison 7
     je .nodecoder7
     cmp qword [rbp-32],'R'      ; v51 retro variante non supportee -> raison 7
@@ -6187,6 +6189,10 @@ DecodeViaDecoder:
     mov rcx,[rbp-24]
     mov dword [rcx+E_ALPHA],0
     mov eax,[rbp-32]
+    cmp eax,'U'                 ; standalone straight-alpha raw raster
+    je .semanticalpha
+    cmp eax,'u'                 ; floating-point straight-alpha raster
+    je .semanticalpha
     cmp eax,'V'
     je .semanticalpha
     cmp eax,'P'
@@ -6211,7 +6217,7 @@ DecodeViaDecoder:
     je .semanticalpha
     cmp eax,'v'
     je .semanticalpha
-    ; DDS DX10 straight-alpha BGRA8 variants only. DX10 alpha mode at
+    ; DDS DX10 straight-alpha BGRA8 and BC7 variants. DX10 alpha mode at
     ; offset 144 = 1 (straight); never mix unknown/premultiplied modes.
     cmp eax,'1'
     jne .notdx10alpha
@@ -6228,9 +6234,20 @@ DecodeViaDecoder:
     je .semanticalpha
     cmp dword [rdx+128],91
     je .semanticalpha
+    cmp dword [rdx+128],98
+    je .semanticalpha
+    cmp dword [rdx+128],99
+    je .semanticalpha
 .notdx10alpha:
     cmp eax,'t'
     je .semanticalpha
+    cmp eax,'X'
+    jne .no_tiff_layout_alpha78
+    mov edx,[rbp-288+64]
+    and edx,0xffff0000
+    cmp edx,0x00790000          ; tiled/planar TIFF straight extra sample
+    je .semanticalpha
+.no_tiff_layout_alpha78:
     ; Route R is shared: only the ILBM decoder (context 1) proves alpha.
     cmp eax,'R'
     jne .alphaknown
@@ -6454,6 +6471,8 @@ IsSvgExt:
 
 
 ; v42 listes extensions formats1/2 + JP2/JXL (chaines zero, double zero final)
+szExtOtb78 db "otb",0,0
+szExtDcx78 db "dcx",0,0
 szExtSvgzOnly db "svgz",0,0
 szExtFormats db "pbm",0,"pgm",0,"ppm",0,"pam",0,"pnm",0,"xbm",0,"xpm",0
     db "picon",0,"wbmp",0,"ras",0,"sgi",0,"rgb",0,"xwd",0
@@ -6465,6 +6484,9 @@ szExtVnRct db "rct",0,0
 szExtVnCrx db "crx",0,0
 szExtVnLgf db "lgf",0,0
 szExtVnVsp db "vsp",0,0
+szExtPfm78 db "pfm",0,0
+szExtFl3278 db "fl32",0,0
+szExtFits78 db "fits",0,"fit",0,"fts",0,0
 szExtVnGalPlain db "gal",0,0
 szExtVnDrsPlain db "drg",0,"ggd",0,"dgd",0,0
 szExtVnWip db "wip",0,"wi0",0,"msk",0,0
@@ -6473,27 +6495,35 @@ szExtVn db "qnt",0,"pms",0,0
 szExtVnHg db "hg2",0,"hg3",0,0
 szExtVnTlg db "tlg",0,"tlg5",0,"tlg6",0,0
 szExtVnMore db "gga",0,"ggs",0,"vrs",0,"pdt",0,"rc8",0,0
+szExtDicom78 db "dcm",0,"dicom",0,"dic",0,0
 szExtJxl db "jxl",0,0
 szExtSai1 db "sai",0,0
 szExtSai2 db "sai2",0,0
 szExtGrp db "grp",0,0
+szExtLayerZip db "ora",0,"kra",0,0
 ; v51 retro : listes par groupe de decodeurs maison
 szExtIlbmAliases db "ham6",0,"ham8",0,"256",0,0
+szExtCommodore77 db "p64",0,"hbm",0,"hir",0,"hpi",0,"fgs",0,"ami",0,"vbm",0,"bm",0,0
 szExtRetroAmiga db "iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
     db "info",0,"deep",0,"rgb8",0,"rgbn",0,"cdxl",0,"anim",0,0
 szExtStad db "pac",0,0
-szExtRetroAtari db "pi1",0,"pi2",0,"pi3",0,"pc1",0,"pc2",0,"pc3",0
+szExtRetroAtari db "ce1",0,"tg1",0,"coke",0,"pi1",0,"pi2",0,"pi3",0,"pc1",0,"pc2",0,"pc3",0
     db "neo",0,"spc",0,"sps",0,"koa",0,"kla",0,"dd",0,"ddl",0,"aas",0
     db "spu",0,"ximg",0,"doo",0,"sd0",0,"sd1",0,"sd2",0,"ca1",0,"ca2",0,"ca3",0
     db "lpk",0,"mpk",0,"hpk",0
     db "tn4",0,"tn5",0,"tn6",0
     db "tny",0,"tn1",0,"tn2",0,"tn3",0
     db "fli",0,"flc",0,"macp",0,"mpnt",0,"img",0,0
-szExtRetroMisc db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"cpc",0
+szExtSgxOnly db "sgx",0,0
+szExtFarbfeld78 db "ff",0,"farbfeld",0,0
+szExtAai78 db "aai",0,0
+szExtAvs78 db "avs",0,0
+szExtMtv78 db "mtv",0,0
+szExtRetroMisc db "arv",0,"kty",0,"kt4",0,"ebd",0,"nl3",0,"mki",0,"sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"sgx",0,"cpc",0,"apf",0,"dhr",0,"dhgr",0,"3200",0,"sh3",0
     db "hgr",0,"shr",0,"mag",0,"chr",0,"gbt",0,"xga",0,0
 szExtPngOnly db "png",0,0
 szExtBmpOnly db "bmp",0,0
-szExtRetroAll db "ham6",0,"ham8",0,"256",0,"iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
+szExtRetroAll db "arv",0,"kty",0,"kt4",0,"ebd",0,"nl3",0,"mki",0,"ce1",0,"tg1",0,"coke",0,"p64",0,"hbm",0,"hir",0,"hpi",0,"fgs",0,"ami",0,"vbm",0,"bm",0,"ham6",0,"ham8",0,"256",0,"iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
     db "info",0,"deep",0,"rgb8",0,"rgbn",0,"cdxl",0,"anim",0,"pi1",0,"pi2",0,"pi3",0
     db "pc1",0,"pc2",0,"pc3",0,"neo",0,"spc",0,"sps",0,"koa",0,"kla",0
     db "dd",0,"ddl",0,"aas",0,"fli",0,"flc",0,"macp",0,"mpnt",0,"img",0
@@ -6501,7 +6531,7 @@ szExtRetroAll db "ham6",0,"ham8",0,"256",0,"iff",0,"ilbm",0,"lbm",0,"ham",0,"sha
     db "lpk",0,"mpk",0,"hpk",0
     db "tn4",0,"tn5",0,"tn6",0
     db "tny",0,"tn1",0,"tn2",0,"tn3",0
-    db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"cpc",0,"hgr",0,"shr",0
+    db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"sgx",0,"cpc",0,"apf",0,"dhr",0,"dhgr",0,"3200",0,"sh3",0,"hgr",0,"shr",0
     db "mag",0,"chr",0,"gbt",0,"xga",0,0
 
 ; IsExtIn(rcx=entree, rdx=liste) -> eax 1/0 (extension minuscules)
@@ -6702,6 +6732,7 @@ FileBufEnsure:
 ; OpenHeadReuse(rcx=entree, rdx=maxHead, r8=ptr handle, r9=ptr taille,
 ;               [rsp+32]=ptr octets tete) -> rax buffer ou 0
 ; Une seule ouverture : tete lue, reste lisible ensuite par ReadRestReuse.
+; Exception >64MiB ORA/KRA: rax=1 (pas un pointeur), handle/taille transmis.
 OpenHeadReuse:
     push rbp
     mov rbp,rsp
@@ -6722,12 +6753,25 @@ OpenHeadReuse:
 .profile_io_started:
 %endif
 
+    ; Avoid sequential read-ahead for selective layered archives.
+    mov qword [rbp-96],0x08000000
+    mov rcx,[rbp-8]
+    cmp qword [rcx+E_SIZE],67108864
+    jbe .openflags
+    lea rdx,[szExtLayerZip]
+    call IsExtIn
+    test eax,eax
+    jz .openflags
+    mov qword [rbp-96],0x10000000 ; FILE_FLAG_RANDOM_ACCESS
+.openflags:
+    mov rcx,[rbp-8]
     lea rcx,[rcx+E_PATH]
     mov edx,GENERIC_READ
     mov r8d,FILE_SHARE_READ
     xor r9d,r9d
     mov qword [rsp+32],OPEN_EXISTING
-    mov qword [rsp+40],0x08000000
+    mov rax,[rbp-96]
+    mov [rsp+40],rax
     mov qword [rsp+48],0
     call CreateFileA
     cmp rax,INVALID_HANDLE_VALUE
@@ -6747,7 +6791,7 @@ OpenHeadReuse:
     cmp qword [rbp-56],0
     je .closefail
     cmp qword [rbp-56],67108864
-    ja .closefail
+    ja .layerlarge
     mov rcx,[rbp-8]
     mov rdx,[rbp-56]
     call FileBufEnsure
@@ -6783,6 +6827,24 @@ OpenHeadReuse:
     mov rcx,[rbp-24]
     mov [rcx],rax
     mov rax,[rbp-64]
+    jmp .profile_io_return
+.layerlarge:
+    ; Sentinel 1 means unopened payload, large ORA/KRA only. The caller
+    ; receives this SAME read-only handle and actual file size.
+    mov rcx,[rbp-8]
+    lea rdx,[szExtLayerZip]
+    call IsExtIn
+    test eax,eax
+    jz .closefail
+    mov rcx,[rbp-40]
+    mov qword [rcx],0
+    mov rcx,[rbp-32]
+    mov rax,[rbp-56]
+    mov [rcx],rax
+    mov rcx,[rbp-24]
+    mov rax,[rbp-48]
+    mov [rcx],rax
+    mov eax,1
     jmp .profile_io_return
 .closefail:
     mov rcx,[rbp-8]
@@ -6898,6 +6960,13 @@ DecodeJpegEntry:
     call OpenHeadReuse
     test rax,rax
     jz .fail
+    cmp rax,1
+    jne .normalhead
+    ; A selective handle is not an allocated header; never dereference.
+    mov rcx,[rbp-88]
+    call CloseHandle
+    jmp .fail
+.normalhead:
     mov [rbp-16],rax
     cmp qword [rbp-24],8
     jb .sigfail
@@ -7007,6 +7076,8 @@ DecodeJpegEntry:
     mov rax,[rbp-16]
     cmp dword [rax+8],'mif1'
     je .avifwhole
+    cmp dword [rax+8],'jpeg'
+    je .avifwhole
     cmp dword [rax+8],'miaf'
     je .avifwhole
     cmp dword [rax+8],'msf1'
@@ -7038,12 +7109,15 @@ DecodeJpegEntry:
     leave
     ret
 .ftypother:
-    mov rcx,[rbp-8]
-    mov dword [rcx+348],7
-    mov rax,[rbp-16]
-    mov eax,[rax]
-    mov [rcx+364],eax
-    jmp .fail
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-72]
+    mov r8,[rbp-8]
+    mov r9d,'H'
+    lea rax,[DecodeHeifJpeg81]
+    mov [rsp+32],rax
+    call DecodeViaDecoder
+    leave
+    ret
 .webpnodecoder:
     ; RIFF/WEBP sans en-tete chunk lisible : detail 27 chunk inconnu
     mov rcx,[rbp-8]
@@ -7236,9 +7310,55 @@ DecodeNativeAll:
     call OpenHeadReuse
     test rax,rax
     jz .fail
+    cmp rax,1
+    je .layerlarge
     mov [rbp-16],rax
+    ; These exact layouts dispatch by extension, including 7-byte MTV.
+    mov rcx,[rbp-8]
+    lea rdx,[szExtFarbfeld78]
+    call IsExtIn
+    test eax,eax
+    jnz .ff78
+    mov rcx,[rbp-8]
+    lea rdx,[szExtAai78]
+    call IsExtIn
+    test eax,eax
+    jnz .aai78
+    mov rcx,[rbp-8]
+    lea rdx,[szExtAvs78]
+    call IsExtIn
+    test eax,eax
+    jnz .avs78
+    mov rcx,[rbp-8]
+    lea rdx,[szExtMtv78]
+    call IsExtIn
+    test eax,eax
+    jnz .mtv78
     cmp qword [rbp-24],8
-    jb .closefail
+    jae .normal_head
+    mov rcx,[rbp-8]
+    lea rdx,[szExtSgxOnly]
+    call IsExtIn
+    test eax,eax
+    jnz .retromisc
+    mov rcx,[rbp-8]
+    lea rdx,[szExtOtb78]
+    call IsExtIn
+    test eax,eax
+    jnz .otb78
+    jmp .closefail
+.normal_head:
+    mov rcx,[rbp-8]
+    lea rdx,[szExtOtb78]
+    call IsExtIn
+    test eax,eax
+    jnz .otb78
+    mov rcx,[rbp-8]
+    lea rdx,[szExtDcx78]
+    call IsExtIn
+    test eax,eax
+    jnz .dcx78
+
     mov rcx,[rbp-8]
     lea rdx,[szExtIlbmAliases]
     call IsExtIn
@@ -7253,6 +7373,36 @@ DecodeNativeAll:
     jne .sigunk
     jmp .retroamiga
 .not_ilbm_alias:
+    mov rcx,[rbp-8]
+    lea rdx,[szExtPfm78]
+    call IsExtIn
+    test eax,eax
+    jnz .pfm78
+    mov rcx,[rbp-8]
+    lea rdx,[szExtFl3278]
+    call IsExtIn
+    test eax,eax
+    jnz .fl3278
+    mov rcx,[rbp-8]
+    lea rdx,[szExtFits78]
+    call IsExtIn
+    test eax,eax
+    jnz .fits78
+    mov rax,[rbp-16]
+    mov eax,[rax]
+    and eax,0xffffff
+    cmp eax,0xcb4d42
+    je .commodore77
+    mov rcx,[rbp-8]
+    lea rdx,[szExtCommodore77]
+    call IsExtIn
+    test eax,eax
+    jnz .commodore77
+    mov rcx,[rbp-8]
+    lea rdx,[szExtDicom78]
+    call IsExtIn
+    test eax,eax
+    jnz .dicom78
     mov rcx,[rbp-8]
     lea rdx,[szExtVnLfg]
     call IsExtIn
@@ -7341,6 +7491,8 @@ DecodeNativeAll:
     je .gif
     ; ANI/ICO/CUR/EPS-DOS/TIFF natifs maison (anieps.inc) par signature,
     ; avant le scan SVG (tetes binaires). Voie 'I' icone/ANI, 'X' EPS/TIFF.
+    cmp dword [rax],0x66666653   ; CAPI SFF
+    je .nativesff77
     cmp dword [rax],20000630
     je .nativeexr76
     cmp dword [rax],0xC6D3D0C5    ; EPS DOS C5 D0 D3 C6
@@ -7374,6 +7526,11 @@ DecodeNativeAll:
     mov qword [rbp-40],'X'
     jmp .whole
 .v41sig:
+    mov rcx,[rbp-8]
+    lea rdx,[szExtLayerZip]
+    call IsExtIn
+    test eax,eax
+    jnz .layerzip
     mov rcx,[rbp-8]
     lea rdx,[szExtVn]
     call IsExtIn
@@ -7425,6 +7582,55 @@ DecodeNativeAll:
     lea rax,[DecodePcxNative]
     mov [rbp-32],rax
     mov qword [rbp-40],'C'
+    jmp .whole
+.layerlarge:
+%ifdef PROFILE_BUILD
+    mov qword [rbp-56],0
+    cmp dword [profileEnabled],0
+    je .layerio_started
+    call NowUs
+    mov [rbp-56],rax
+.layerio_started:
+%endif
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-88]
+    mov r8,[rbp-48]
+    call LayerZipLarge
+%ifdef PROFILE_BUILD
+    mov [rbp-64],rdx
+    cmp qword [rbp-56],0
+    je .layerio_done
+    mov r9,rax
+    mov rcx,[rbp-8]
+    xor edx,edx
+    mov r8,[rbp-56]
+    call ProfileEnd
+.layerio_done:
+    mov rdx,[rbp-64]
+%endif
+    test rax,rax
+    jz .layerlargefail
+    mov rcx,rax
+    mov r8,[rbp-8]
+    mov r9d,'P'
+    lea rax,[DecodePngNative]
+    mov [rsp+32],rax
+    call DecodeViaDecoder
+    mov [rbp-16],rax
+    mov rcx,[rbp-88]
+    call CloseHandle
+    mov rax,[rbp-16]
+    leave
+    ret
+.layerlargefail:
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7
+    mov dword [rcx+368],95
+    jmp .closefail
+.layerzip:
+    lea rax,[DecodeLayerZipNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'P'
     jmp .whole
 .psdd:
     lea rax,[DecodePsdNative]
@@ -7561,13 +7767,38 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'X'
     jmp .whole
+.nativesff77:
+    lea rax,[DecodeSff77]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'f'
+    jmp .whole
 .nativeexr76:
     lea rax,[DecodeExrScan76]
     mov [rbp-32],rax
     mov qword [rbp-40],'E'
     jmp .whole
+.ff78:
+    lea rax,[DecodeFarbfeld78]
+    jmp .simple78
+.aai78:
+    lea rax,[DecodeAai78]
+    jmp .simple78
+.avs78:
+    lea rax,[DecodeAvs78]
+    jmp .simple78
+.mtv78:
+    lea rax,[DecodeMtv78]
+.simple78:
+    mov [rbp-32],rax
+    mov qword [rbp-40],'U'
+    jmp .whole
 .retroamiga:
     lea rax,[DecodeRetroAmigaNative]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'R'
+    jmp .whole
+.commodore77:
+    lea rax,[DecodeCommodore77]
     mov [rbp-32],rax
     mov qword [rbp-40],'R'
     jmp .whole
@@ -7581,10 +7812,31 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'R'
     jmp .whole
+.otb78:
+    lea rax,[DecodeOtb78]
+    jmp .container78
+.dcx78:
+    lea rax,[DecodeDcx78]
+.container78:
+    mov [rbp-32],rax
+    mov qword [rbp-40],'R'
+    jmp .whole
 .vnlfg:
     lea rax,[DecodeVnLfgNative]
     mov [rbp-32],rax
     mov qword [rbp-40],'v'
+    jmp .whole
+.pfm78:
+    lea rax,[DecodePfm78]
+    jmp .float78
+.fl3278:
+    lea rax,[DecodeFl3278]
+    jmp .float78
+.fits78:
+    lea rax,[DecodeFits78]
+.float78:
+    mov [rbp-32],rax
+    mov qword [rbp-40],'u'
     jmp .whole
 .vnwcg:
     lea rax,[DecodeVnWcgNative]
@@ -7640,6 +7892,11 @@ DecodeNativeAll:
     lea rax,[DecodeVnTlgNative]
     mov [rbp-32],rax
     mov qword [rbp-40],'v'
+    jmp .whole
+.dicom78:
+    lea rax,[DecodeDicom78]
+    mov [rbp-32],rax
+    mov qword [rbp-40],'R'
     jmp .whole
 .vnmore:
     lea rax,[DecodeVnMoreNative]
@@ -7754,6 +8011,8 @@ DecodeNativeAll:
     mov rax,[rbp-16]
     cmp dword [rax+8],'mif1'
     je .avifwhole2
+    cmp dword [rax+8],'jpeg'
+    je .avifwhole2
     cmp dword [rax+8],'miaf'
     je .avifwhole2
     cmp dword [rax+8],'msf1'
@@ -7784,12 +8043,15 @@ DecodeNativeAll:
     leave
     ret
 .ftypother2:
-    mov rcx,[rbp-8]
-    mov dword [rcx+348],7
-    mov rax,[rbp-16]
-    mov eax,[rax]
-    mov [rcx+364],eax
-    jmp .fail
+    mov rcx,[rbp-16]
+    mov rdx,[rbp-48]
+    mov r8,[rbp-8]
+    mov r9d,'H'
+    lea rax,[DecodeHeifJpeg81]
+    mov [rsp+32],rax
+    call DecodeViaDecoder
+    leave
+    ret
 .webpnodecoder2:
     mov rcx,[rbp-8]
     mov dword [rcx+368],27
@@ -7941,22 +8203,29 @@ DecodeNativeAll:
 %include "modern_texture.inc"
 %include "formats2.inc" ; v42 HDR/DDS/PCD/PES/MNG/PICT maison
 %include "retro_amiga.inc" ; v51 Amiga IFF ILBM/HAM/EHB/ACBM/RGB8/RGBN/ANIM/CDXL detail73
+%include "commodore77.inc"
 %include "retro_atari_c64.inc" ; v51 Atari DEGAS/NEO/Spectrum512 C64 Koala/Doodle/AAS FLI/FLC MacPaint GEM detail74
 %include "retro_misc.inc" ; v51 MSX CPC Apple HGR/SHR MAG CHR GB XGA ZX-contenu detail75 ; v42 HDR/DDS/PCD/PES/MNG/PICT maison
+%include "otbdcx78.inc"
 %include "jp2.inc" ; v46 decodeur JP2/J2K maison (voie 2, detail 70)
 %include "jxl_container.inc" ; v56 conteneur JXL nu/jxlc/jxlp (struct 1152)
 %include "jxl_modular.inc" ; v56 decodeur JXL Modular (codestream nu -> BGRA)
 %include "jxl_vardct_native.inc" ; bounded VarDCT SDR candidate
 %include "jxl.inc" ; wrapper DecodeJxlNative voie L detail 71
+%include "floatfits78.inc"
 %include "webp.inc" ; v25 decodeur WebP lossless VP8L maison
 %include "vp8.inc" ; v35 decodeur WebP lossy VP8 intra maison
+%include "heif_jpeg_v81.inc"
 %include "avif.inc" ; v26 AVIF phase1 : conteneur ISOBMFF + OBU AV1 maison
 %include "avif2.inc" ; v47/v48 AVIF socle : entropie CDF + intra DC/V/H/PAETH (bords/egalite spec corriges v48) + YUV->BGRA + porte couverture
 %include "av1_tables.inc" ; v48 tables normatives AV1 generees (CDF par defaut, scans, quant ; provenance en-tete, RAPPORT-AVIF-V48.md)
+%include "dicom78.inc"
 %include "avif3.inc" ; v48 decodeur tuile AV1 intra maison (5973 lignes, MAE=0 sous-ensemble prouve, refus propre hors sous-ensemble)
 %include "svgz.inc"
 %include "svg.inc" ; v29 decodeur SVG maison (formes/path/transforms, AA 4x4)
 %include "dragdrop.inc" ; v38 drag and drop OLE source CF_HDROP
+%include "layerzip.inc"
+%include "layerzip_large.inc"
 %include "xcf.inc" ; v52 decodeur GIMP XCF maison (voie G, detail 76)
 %include "sai1.inc" ; v53 SAI1 thumbnail detail77
 %include "sai2grp.inc" ; v53 SAI2 jssf detail78 + GRP SZDD detail79

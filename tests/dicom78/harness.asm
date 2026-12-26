@@ -1,0 +1,9 @@
+BITS 64
+default rel
+global DecodeDicom78
+section .text
+%include "decoders.inc"
+%include "jpeg-perf-v42.inc"
+%include "jpeg-perf-v43.inc"
+%include "retro_misc.inc"
+%include "dicom78.inc"

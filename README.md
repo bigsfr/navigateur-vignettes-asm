@@ -23,5 +23,6 @@ Application native Win32/GDI écrite en assembleur NASM x64, compatible Haswell 
 
 - [Formats d’images et formats de visual novels](docs/FORMATS-IMAGES.md)
 - [Configuration des voies de décodage et mesures Alder Lake](docs/V74-ALDER-LAKE.md) · [Cache asynchrone](docs/V75-CACHE.md)
+- [Validation native sur Alder Lake](docs/V81-WINDOWS-ALDER-LAKE.md)
 - [Historique des versions](docs/HISTORIQUE-VERSIONS.md)
 - [Index des rapports techniques](docs/INDEX.md) · [Sources principales](main.asm) · [Licence MIT](LICENSE)

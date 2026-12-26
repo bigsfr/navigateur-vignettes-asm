@@ -29,12 +29,19 @@ global DecodeRetroMsxSc7Native
 global DecodeRetroMsxSc8Native
 global DecodeRetroMsxGe5Native
 global DecodeRetroCpcNative
+global DecodeAppleApf
+global DecodeAppleDhr77
 global DecodeRetroAppleHgrNative
 global DecodeRetroAppleShrNative
+global DecodePc98Arv78
+global DecodePc88Kitty78
+global DecodePc98Ebd78
+global DecodePc98Nl378
 global DecodeRetroMagNative
 global DecodeRetroNesChrNative
 global DecodeRetroGbTilesNative
 global DecodeRetroFalconXgaNative
+global DecodeSymbosGraphic
 global DecodeRetroZxScreenNative
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc" ; dependance decoders.inc
@@ -132,8 +139,20 @@ _start:
     je .m6
     cmp eax,'7'
     je .m7
+    cmp eax,'f'
+    je .mf
+    cmp eax,'e'
+    je .me
     cmp eax,'8'
     je .m8
+    cmp eax,'i'
+    je .marv
+    cmp eax,'h'
+    je .mkty
+    cmp eax,'j'
+    je .mebd
+    cmp eax,'g'
+    je .mnl
     cmp eax,'9'
     je .m9
     cmp eax,'a'
@@ -142,6 +161,8 @@ _start:
     je .mb
     cmp eax,'c'
     je .mc
+    cmp eax,'s'
+    je .msgx
     cmp eax,'d'
     je .md
     jmp .fail
@@ -166,8 +187,26 @@ _start:
 .m7:
     call DecodeRetroAppleHgrNative
     jmp .result
+.mf:
+    call DecodeAppleApf
+    jmp .result
+.me:
+    call DecodeAppleDhr77
+    jmp .result
 .m8:
     call DecodeRetroAppleShrNative
+    jmp .result
+.marv:
+    call DecodePc98Arv78
+    jmp .result
+.mkty:
+    call DecodePc88Kitty78
+    jmp .result
+.mebd:
+    call DecodePc98Ebd78
+    jmp .result
+.mnl:
+    call DecodePc98Nl378
     jmp .result
 .m9:
     call DecodeRetroMagNative
@@ -180,6 +219,9 @@ _start:
     jmp .result
 .mc:
     call DecodeRetroFalconXgaNative
+    jmp .result
+.msgx:
+    call DecodeSymbosGraphic
     jmp .result
 .md:
     call DecodeRetroZxScreenNative

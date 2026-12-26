@@ -1,0 +1,10 @@
+BITS 64
+default rel
+global DecodeOtb78,DecodeDcx78
+section .text
+%include "decoders.inc"
+%include "jpeg-perf-v42.inc"
+%include "jpeg-perf-v43.inc"
+%include "pcxpsd.inc"
+%include "retro_misc.inc"
+%include "otbdcx78.inc"

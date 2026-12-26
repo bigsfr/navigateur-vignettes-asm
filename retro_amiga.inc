@@ -799,6 +799,9 @@ DecodeRetroAmigaNative:
     test eax,eax
     jz .fail
 .convert:
+    call RATryHamE
+    cmp eax,-1
+    jne .exitcode
     call RAConvert
     test eax,eax
     jz .fail
@@ -832,8 +835,14 @@ DecodeRetroAmigaNative:
     ja .unknown
     mov [rbp+RA_CDXLTYPE],rax
     movzx eax,byte [rcx+1]        ; info
-    test eax,0x10                 ; bit4 inconnu
-    jnz .unknown
+    mov edx,eax
+    and edx,0x10
+    mov [rbp+RA_SAVED1],rdx       ; stereo flag
+    test edx,edx
+    jz .cdxlmono
+    cmp qword [rbp+RA_CDXLTYPE],2  ; type 2 differs, don't guess
+    je .unknown
+.cdxlmono:
     mov edx,eax
     and edx,7
     mov [rbp+RA_CDXLENC],rdx
@@ -855,7 +864,60 @@ DecodeRetroAmigaNative:
     cmp word [rcx+10],0
     jne .unknown
     cmp qword [rcx+24],0
+    je .cdxllegacy
+    ; AGAConv custom extensions: type zero only, layout bit-planar.
+    cmp qword [rbp+RA_CDXLTYPE],0
     jne .unknown
+    cmp qword [rbp+RA_CDXLARR],0
+    jne .unknown
+    cmp qword [rbp+RA_CDXLENC],1
+    ja .unknown
+    test byte [rcx+1],8
+    jnz .unknown
+    cmp word [rcx+30],0
+    jne .unknown
+    cmp dword [rcx+6],0          ; first frame previous size
+    jne .unknown
+    cmp word [rcx+12],0x0100
+    jne .unknown
+    cmp byte [rcx+18],0
+    jne .unknown
+    movzx eax,byte [rcx+27]
+    test eax,0x80                ; scan-doubling not certified
+    jnz .unknown
+    mov edx,eax
+    and edx,15
+    cmp edx,3
+    ja .unknown
+    mov qword [rbp+RA_SAVED2],1  ; custom extension present
+    test eax,0x20
+    setnz dl
+    movzx edx,dl
+    mov [rbp+RA_SAVED3],rdx      ; disable EHB flag
+    test eax,0x10
+    jnz .ext24
+    mov qword [rbp+RA_CDXLTYPE],1 ; select existing RGB444 palette routine
+.ext24:
+    movzx eax,word [rcx+28]
+    rol ax,8
+    test eax,0x8000
+    jnz .unknown
+    mov edx,eax
+    shr edx,12
+    cmp edx,5
+    ja .unknown
+    mov [rbp+RA_SAVED4],rdx      ; alignment mode
+    mov edx,eax
+    and edx,15
+    mov [rbp+RA_ANHD],rdx        ; audio padding
+    mov edx,eax
+    shr edx,4
+    and edx,15
+    mov [rbp+RA_ANHDSZ],rdx      ; video padding
+    shr eax,8
+    and eax,15
+    mov [rbp+RA_DLTA],rax        ; palette padding
+.cdxllegacy:
     mov ecx,12
     call RABE16                   ; frame
     cmp rax,1
@@ -874,7 +936,11 @@ DecodeRetroAmigaNative:
     mov [rbp+RA_PALSZ],rax
     mov ecx,22
     call RABE16
-    mov [rbp+RA_TMP],rax          ; sound size
+    cmp qword [rbp+RA_SAVED1],0
+    je .audiosize
+    shl rax,1
+.audiosize:
+    mov [rbp+RA_TMP],rax          ; full audio bytes
     mov ecx,2
     call RABE32
     mov [rbp+RA_TMP2],rax         ; chunk size
@@ -882,6 +948,15 @@ DecodeRetroAmigaNative:
     je .unknown
     cmp qword [rbp+RA_H],0
     je .unknown
+    cmp qword [rbp+RA_SAVED2],1
+    jne .cdxllegacydims
+    cmp qword [rbp+RA_W],128
+    jb .unknown
+    cmp qword [rbp+RA_H],128
+    jb .unknown
+    cmp qword [rbp+RA_PALSZ],0
+    je .unknown
+.cdxllegacydims:
     cmp qword [rbp+RA_W],8192
     ja .unknown
     cmp qword [rbp+RA_H],8192
@@ -892,7 +967,12 @@ DecodeRetroAmigaNative:
     cmp rax,67108864
     ja .unknown
     cmp qword [rbp+RA_PLANES],1
-    jb .unknown
+    jae .cdxlhasplanes
+    cmp qword [rbp+RA_SAVED2],1
+    jne .unknown
+    cmp qword [rbp+RA_CDXLENC],0
+    jne .unknown
+.cdxlhasplanes:
     cmp qword [rbp+RA_PLANES],8
     ja .unknown
     cmp qword [rbp+RA_TMP2],32
@@ -960,6 +1040,36 @@ DecodeRetroAmigaNative:
     imul rax,[rbp+RA_H]
 .cdxlvideosz:
     mov [rbp+RA_VIDEOSZ],rax
+    cmp qword [rbp+RA_SAVED2],1
+    jne .cdxlstdsize
+    ; Validate each declared pad length against alignment when specified.
+    mov ecx,[rbp+RA_SAVED4]
+    test ecx,ecx
+    jz .padok
+    mov edx,1
+    dec ecx
+    shl edx,cl
+    dec edx                      ; alignment minus one
+    mov rcx,[rbp+RA_PALSZ]
+    neg rcx
+    and ecx,edx
+    cmp rcx,[rbp+RA_DLTA]
+    jne .unknown
+    mov rcx,[rbp+RA_VIDEOSZ]
+    neg rcx
+    and ecx,edx
+    cmp rcx,[rbp+RA_ANHDSZ]
+    jne .unknown
+    mov rcx,[rbp+RA_TMP]
+    neg rcx
+    and ecx,edx
+    cmp rcx,[rbp+RA_ANHD]
+    jne .unknown
+.padok:
+    add rax,[rbp+RA_DLTA]
+    add rax,[rbp+RA_ANHDSZ]
+    add rax,[rbp+RA_ANHD]
+.cdxlstdsize:
     add rax,32
     add rax,[rbp+RA_PALSZ]
     add rax,[rbp+RA_TMP]          ; + audio
@@ -989,7 +1099,28 @@ DecodeRetroAmigaNative:
     mov qword [rbp+RA_MASKING],0
     mov qword [rbp+RA_FLAGS],0
     cmp qword [rbp+RA_CDXLENC],1
+    je .cdxlsetham
+    cmp qword [rbp+RA_SAVED2],1
     jne .cdxlnoham
+    cmp qword [rbp+RA_PLANES],6
+    jne .cdxlnoham
+    cmp qword [rbp+RA_SAVED3],0
+    jne .cdxlnoham
+    ; 6-plane EHB with 32-entry palette. Do not invent missing colours.
+    mov rax,96
+    cmp qword [rbp+RA_CDXLTYPE],1
+    je .extEhb12
+    cmp qword [rbp+RA_PALSZ],192
+    je .cdxlnoham              ; 24-bit AGA6 can use full palette without flag
+    jmp .extEhbSize
+.extEhb12:
+    mov eax,64
+.extEhbSize:
+    cmp rax,[rbp+RA_PALSZ]
+    jne .unsupported
+    or qword [rbp+RA_FLAGS],2
+    jmp .cdxlnoham
+.cdxlsetham:
     or qword [rbp+RA_FLAGS],1
     cmp qword [rbp+RA_PLANES],6
     ja .cdxlham8
@@ -1003,6 +1134,7 @@ DecodeRetroAmigaNative:
     mov qword [rbp+RA_PALOFF],32
     mov rax,[rbp+RA_PALSZ]
     add rax,32
+    add rax,[rbp+RA_DLTA]
     mov [rbp+RA_VIDEOOFF],rax
     mov rax,[rbp+RA_TOTALPX]
     add rax,1024+16
@@ -1016,6 +1148,39 @@ DecodeRetroAmigaNative:
     call RADecodeCDXL
     test eax,eax
     jz .fail
+    cmp qword [rbp+RA_SAVED2],1
+    jne .convert
+    ; AGAConv palette declared: never render an undefined index as black.
+    mov rdx,[rbp+RA_TOTALPX]
+    call RACharge
+    test eax,eax
+    jz .fail
+    mov rsi,[rbp+RA_INDICES]
+    mov rcx,[rbp+RA_TOTALPX]
+.extindex:
+    movzx eax,byte [rsi]
+    inc rsi
+    test qword [rbp+RA_FLAGS],1
+    jz .extehb
+    mov edx,[rbp+RA_DATABITS]
+    mov r8d,eax
+    mov r9d,ecx
+    mov ecx,edx
+    shr r8d,cl
+    mov ecx,r9d
+    test r8d,r8d
+    jnz .extnext
+    jmp .extcheck
+.extehb:
+    test qword [rbp+RA_FLAGS],2
+    jz .extcheck
+    and eax,31
+.extcheck:
+    cmp rax,[rbp+RA_PALCNT]
+    jae .fail
+.extnext:
+    dec rcx
+    jnz .extindex
     jmp .convert
 
 ; ---------------------------------------------------------------- helpers
@@ -3564,3 +3729,5 @@ RAExpandPchg:
 %include "amiga_deep.inc"
 
 %include "amiga_icon.inc"
+
+%include "amiga_hame.inc"
