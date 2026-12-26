@@ -1,0 +1,33 @@
+name,description,src_w,src_h,target,phase,reps,accepted,file_bytes,routes,reason,detail,digest,wall_ns_median,cpu_ns_median,profile_us_median,lookup_us_median,read_us_median,decode_residual_us_median,resize_us_median,gdi_shim_us_median,enqueue_us_median,sys_read_ns_median,sys_read_bytes_median,sys_read_calls_median,store_ns_median,wall_ns_min,wall_ns_max
+1920x1080-paired.heif,HEIF primary JPEG item (not HEVC),1920,1080,160,hit,5,5,490500,C,,,47fa06a0022f5255,25027,25688,24,24,0,0,0,0,0,6429,57632,1,0,23746,58478
+1920x1080-paired.heif,HEIF primary JPEG item (not HEVC),1920,1080,160,miss,5,5,490500,H,,,47fa06a0022f5255,9716975,9664411,9716,5,79,9543,60,6,0,75394,490500,2,205961,9548571,11107618
+1920x1080-paired.jpg,JPEG Q85 pair,1920,1080,160,hit,5,5,490277,C,,,47fa06a0022f5255,26170,27020,25,25,0,0,0,0,0,6179,57632,1,0,23205,29595
+1920x1080-paired.jpg,JPEG Q85 pair,1920,1080,160,miss,5,5,490277,J,,,47fa06a0022f5255,9684215,9686153,9683,5,80,9536,60,6,1,76856,490277,2,277810,9351541,9850446
+320x200-flat-mod0.jxl,JXL flat modular=0 d=4 effort=7,320,200,160,miss,5,0,138,?,7,4935,,,,,,,,,,,,,,,,
+320x200-flat-mod1.jxl,JXL flat modular=1 d=0 effort=3,320,200,160,miss,5,0,180,?,3,7495,,,,,,,,,,,,,,,,
+320x200-grad-mod0.jxl,JXL grad modular=0 d=4 effort=7,320,200,160,miss,5,0,926,?,7,4935,,,,,,,,,,,,,,,,
+320x200-grad-mod1.jxl,JXL grad modular=1 d=0 effort=3,320,200,160,miss,5,0,6625,?,3,7495,,,,,,,,,,,,,,,,
+320x200-paired.heif,HEIF primary JPEG item (not HEVC),320,200,160,hit,5,5,16680,C,,,8b17db535f600289,24497,25247,24,24,0,0,0,0,0,6099,64032,1,0,23285,28073
+320x200-paired.heif,HEIF primary JPEG item (not HEVC),320,200,160,miss,5,5,16680,H,,,8b17db535f600289,576152,577136,576,4,7,557,4,4,0,3855,16680,2,188445,556452,1527881
+320x200-paired.jpg,JPEG Q85 pair,320,200,160,hit,5,5,16457,C,,,8b17db535f600289,23386,24096,23,23,0,0,0,0,0,5499,64032,1,0,23014,29585
+320x200-paired.jpg,JPEG Q85 pair,320,200,160,miss,5,5,16457,J,,,8b17db535f600289,553386,554191,553,4,6,537,4,4,0,3125,16457,1,277950,519686,569000
+320x200-yuv420p.avif,AVIF libaom still-picture yuv420p CRF30,320,200,160,hit,5,5,4166,C,,,17d1713fd85e5fbb,30617,31457,30,30,0,0,0,0,0,7331,64032,1,0,24878,56004
+320x200-yuv420p.avif,AVIF libaom still-picture yuv420p CRF30,320,200,160,miss,5,5,4166,A,,,17d1713fd85e5fbb,39927910,39929568,39927,5,4,38991,71,7,1,1653,4166,2,282297,38183513,40979703
+320x200-yuv444p.avif,AVIF libaom still-picture yuv444p CRF30,320,200,160,hit,5,5,7504,C,,,e1bc72564692326e,29024,30095,28,28,0,0,0,0,0,6840,64032,1,0,24968,40441
+320x200-yuv444p.avif,AVIF libaom still-picture yuv444p CRF30,320,200,160,miss,5,5,7504,A,,,e1bc72564692326e,76647721,76524595,76647,4,5,76557,70,7,1,2144,7504,2,355698,76215438,78826656
+3840x2160-flat-mod0.jxl,JXL flat modular=0 d=4 effort=7,3840,2160,160,hit,5,5,1072,D,,,9dcc9ab2ce8b1325,30546,31467,29,29,0,0,0,0,0,6129,57952,1,0,29855,60712
+3840x2160-flat-mod0.jxl,JXL flat modular=0 d=4 effort=7,3840,2160,160,miss,5,5,1072,L,,,9dcc9ab2ce8b1325,67875315,67704897,67874,8,4,67846,6,9,0,962,1072,2,240834,67163409,73954158
+3840x2160-grad-mod0.jxl,JXL grad modular=0 d=4 effort=7,3840,2160,160,hit,5,5,40004,D,,,ffbd47c69cd03d18,30516,31307,30,30,0,0,0,0,0,5949,57952,1,0,29255,65218
+3840x2160-grad-mod0.jxl,JXL grad modular=0 d=4 effort=7,3840,2160,160,miss,5,5,40004,L,,,ffbd47c69cd03d18,73447332,73327158,73445,9,9,73411,5,9,0,6640,40004,2,249197,71352883,77076539
+640x480-yuv420p.avif,AVIF libaom still-picture yuv420p CRF30,640,480,160,hit,5,5,15258,C,,,6fcb0402e0a3373e,33951,34842,33,33,0,0,0,0,0,7161,76832,1,0,31639,57436
+640x480-yuv420p.avif,AVIF libaom still-picture yuv420p CRF30,640,480,160,miss,5,5,15258,A,,,6fcb0402e0a3373e,175329815,175052567,175329,4,6,175173,148,10,1,2604,15258,2,391162,171012330,213996709
+640x480-yuv444p.avif,AVIF libaom still-picture yuv444p CRF30,640,480,160,hit,5,5,30362,C,,,8de1f9f296b2bae1,29224,30104,29,29,0,0,0,0,0,6380,76832,1,0,28193,46951
+640x480-yuv444p.avif,AVIF libaom still-picture yuv444p CRF30,640,480,160,miss,5,5,30362,A,,,8de1f9f296b2bae1,329545790,329048631,329545,5,8,329415,127,8,1,5518,30362,2,391021,323662422,347977092
+64x48-flat-mod0.jxl,JXL flat modular=0 d=4 effort=7,64,48,160,miss,5,0,73,?,7,4935,,,,,,,,,,,,,,,,
+64x48-flat-mod1.jxl,JXL flat modular=1 d=0 effort=3,64,48,160,miss,5,0,120,?,3,7495,,,,,,,,,,,,,,,,
+64x48-grad-mod0.jxl,JXL grad modular=0 d=4 effort=7,64,48,160,miss,5,0,190,?,7,4935,,,,,,,,,,,,,,,,
+64x48-grad-mod1.jxl,JXL grad modular=1 d=0 effort=3,64,48,160,miss,5,0,1054,?,3,7495,,,,,,,,,,,,,,,,
+64x48-yuv420p.avif,AVIF libaom still-picture yuv420p CRF30,64,48,160,hit,5,5,646,C,,,14c3997bb164156d,22094,22985,22,22,0,0,0,0,0,5057,49184,1,0,19530,44658
+64x48-yuv420p.avif,AVIF libaom still-picture yuv420p CRF30,64,48,160,miss,5,5,646,A,,,14c3997bb164156d,2107666,2108784,2107,6,4,2083,13,5,0,1212,646,2,180943,2049830,2258076
+64x48-yuv444p.avif,AVIF libaom still-picture yuv444p CRF30,64,48,160,hit,5,5,900,C,,,9ce94d7291a86c45,22624,23525,22,22,0,0,0,0,0,5398,49184,1,0,20321,24657
+64x48-yuv444p.avif,AVIF libaom still-picture yuv444p CRF30,64,48,160,miss,5,5,900,A,,,9ce94d7291a86c45,4068032,4070222,4067,4,4,4038,13,5,0,1211,900,2,216748,4032588,4123826

@@ -1,0 +1,222 @@
+[
+  {
+    "name": "64x48-flat-mod0.jxl",
+    "w": 64,
+    "h": 48,
+    "description": "JXL flat modular=0 d=4 effort=7",
+    "targets": [
+      160
+    ],
+    "bytes": 73,
+    "sha256": "98354411ab26ccb8f095cdc3c1942bdb7518bec1635ba12923f5d6c70c17608b"
+  },
+  {
+    "name": "64x48-flat-mod1.jxl",
+    "w": 64,
+    "h": 48,
+    "description": "JXL flat modular=1 d=0 effort=3",
+    "targets": [
+      160
+    ],
+    "bytes": 120,
+    "sha256": "1e68e4cf7d02948de8bd4dadf23279b3dda7806d40c59d1d43f222f264d44631"
+  },
+  {
+    "name": "64x48-grad-mod0.jxl",
+    "w": 64,
+    "h": 48,
+    "description": "JXL grad modular=0 d=4 effort=7",
+    "targets": [
+      160
+    ],
+    "bytes": 190,
+    "sha256": "8cfbb7edef83e14488be6aa64a431891c9336392d20e96e57a73882fa8a47d7e"
+  },
+  {
+    "name": "64x48-grad-mod1.jxl",
+    "w": 64,
+    "h": 48,
+    "description": "JXL grad modular=1 d=0 effort=3",
+    "targets": [
+      160
+    ],
+    "bytes": 1054,
+    "sha256": "29e8bf7ef00344babb3d47ed7f1c5359a79e617d90fe7ea6332d57c1a68b5ded"
+  },
+  {
+    "name": "320x200-flat-mod0.jxl",
+    "w": 320,
+    "h": 200,
+    "description": "JXL flat modular=0 d=4 effort=7",
+    "targets": [
+      160
+    ],
+    "bytes": 138,
+    "sha256": "4835d37ebfcba595b6a425aa6ba3b3f21981b179772e705a709ad50ba363f386"
+  },
+  {
+    "name": "320x200-flat-mod1.jxl",
+    "w": 320,
+    "h": 200,
+    "description": "JXL flat modular=1 d=0 effort=3",
+    "targets": [
+      160
+    ],
+    "bytes": 180,
+    "sha256": "147c4d6b8400dbcf530ed523e205af8ad283457f81de21aad97fb93921b552fe"
+  },
+  {
+    "name": "320x200-grad-mod0.jxl",
+    "w": 320,
+    "h": 200,
+    "description": "JXL grad modular=0 d=4 effort=7",
+    "targets": [
+      160
+    ],
+    "bytes": 926,
+    "sha256": "36dfb1642198dc18272057a86b65d77a0c197eed900271698afa164dcfce4714"
+  },
+  {
+    "name": "320x200-grad-mod1.jxl",
+    "w": 320,
+    "h": 200,
+    "description": "JXL grad modular=1 d=0 effort=3",
+    "targets": [
+      160
+    ],
+    "bytes": 6625,
+    "sha256": "3085988ed779bf19beae70d9a2f00422eeb6797dc0cdf304a03d0e6043aa681e"
+  },
+  {
+    "name": "3840x2160-flat-mod0.jxl",
+    "w": 3840,
+    "h": 2160,
+    "description": "JXL flat modular=0 d=4 effort=7",
+    "targets": [
+      160
+    ],
+    "bytes": 1072,
+    "sha256": "547fcb947a6e124f29f888518fe94c6e5656e286354bd442f942da28435b91c0"
+  },
+  {
+    "name": "3840x2160-grad-mod0.jxl",
+    "w": 3840,
+    "h": 2160,
+    "description": "JXL grad modular=0 d=4 effort=7",
+    "targets": [
+      160
+    ],
+    "bytes": 40004,
+    "sha256": "91dd007b10fccb25402b759f20334bbe56c76be0dbebc3fedea76304b6ce4746"
+  },
+  {
+    "name": "64x48-yuv420p.avif",
+    "w": 64,
+    "h": 48,
+    "description": "AVIF libaom still-picture yuv420p CRF30",
+    "targets": [
+      160
+    ],
+    "bytes": 646,
+    "sha256": "5453b8db81aeb99ef3267db195624303526643884ddc35d4ae0bdbacf14637e3"
+  },
+  {
+    "name": "64x48-yuv444p.avif",
+    "w": 64,
+    "h": 48,
+    "description": "AVIF libaom still-picture yuv444p CRF30",
+    "targets": [
+      160
+    ],
+    "bytes": 900,
+    "sha256": "edf4442f34018619f0c5ce9cfb0c56f6948d0791d8c9b8cb2b3a575de4b30c35"
+  },
+  {
+    "name": "320x200-yuv420p.avif",
+    "w": 320,
+    "h": 200,
+    "description": "AVIF libaom still-picture yuv420p CRF30",
+    "targets": [
+      160
+    ],
+    "bytes": 4166,
+    "sha256": "5d73aeb614848e0670870839c6a98f337f4873e4b79bd39e94c18f4dae08bfad"
+  },
+  {
+    "name": "320x200-yuv444p.avif",
+    "w": 320,
+    "h": 200,
+    "description": "AVIF libaom still-picture yuv444p CRF30",
+    "targets": [
+      160
+    ],
+    "bytes": 7504,
+    "sha256": "558c8769f9c7383f3c70a245877066545c120a5be456993354c0b4bb031639a7"
+  },
+  {
+    "name": "640x480-yuv420p.avif",
+    "w": 640,
+    "h": 480,
+    "description": "AVIF libaom still-picture yuv420p CRF30",
+    "targets": [
+      160
+    ],
+    "bytes": 15258,
+    "sha256": "79d6983db27d075cc456a843b0d3b64c581a42a06ad5923f0c2f961ab1b3d52b"
+  },
+  {
+    "name": "640x480-yuv444p.avif",
+    "w": 640,
+    "h": 480,
+    "description": "AVIF libaom still-picture yuv444p CRF30",
+    "targets": [
+      160
+    ],
+    "bytes": 30362,
+    "sha256": "31069699fdbd0897ce37c0f4edd9d8fb6f82e0e4702a2acd7c5476730fa80e68"
+  },
+  {
+    "name": "320x200-paired.jpg",
+    "w": 320,
+    "h": 200,
+    "description": "JPEG Q85 pair",
+    "targets": [
+      160
+    ],
+    "bytes": 16457,
+    "sha256": "e8056a127953478d811d408f9a8ce265e5cf383db4d42ae3a5b81b35bdb73a2f"
+  },
+  {
+    "name": "320x200-paired.heif",
+    "w": 320,
+    "h": 200,
+    "description": "HEIF primary JPEG item (not HEVC)",
+    "targets": [
+      160
+    ],
+    "bytes": 16680,
+    "sha256": "f9515dcadfaeb15cc45b9a1c14192829f15e9890fea5542a93922f450f14af18"
+  },
+  {
+    "name": "1920x1080-paired.jpg",
+    "w": 1920,
+    "h": 1080,
+    "description": "JPEG Q85 pair",
+    "targets": [
+      160
+    ],
+    "bytes": 490277,
+    "sha256": "c6549517f5f7c3fc6f8d89a75b4441390b325f74ef0c7fc5298e48d9b2cb2dc6"
+  },
+  {
+    "name": "1920x1080-paired.heif",
+    "w": 1920,
+    "h": 1080,
+    "description": "HEIF primary JPEG item (not HEVC)",
+    "targets": [
+      160
+    ],
+    "bytes": 490500,
+    "sha256": "3ccce88add908705aa7bd26a84ba88b8479ab8ee7e82d396059c0e0bc99959b7"
+  }
+]

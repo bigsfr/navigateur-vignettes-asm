@@ -4,10 +4,10 @@
 
 Le navigateur procède en deux temps : il liste le fichier d’après son extension, puis tente de produire une vignette d’après son contenu. Un aperçu intégré ou réduit n’équivaut pas au décodage de l’image entière.
 
-Inventaire et décodeurs du candidat V80.
+Inventaire et décodeurs V82.
 
-**508 extensions référencées dans l'inventaire** ([table source](../formats.inc)), et non
-508 décodeurs. Les extensions organisent le scan ; les signatures et
+**512 extensions référencées dans l'inventaire** ([table source](../formats.inc)), et non
+512 décodeurs. Les extensions organisent le scan ; les signatures et
 en-têtes sont validés au décodage. Une variante absente ou non prise en
 charge reste un placeholder. Quelques familles effectivement décodées :
 
@@ -19,8 +19,7 @@ charge reste un placeholder. Quelques familles effectivement décodées :
 | Graphisme | PSD/PDD/PSB, PSP, XCF, SAI1/SAI2 (miniature), ANI/ICO/CUR, DXF, EPS/TIFF (aperçu) |
 | Rétro/autres | Netpbm, XBM/XPM/PICON, WBMP, RAS, SGI, XWD, HDR, DDS, PCD, PES, MNG, PICT, IAF/GRA/TI, sous-ensembles Amiga/Atari/C64/MSX/Apple et autres |
 
-HEIC/HEIF, JPEG XR et de nombreux RAW, scientifiques ou formats rares
-peuvent être recensés sans décodeur natif. Aucun fallback de décodage
+HEIC/HEIF et certains RAW ont uniquement des sous-ensembles d’aperçus JPEG déclarés (voir V82). Le décodage HEVC interne, le dématriçage RAW, JPEG XR et de nombreuses variantes scientifiques ou rares ne sont pas pris en charge. Aucun fallback de décodage
 Windows ni extraction d'archives de jeux.
 
 ## Images autonomes de visual novels
@@ -92,7 +91,7 @@ Ces extensions sont recherchées lors du parcours. **Cette liste n’est pas une
 
 **H** : `.h4`, `.h5`, `.hald`, `.ham`, `.ham6`, `.ham8`, `.hbm`, `.hdf`, `.hdf5`, `.hdp`, `.hdr`, `.he2`, `.he5`, `.heic`, `.heics`, `.heif`, `.heifs`, `.hg2`, `.hg3`, `.hgl`, `.hgr`, `.hgt`, `.hir`, `.his`, `.hpgl`, `.hpi`, `.hpk`, `.hrz`
 
-**I** : `.ia`, `.iaf`, `.icb`, `.icl`, `.icns`, `.ico`, `.ics`, `.ids`, `.iff`, `.iiq`, `.ilbm`, `.img`, `.imh`, `.ims`, `.info`, `.inta`, `.ipg`, `.ipl`, `.iwi`
+**I** : `.ia`, `.iaf`, `.ic1`, `.ic2`, `.ic3`, `.icb`, `.icl`, `.icns`, `.ico`, `.ics`, `.ids`, `.iff`, `.iiq`, `.ilbm`, `.img`, `.imh`, `.ims`, `.info`, `.inta`, `.ipg`, `.ipl`, `.iwi`
 
 **J** : `.j2c`, `.j2k`, `.j6i`, `.jb2`, `.jbg`, `.jbig`, `.jbig2`, `.jfif`, `.jhc`, `.jls`, `.jng`, `.jp2`, `.jpc`, `.jpe`, `.jpeg`, `.jpf`, `.jpg`, `.jph`, `.jpm`, `.jps`, `.jpx`, `.jxl`, `.jxr`, `.jxs`
 
@@ -106,7 +105,7 @@ Ces extensions sont recherchées lors du parcours. **Cette liste n’est pas une
 
 **O** : `.obm`, `.odg`, `.oib`, `.oif`, `.ora`, `.orf`, `.ori`, `.otb`, `.ozf`, `.ozf2`, `.ozf3`, `.ozf4`
 
-**P** : `.p64`, `.paa`, `.pac`, `.palm`, `.pam`, `.pat`, `.pbm`, `.pc1`, `.pc2`, `.pc3`, `.pcd`, `.pct`, `.pcx`, `.pdb`, `.pdd`, `.pdn`, `.pds`, `.pdt`, `.pef`, `.pes`, `.pfm`, `.pgf`, `.pgm`, `.pi`, `.pi1`, `.pi2`, `.pi3`, `.pic`, `.picon`, `.pict`, `.pix`, `.pjpeg`, `.pkm`, `.plt`, `.pms`, `.png`, `.pnm`, `.pnt`, `.pntg`, `.ppm`, `.ps`, `.psb`, `.psd`, `.psp`, `.pspimage`, `.ptif`, `.ptx`, `.pvr`, `.pvrtc`, `.pxn`
+**P** : `.p4i`, `.p64`, `.paa`, `.pac`, `.palm`, `.pam`, `.pat`, `.pbm`, `.pc1`, `.pc2`, `.pc3`, `.pcd`, `.pct`, `.pcx`, `.pdb`, `.pdd`, `.pdn`, `.pds`, `.pdt`, `.pef`, `.pes`, `.pfm`, `.pgf`, `.pgm`, `.pi`, `.pi1`, `.pi2`, `.pi3`, `.pic`, `.picon`, `.pict`, `.pix`, `.pjpeg`, `.pkm`, `.plt`, `.pms`, `.png`, `.pnm`, `.pnt`, `.pntg`, `.ppm`, `.ps`, `.psb`, `.psd`, `.psp`, `.pspimage`, `.ptif`, `.ptx`, `.pvr`, `.pvrtc`, `.pxn`
 
 **Q** : `.qfs`, `.qfx`, `.qif`, `.qnt`, `.qoi`, `.qpi`, `.qptiff`, `.qti`, `.qtif`, `.qtk`
 
@@ -166,3 +165,11 @@ Ces extensions sont recherchées lors du parcours. **Cette liste n’est pas une
 - [KTX1/KTX2 métadonnées et orientation](FORMATS-KTX-METADATA-V78.md), BC1 RGB sans alpha.
 
 [Validation native V81, périmètre et limites](V81-WINDOWS-ALDER-LAKE.md).
+
+## Ajouts V82
+- [RAW CR2/NEF/NRW/ARW/RAF/PEF/ERF/SRW](RAW-PREVIEWS-V82.md) : JPEG autonome déclaré, lecture sélective, aucun capteur décodé ; les variantes hors sous-ensemble restent refusées. Validation synthétique et quatre RAW publics CC0 vérifiés sous Windows (Canon/Nikon/Sony/Fuji), sans généralisation à toutes les variantes.
+- [HEIC/HEIX](HEIC-THUMB-V82.md) : primaire HEVC avec miniature JPEG explicitement associée ; pas de décodeur HEVC ni garantie pour les HEIC de smartphones.
+- [XCF zlib par tuile](V82-XCF-Zlib.md) : flux RFC1950 strict, compositing déjà existant, limitations de la voie composite conservées. Pas d’extension de couverture PSP dans ce lot ; régression de l’inflate partagé testée.
+- [ORA/KRA ZIP32 Deflate](V82-LayerZIP-Deflate.md) : aperçu PNG déclaré compressé méthode 8, limite archive 64 Mio et membre 16 Mio ; grandes archives >64 Mio toujours uniquement méthode STORED sélective. Aucun décodage de calques.
+- [SGX SymbOS ZX0](SGX-ZX0-V82.md) : sous-ensemble 4/16 couleurs brut et compressé ; [Commodore P4I](P4I-V82.md), [Atari ST Imagic IC1/IC2/IC3](IMAGIC-V82.md). CE2, MG et SPR restent différés ; aucune extension exécutable ajoutée.
+- [Textures KTX/KTX2/PVR AVX2](OPTIMISATION-V82-AVX2.md) : copie des textures non comprimées plus rapide, sans changement de pixels ni nouvelle variante.

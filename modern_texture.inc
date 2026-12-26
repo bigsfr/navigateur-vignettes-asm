@@ -1057,7 +1057,24 @@ DecodeModernTexture:
     mov rdx,[r9+INF_OUTPTR]
     mov r10,[rbp-48]
     cmp dword [rbp-40],0
-    je .copy
+    je .copyvector
+    ; Exactly eight complete pixels per AVX2 operation. Unaligned
+    ; payload/output are supported; no speculative tail loads.
+    cmp r10,8
+    jb .swap
+    vmovdqu ymm1,[rel ModernRgbaToBgraMask]
+.swapvector:
+    vmovdqu ymm0,[rcx]
+    vpshufb ymm0,ymm0,ymm1
+    vmovdqu [rdx],ymm0
+    add rcx,32
+    add rdx,32
+    sub r10,8
+    cmp r10,8
+    jae .swapvector
+    vzeroupper
+    test r10,r10
+    jz .ok
 .swap:
     mov eax,[rcx]
     bswap eax
@@ -1068,6 +1085,20 @@ DecodeModernTexture:
     dec r10
     jnz .swap
     jmp .ok
+.copyvector:
+    cmp r10,8
+    jb .copy
+.copyvectorloop:
+    vmovdqu ymm0,[rcx]
+    vmovdqu [rdx],ymm0
+    add rcx,32
+    add rdx,32
+    sub r10,8
+    cmp r10,8
+    jae .copyvectorloop
+    vzeroupper
+    test r10,r10
+    jz .ok
 .copy:
     mov eax,[rcx]
     mov [rdx],eax
@@ -1345,5 +1376,9 @@ DecodeModernTexture:
     ret
 
 section .rdata align=2
+; vpshufb lane-local RGBA -> BGRA, exact alpha preservation.
+align 32
+ModernRgbaToBgraMask: db 2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15
+                      db 2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15
 ModernAstcShapes: db 4,4,5,4,5,5,6,5,6,6,8,5,8,6,8,8,10,5,10,6,10,8,10,10,12,10,12,12
 section .text

@@ -15,7 +15,7 @@
 ;   tuiles 64x64, pointeur tuile nul = tuile vide.
 ; - compression tuiles : 0 aucune (pixels entrelaces), 1 RLE GIMP
 ;   (plans d'octets separes, canal par canal, octets BE dans le
-;   canal) ; 2 zlib / 3 fractal refuses proprement (retour 4).
+;   canal) ; 2 zlib RFC1950 par tuile, 3 fractal refuse (retour 4).
 ; - precisions : u8/u16/u32 (octet de poids fort), half/float/double
 ;   (clamp 0..1, *255+0,5, NaN=0). Valeurs stockees converties
 ;   telles quelles (pas de re-encodage gamma pour les precisions
@@ -34,6 +34,9 @@
 %define XCF_WORKNEED 176128
 %define XCF_TILEOFF 8192
 %define XCF_MASKOFF 139264
+%define XCF_ZRAW 176128
+%define XCF_ZHUFF 307200
+%define XCF_ZWORK 311296
 
 ; Macros locales (prefixe XCFM pour ne pas polluer)
 ; XCFM_U32BE dest32, posReg : dest = u32 BE a buf+posReg (pos verifie avant)
@@ -155,6 +158,8 @@ XcfDecodeTile:
     mov rax,[rbp-256]
     imul rax,[rbp-264]
     mov [rbp-400],rax       ; pixels tuile
+    cmp qword [rbp-72],2
+    je .zlib
     cmp qword [rbp-272],0
     je .zero
     cmp qword [rbp-72],1
@@ -169,6 +174,87 @@ XcfDecodeTile:
     ja .fail
     mov rsi,[rbp-8]
     add rsi,[rbp-272]       ; src
+    jmp .deinterleave
+.zlib:
+    ; rsi still points to following tile pointer. Exact length when
+    ; a next tile exists; otherwise decode one bounded zlib member.
+    cmp qword [rbp-272],0
+    je .fail
+    call XcfReadPtr
+    jc .fail
+    mov r14,rax
+    mov rcx,[rbp-320]
+    imul rcx,[rbp-328]
+    dec rcx
+    cmp [rbp-296],rcx
+    je .zlast
+    cmp r14,[rbp-272]
+    jbe .fail
+    cmp r14,[rbp-16]
+    ja .fail
+    jmp .zbound
+.zlast:
+    test r14,r14
+    jnz .fail
+.zbound:
+    mov r15,[rbp-400]
+    imul r15,[rbp-416]
+    test r15,r15
+    jz .fail
+    cmp r15,131072
+    ja .fail
+    ; source bound 1.5 x raw bytes + 64, at most file/next pointer.
+    mov rdx,r15
+    shr rdx,1
+    lea rdx,[rdx+r15+64]
+    mov rax,[rbp-16]
+    test r14,r14
+    cmovnz rax,r14
+    sub rax,[rbp-272]
+    cmp rax,rdx
+    jbe .zlen
+    test r14,r14
+    jnz .fail
+    mov rax,rdx
+.zlen:
+    mov r14,rax
+    cmp r14,6
+    jb .fail
+    mov rcx,[rbp-24]
+    lea rdx,[r14+r15]
+    call BudgetCharge
+    test eax,eax
+    jz .fail
+    ; Work ranges disjoint from tile/mask plans and layer table.
+    mov rbx,[rbp-24]
+    mov rax,[rbp-104]
+    lea r8,[rax+XCF_ZRAW]
+    lea rax,[rax+XCF_ZHUFF]
+    mov [rbx+INF_WORKPTR],rax
+    mov rcx,[rbp-8]
+    add rcx,[rbp-272]
+    mov rdx,r14
+    mov r9,r15
+    push rdi
+    sub rsp,40
+    mov [rsp+32],rbx
+    call PspInflateStrictZlibMember
+    add rsp,40
+    pop rdi
+    mov rcx,[rbp-104]
+    mov [rbx+INF_WORKPTR],rcx
+    test eax,eax
+    jz .fail
+    mov rax,[rbp-320]
+    imul rax,[rbp-328]
+    dec rax
+    cmp rax,[rbp-296]
+    je .zdecoded
+    cmp rdx,r14 ; non-final tiles contiguous
+    jne .fail
+.zdecoded:
+    lea rsi,[rcx+XCF_ZRAW]
+.deinterleave:
     xor r12,r12             ; pixel i
 .rawpix:
     cmp r12,[rbp-400]
@@ -557,8 +643,13 @@ DecodeXcfNative:
     jmp .imgprops
 .imgpropsdone:
     add rsi,8
-    cmp qword [rbp-72],1
-    ja .unsupported         ; zlib/fractal
+    cmp qword [rbp-72],2
+    ja .unsupported         ; fractal
+    jne .listlayers
+    mov rcx,[rbp-24]
+    cmp qword [rcx+INF_WORKSIZE],XCF_ZWORK
+    jb .zworkcap
+.listlayers:
     ; liste calques
     mov qword [rbp-288],3
     mov qword [rbp-96],0
@@ -1226,6 +1317,12 @@ DecodeXcfNative:
     mov byte [rcx+INF_DETAIL],16
     mov eax,2
     jmp .out
+.zworkcap:
+    mov rcx,[rbp-24]
+    mov byte [rcx+INF_DETAIL],17
+    mov qword [rcx+INF_WORKNEED],XCF_ZWORK
+    mov eax,3
+    jmp .out
 .workcap:
     mov rcx,[rbp-24]
     mov byte [rcx+INF_DETAIL],17
@@ -1244,6 +1341,9 @@ DecodeXcfNative:
     mov eax,0
     jmp .out
 .fail:
+    mov rcx,[rbp-24]
+    cmp byte [rcx+INF_DETAIL],33
+    je .budgetfail
     mov rax,[rbp-288]
     shl rax,8
     or rax,76

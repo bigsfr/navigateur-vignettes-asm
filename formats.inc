@@ -1,6 +1,6 @@
 ; Table des formats IMAGE uniquement : extension, route (lettre historique,
 ; le dispatch reel se fait par signature dans main.asm/decoders*.inc).
-; 508 extensions reconnues (inventaire, non nombre de decodeurs) (revue secu :
+; 512 extensions reconnues (inventaire, non nombre de decodeurs) (revue secu :
 ; .scr retire, voir ci-dessous ; v53 : .nc retire, G-code CNC pas une
 ; image, NetCDF reste reconnu via .cdf). Reconnu != decode : les formats sans
 ; decodeur maison donnent un placeholder raison=7 (voir README).
@@ -815,6 +815,12 @@ fmtTable:
     ; le lister exposait a l'execution au double-clic (ShellExecute).
     ; Le format ZX Spectrum n'avait pas de decodeur (placeholder) :
     ; aucun pixel perdu. Garde supplementaire : securite.inc.
+    ; Atari Imagic image V82
+    db "ic1",0,"S"
+    db "ic2",0,"S"
+    db "ic3",0,"S"
+    ; Commodore Plus/4 bitmap V82
+    db "p4i",0,"S"
     ; C64 / C128 formats V77
     db "p64",0
     db "S"

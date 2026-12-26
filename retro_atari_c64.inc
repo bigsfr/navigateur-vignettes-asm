@@ -315,6 +315,11 @@ RetroCore:
     mov [rbp+RL_CTX],rax
 .dispatch:
     call RSetDetail
+    cmp qword [rbp+RL_CTX],73
+    jb .beforeimagic
+    cmp qword [rbp+RL_CTX],75
+    jbe At82Imagic
+.beforeimagic:
     cmp qword [rbp+RL_CTX],70
     jb .oldextra
     cmp qword [rbp+RL_CTX],72
@@ -3458,6 +3463,7 @@ RetroC64Pal:
     dd 0xFF6F4F25,0xFF433900,0xFF9A6759,0xFF444444
     dd 0xFF6C6C6C,0xFF9AD284,0xFF6C5EB5,0xFF959595
 RetroExtTab:
+    db "ic1",0,73,"ic2",0,74,"ic3",0,75
     db "ce1",0,70,"tg1",0,72,"coke",0,72
     db "tn4",0,57
     db "tn5",0,58
@@ -3510,3 +3516,4 @@ section .text
 %include "atari76_packed.inc"
 
 %include "atari77_extra.inc"
+%include "atari82_imagic.inc"

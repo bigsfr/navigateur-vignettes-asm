@@ -13,6 +13,11 @@ Les versions ci-dessous décrivent les **sources intégrées**. Une fusion n’e
 | Après V56 | JPEG XL VarDCT et vignettes rapides, molette, cache JXL et zoom, parcours récursif. | [JPEG XL](../RAPPORT-JXL-VARDCT-NATIVE.md) · [Zoom](../RAPPORT-JXL-THUMB-CACHE-ZOOM.md) · [PR #15](https://github.com/bigsfr/navigateur-vignettes-asm/pull/15) |
 | V42–V56 et versions antérieures | JPEG et PNG natifs, AVIF par étapes, formats rétro, XCF, puis JPEG XL. | [Archive historique détaillée](HISTORIQUE-README-V67.md) · [Index des preuves](INDEX.md) |
 
+## V82 : nouvelle intégration
+- Aperçus RAW JPEG déclarés, HEIC avec miniature JPEG liée, XCF zlib et ORA/KRA Deflate bornés.
+- SGX ZX0, Plus/4 P4I, Atari Imagic IC1/IC2/IC3 ; 512 extensions uniques, cache normal rendu 65, JXDC inchangé.
+- Copie AVX2 des textures raw et banc par format. [Rapport V82](V82-INTEGRATION.md).
+
 ## V81 : intégration cumulée V77–V81, validation Windows synthétique
 - Aperçu des icônes AmigaOS 4 ARGB zlib ; [limites](V78-OS4-ARGB.md).
 - HEIF avec item primaire JPEG déclaré, sans décodage HEVC ; [limites](HEIF-JPEG-V81.md).

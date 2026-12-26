@@ -55,6 +55,29 @@ with tempfile.TemporaryDirectory() as t:
  pix=bytes(k for y in range(200) for x in range(320) for k in rgb(x,y))
  fixture('amica.ami',amica(raw),pix,320,200)
  fixture('picasso.p64',b'\x00\x18'+color+bytes(24)+screen+bytes(23)+bytes([bg])+bit,pix,320,200)
+ # P4I: independent cell-index source model, palette from TED hardware specs.
+ import math
+ volt=(2.4,2.55,2.7,2.9,3.3,3.6,4.1,4.8)
+ phase=(0,0,103,283,53,241,347,167,129,148,195,83,265,323,23,213)
+ ted=[]
+ for Y in volt:
+  for hue,theta in enumerate(phase):
+   y=(Y-2)/2.8;u=.15*math.cos(math.radians(theta)) if hue>1 else 0;v=.15*math.sin(math.radians(theta)) if hue>1 else 0
+   ted.append((0,0,0,255) if hue==0 else tuple(max(0,min(255,round(a*255))) for a in (y+1.14*v,y-.395*u-.581*v,y+2.03*u))+(255,))
+ tedpal=d/'ted-pal.vpl';tedpal.write_text('\n'.join(' '.join(f'{v:02x}' for v in x[:3])+' 0' for x in ted)+'\n')
+ for i,(address,multi) in enumerate([(0x1800,False),(0x7800,False),(0x7800,True),(0x7800,True)]):
+  lum=bytes(rng.randrange(256) for _ in range(1000));col=bytes(rng.randrange(256) for _ in range(1000));b0,b3=rng.randrange(128),rng.randrange(128)
+  b=bytearray(struct.pack('<H',address)+lum+bytes(24)+col+bytes(24)+bit)
+  if multi:b[1020:1024]=b'MULT';b[1024:1026]=bytes((((b3&15)<<4)|(b3>>4),((b0&15)<<4)|(b0>>4)))
+  pix=bytearray()
+  for y in range(200):
+   for x in range(320):
+    n=(y//8)*40+x//8;raw=bit[n*8+y%8];attr0=(lum[n]>>4&7)*16+(col[n]&15);attr1=(lum[n]&7)*16+(col[n]>>4)
+    code=(b0,attr1,attr0,b3)[(raw>>(6-2*(x%8//2)))&3] if multi else (attr0,attr1)[(raw>>(7-x%8))&1]
+    pix.extend(ted[code])
+  p=fixture(f'ted{i}.p4i',bytes(b),bytes(pix),320,200)
+  for j,mut in enumerate([bytes([0,8])+bytes(b[2:]), bytes(b)+b'\0']):
+   q=d/f'tedbad-{i}-{j}.p4i';q.write_bytes(mut);bad.append(q)
  # RECOIL executable is a separately installed test oracle, not bundled.
  recoil=os.environ.get('RECOIL','/tmp/at76-oracle/app/usr/bin/recoil2png')
  pal=d/'pepto.vpl';pal.write_text('\n'.join(' '.join(f'{v:02x}' for v in k.to_bytes(3,'big'))+' 0' for k in palette)+'\n')
@@ -62,7 +85,7 @@ with tempfile.TemporaryDirectory() as t:
  else:
   for ref,p in groups:
    out=d/'oracle.png'
-   opts=['-p',pal] if p.suffix in ('.ami','.p64') else []
+   opts=['-p',tedpal] if p.suffix=='.p4i' else (['-p',pal] if p.suffix in ('.ami','.p64') else [])
    rr=S.run([recoil,*map(str,opts),'-o',str(out),str(p)],capture_output=True,text=True)
    assert rr.returncode==0,(p.name,rr.stderr)
    with Image.open(ref) as a,Image.open(out) as b:
