@@ -278,18 +278,22 @@ def main():
     build()
     rng = random.Random(41)
 
-    # ---- corpus Jerome : BMP directs
-    for n in ["IMAGE11.BMP", "IMAGE9.BMP", "MAGE8.BMP",
-              "NEW-10.BMP", "NEW-11.BMP"]:
-        vs_pillow("corpus " + n, open(os.path.join(FILES, n), "rb").read())
+    synthetic_only = '--synthetic-only' in sys.argv
+    if synthetic_only:
+        print('SKIP private corpus by explicit synthetic-only option')
+    else:
+        # ---- corpus Jerome : BMP directs
+        for n in ["IMAGE11.BMP", "IMAGE9.BMP", "MAGE8.BMP",
+                  "NEW-10.BMP", "NEW-11.BMP"]:
+            vs_pillow("corpus " + n, open(os.path.join(FILES, n), "rb").read())
 
-    # ---- corpus : BMP internes des IAF (dont 4bpp bitmap3, RLE4 Wallp0,
-    #      2e dword=1 IT020S/IT023S : l'en-tete IAF est l'affaire de
-    #      main.asm, ici on prouve le BMP une fois expanse)
-    for n in ["bitmap3.iaf", "hwaku.iaf", "IT020S.iaf", "IT023S.iaf",
-              "IT023.iaf", "MDEV0204.iaf", "tb0000.iaf", "Wallp0.iaf"]:
-        inner = iaf_inner(open(os.path.join(FILES, n), "rb").read())
-        vs_pillow("corpus IAF interne " + n, inner)
+        # ---- corpus : BMP internes des IAF (dont 4bpp bitmap3, RLE4 Wallp0,
+        #      2e dword=1 IT020S/IT023S : l'en-tete IAF est l'affaire de
+        #      main.asm, ici on prouve le BMP une fois expanse)
+        for n in ["bitmap3.iaf", "hwaku.iaf", "IT020S.iaf", "IT023S.iaf",
+                  "IT023.iaf", "MDEV0204.iaf", "tb0000.iaf", "Wallp0.iaf"]:
+            inner = iaf_inner(open(os.path.join(FILES, n), "rb").read())
+            vs_pillow("corpus IAF interne " + n, inner)
 
     # ---- bruts synthetiques vs Pillow
     for bpp, maxv in [(1, 1), (4, 15), (8, 255)]:
@@ -402,7 +406,10 @@ def main():
               pix == ref, "hdr=%s" % (hdr,))
 
     # ---- refus propres + retours capacites
-    good = open(os.path.join(FILES, "NEW-10.BMP"), "rb").read()
+    if synthetic_only:
+        good = bmp(500, 814, 8, 1, rle_encode(500, 814, 8, [[rng.randrange(4) for _ in range(500)] for _ in range(814)], rng), pal_bytes(256, rng))
+    else:
+        good = open(os.path.join(FILES, "NEW-10.BMP"), "rb").read()
     rc, out = guard(good, 1024, 1 << 20)
     check("retour 2 outCap", rc == 0 and "rc=2" in out and
           "src=500x814" in out and "detail=67600" in out, out)
@@ -431,10 +438,13 @@ def main():
         check("refus " + name, rc == 0 and "rc=0" in out, out)
 
     # ---- fuzz guard : mutations + troncatures des corpus et synthetiques
-    seeds = [open(os.path.join(FILES, n), "rb").read() for n in
-             ["IMAGE11.BMP", "NEW-10.BMP", "MAGE8.BMP"]]
-    seeds.append(iaf_inner(open(os.path.join(FILES, "Wallp0.iaf"),
-                                 "rb").read()))
+    if synthetic_only:
+        seeds = [bmp(513, 301, 24, 0, raw_rows(513, 301, 24, [[(x%256,y%256,(x+y)%256) for x in range(513)] for y in range(301)]))]
+    else:
+        seeds = [open(os.path.join(FILES, n), "rb").read() for n in
+                 ["IMAGE11.BMP", "NEW-10.BMP", "MAGE8.BMP"]]
+        seeds.append(iaf_inner(open(os.path.join(FILES, "Wallp0.iaf"),
+                                     "rb").read()))
     seeds.append(bmp(40, 25, 8, 1,
                      rle_encode(40, 25, 8,
                                 [[rng.randrange(4) for _ in range(40)]

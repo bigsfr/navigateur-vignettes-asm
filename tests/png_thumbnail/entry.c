@@ -8,13 +8,14 @@
 #include <string.h>
 #define MS __attribute__((ms_abi))
 uint32_t generation=1,thumbSize=160;
-void *threadWorkPtr[4],*threadPixPtr[4];uint64_t threadWorkCap[4],threadPixCap[4],threadBudgetUnits[4],threadBudgetDeadline[4],usResize,resizeCount;
+void *threadWorkPtr[4],*threadPixPtr[4],*threadFileBufPtr[4];uint64_t threadWorkCap[4],threadPixCap[4],threadFileBufCap[4],threadBudgetUnits[4],threadBudgetDeadline[4],usResize,resizeCount;
 uint8_t scratch[4*270336];static uint8_t gdi[256*256*4];static uint32_t gw,gh;
 extern MS void* DirectDecode(const void*,size_t,void*);
 MS void *VirtualAlloc(void*a,size_t n,unsigned type,unsigned prot){(void)a;(void)type;(void)prot;return malloc(n);}
 MS int VirtualFree(void*p,size_t n,unsigned type){(void)n;(void)type;free(p);return 1;}
 MS int lstrlenA(const char*s){return (int)strlen(s);}
 MS uint64_t NowUs(void){return 0;}
+MS uint64_t GetTickCount64(void){return 1;}
 MS void SetPhase(void*a,unsigned p){(void)a;(void)p;}
 MS void *GetDC(void*a){(void)a;return (void*)1;}
 MS void *CreateCompatibleBitmap(void*a,unsigned w,unsigned h){(void)a;assert(w&&h&&w<=256&&h<=256);gw=w;gh=h;return (void*)2;}

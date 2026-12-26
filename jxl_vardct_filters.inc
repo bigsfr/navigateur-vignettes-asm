@@ -57,6 +57,32 @@ JxlVDcPlanes:
     lea r10,[rbx+r14*4]          ; dequant Y
     lea r11,[r10+r14*4]          ; dequant B
     xor ecx,ecx
+    cmp r14d,8
+    jb .decode
+.decode8:
+    vcvtdq2ps ymm0,[rsi+rcx*4]
+    vbroadcastss ymm3,[rsp+36]
+    vmulps ymm0,ymm0,ymm3
+    vmovups [r10+rcx*4],ymm0
+    vcvtdq2ps ymm1,[r8+rcx*4]
+    vbroadcastss ymm3,[rsp+32]
+    vmulps ymm1,ymm1,ymm3
+    vbroadcastss ymm4,[rbp+52]
+    vfmadd231ps ymm1,ymm0,ymm4
+    vmovups [rbx+rcx*4],ymm1
+    vcvtdq2ps ymm1,[r9+rcx*4]
+    vbroadcastss ymm3,[rsp+40]
+    vmulps ymm1,ymm1,ymm3
+    vbroadcastss ymm4,[rbp+56]
+    vfmadd231ps ymm1,ymm0,ymm4
+    vmovups [r11+rcx*4],ymm1
+    add ecx,8
+    lea eax,[rcx+8]
+    cmp eax,r14d
+    jbe .decode8
+    vzeroupper
+    cmp ecx,r14d
+    jae .decodedc
 .decode:
     vxorps xmm0,xmm0,xmm0
     vcvtsi2ss xmm0,xmm0,dword [rsi+rcx*4]
@@ -75,6 +101,7 @@ JxlVDcPlanes:
     inc ecx
     cmp ecx,r14d
     jb .decode
+.decodedc:
     mov rsi,rbx
     mov rdi,[rbp+16]
     lea ecx,[r14*2+r14]
@@ -522,7 +549,11 @@ JxlVToBgraSDR:
     push r13
     push r14
     push r15
-    sub rsp,48
+    sub rsp,112
+    vmovups [rsp+48],xmm6
+    vmovups [rsp+64],xmm7
+    vmovups [rsp+80],xmm8
+    vmovups [rsp+96],xmm9
     xor eax,eax
     test rcx,rcx
     jz .done
@@ -547,6 +578,56 @@ JxlVToBgraSDR:
     lea r13,[rbx+r12*4]
     lea r14,[r13+r12*4]
     xor esi,esi
+    cmp r12d,8
+    jb .pixel
+.pixel8:
+    vmovups ymm0,[rbx+rsi*4]
+    vmovups ymm1,[r13+rsi*4]
+    vmovups ymm2,[r14+rsi*4]
+    vaddps ymm6,ymm1,ymm0
+    vsubps ymm7,ymm1,ymm0
+    vbroadcastss ymm5,[rel JVFBiasRoot]
+    vaddps ymm6,ymm6,ymm5
+    vaddps ymm7,ymm7,ymm5
+    vaddps ymm8,ymm2,ymm5
+    vbroadcastss ymm5,[rel JVFBias]
+    vmulps ymm0,ymm6,ymm6
+    vmulps ymm6,ymm0,ymm6
+    vsubps ymm6,ymm6,ymm5
+    vmulps ymm0,ymm7,ymm7
+    vmulps ymm7,ymm0,ymm7
+    vsubps ymm7,ymm7,ymm5
+    vmulps ymm0,ymm8,ymm8
+    vmulps ymm8,ymm0,ymm8
+    vsubps ymm8,ymm8,ymm5
+%macro JVF_COL8 1
+    vbroadcastss ymm0,[rel JVFMatrix+%1*12]
+    vmulps ymm0,ymm0,ymm6
+    vbroadcastss ymm1,[rel JVFMatrix+%1*12+4]
+    vfmadd231ps ymm0,ymm7,ymm1
+    vbroadcastss ymm1,[rel JVFMatrix+%1*12+8]
+    vfmadd231ps ymm0,ymm8,ymm1
+    call JVFSrgbThreshold8
+%endmacro
+    JVF_COL8 0
+    vpslld ymm9,ymm0,16
+    JVF_COL8 1
+    vpslld ymm0,ymm0,8
+    vpor ymm9,ymm9,ymm0
+    JVF_COL8 2
+    vpor ymm9,ymm9,ymm0
+    mov eax,0xff000000
+    vmovd xmm0,eax
+    vpbroadcastd ymm0,xmm0
+    vpor ymm9,ymm9,ymm0
+    vmovdqu [rdi+rsi*4],ymm9
+    add esi,8
+    lea eax,[rsi+8]
+    cmp eax,r12d
+    jbe .pixel8
+    vzeroupper
+    cmp esi,r12d
+    jae .ok
 .pixel:
     vmovss xmm0,[rbx+rsi*4]
     vmovss xmm1,[r13+rsi*4]
@@ -591,12 +672,18 @@ JxlVToBgraSDR:
     inc esi
     cmp esi,r12d
     jb .pixel
+.ok:
     mov eax,1
     jmp .done
 .bad:
     xor eax,eax
 .done:
-    add rsp,48
+    vmovups xmm6,[rsp+48]
+    vmovups xmm7,[rsp+64]
+    vmovups xmm8,[rsp+80]
+    vmovups xmm9,[rsp+96]
+    vzeroupper
+    add rsp,112
     pop r15
     pop r14
     pop r13
@@ -605,6 +692,32 @@ JxlVToBgraSDR:
     pop rsi
     pop rbx
     ret
+ ; Eight parallel exact lower bounds on the same 255 float thresholds.
+; All intervals have 256 candidate values initially; exactly 8 halving
+; steps, final midpoint never >254. Ordered GE matches scalar VCOMISS
+; (unordered/NaN takes lower branch). Preserve YMM6..9 used by caller.
+JVFSrgbThreshold8:
+    vpxor ymm1,ymm1,ymm1
+    vpcmpeqd ymm2,ymm2,ymm2
+    vpsrld ymm2,ymm2,24         ; high 255
+    lea rdx,[rel JVFThresholds]
+    mov ecx,8
+.loop:
+    vpaddd ymm3,ymm1,ymm2
+    vpsrld ymm3,ymm3,1
+    vpcmpeqd ymm4,ymm4,ymm4
+    vgatherdps ymm5,[rdx+ymm3*4],ymm4
+    vcmpps ymm4,ymm0,ymm5,0x1d ; ordered >= threshold
+    vpblendvb ymm2,ymm3,ymm2,ymm4
+    vpcmpeqd ymm5,ymm5,ymm5
+    vpsrld ymm5,ymm5,31
+    vpaddd ymm3,ymm3,ymm5
+    vpblendvb ymm1,ymm1,ymm3,ymm4
+    dec ecx
+    jnz .loop
+    vmovdqa ymm0,ymm1
+    ret
+
 JVFSrgbThreshold:
     xor eax,eax
     mov ecx,255

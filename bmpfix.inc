@@ -720,3 +720,297 @@ DecodeBmpRleNative:
 ; -208 dstRow/ecrits, -216 x brut/total RLE, -224..-240 temporaires.
 ; BmpRlePut (cadre partage) lit -48 w, -56 h, -64 topdown, -128 out,
 ; -136 palette, -184 x, -192 y, -208 ecrits.
+
+; Strict top-level BI_RGB 24/32-bit BMP thumbnail fast path. All source
+; bytes are still read and file bounds validated; only selected source
+; samples are converted, not the full BGRA raster. Exact historical
+; MakeThumb center-aligned, two-step rounded bilinear, opaque alpha.
+; All other variants and malformed headers fall back to original decoder.
+%define BMP_THUMB_TAG 0x424d5054
+DecodeBmpThumbNative:
+    cmp rdx,54
+    jb DecodeBmpRleNative
+    cmp word [rcx],0x4d42
+    jne DecodeBmpRleNative
+    cmp dword [rcx+14],40
+    jb DecodeBmpRleNative
+    cmp word [rcx+26],1
+    jne DecodeBmpRleNative
+    cmp dword [rcx+30],0
+    jne DecodeBmpRleNative
+    movzx eax,word [rcx+28]
+    cmp eax,24
+    je .bpp_ok
+    cmp eax,32
+    jne DecodeBmpRleNative
+.bpp_ok:
+    cmp r8d,64
+    jb DecodeBmpRleNative
+    cmp r8d,256
+    ja DecodeBmpRleNative
+    mov eax,[rcx+18]
+    test eax,eax
+    jle DecodeBmpRleNative
+    cmp eax,16384
+    ja DecodeBmpRleNative
+    mov r10d,[rcx+22]
+    test r10d,r10d
+    jz DecodeBmpRleNative
+    cmp r10d,-16384
+    jl DecodeBmpRleNative
+    cmp r10d,16384
+    jg DecodeBmpRleNative
+    mov r11d,r10d
+    neg r11d
+    test r10d,r10d
+    cmovs r10d,r11d
+    mov r11d,eax
+    imul r11d,r10d
+    cmp r11d,67108864
+    ja DecodeBmpRleNative
+    ; Strict large-photo downscale only; no pixel-art/upscale semantics.
+    mov r11d,eax
+    cmp r11d,r10d
+    cmovb r11d,r10d
+    cmp r11d,128
+    jbe DecodeBmpRleNative
+    cmp r11d,r8d
+    jbe DecodeBmpRleNative
+    ; Validate header and complete raw stride range before writing output.
+    mov eax,[rcx+14]
+    add rax,14
+    mov r11d,[rcx+10]
+    cmp rax,r11
+    ja DecodeBmpRleNative
+    mov eax,[rcx+18]
+    movzx r11d,word [rcx+28]
+    shr r11d,3
+    imul eax,r11d
+    add eax,3
+    and eax,-4
+    imul rax,r10
+    mov r11d,[rcx+10]
+    add rax,r11
+    cmp rax,rdx
+    ja DecodeBmpRleNative
+    ; Fast path descriptor + x table (3 dwords per destination x).
+    push rbp
+    mov rbp,rsp
+    push rbx
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,3272
+    mov r12,r9                    ; info
+    mov r13,rcx                   ; source file
+    mov eax,[r13+22]
+    mov [rbp-112],eax
+    mov r14d,[r13+18]             ; width
+    mov r15d,r10d                 ; absolute height
+    mov [rbp-64],rdx               ; source len
+    mov [rbp-72],r8                ; target max
+    movzx eax,word [r13+28]
+    shr eax,3
+    mov [rbp-80],rax               ; bytes per pixel
+    imul eax,r14d
+    add eax,3
+    and eax,-4
+    mov [rbp-88],rax               ; stride
+    mov eax,[r13+10]
+    add r13,rax                    ; source data base
+    mov eax,r14d
+    cmp eax,r15d
+    jb .portrait
+    mov eax,[rbp-72]
+    mov [rbp-96],rax               ; output width
+    imul eax,r15d
+    xor edx,edx
+    div r14d
+    test eax,eax
+    jnz .setheight
+    inc eax
+.setheight:
+    mov [rbp-104],rax
+    jmp .dims_done
+.portrait:
+    mov eax,[rbp-72]
+    mov [rbp-104],rax
+    imul eax,r14d
+    xor edx,edx
+    div r15d
+    test eax,eax
+    jnz .setwidth
+    inc eax
+.setwidth:
+    mov [rbp-96],rax
+.dims_done:
+    mov [r12+INF_SRCW],r14d
+    mov [r12+INF_SRCH],r15d
+    mov eax,[rbp-96]
+    mov [r12+INF_OUTW],eax
+    mov edx,[rbp-104]
+    mov [r12+INF_OUTH],edx
+    mov dword [r12+INF_SCALE],1
+    mov dword [r12+INF_FMT],'B'
+    mov ecx,[rbp-80]
+    shl ecx,11
+    or ecx,39
+    mov [r12+INF_DETAIL],ecx
+    mov dword [r12+INF_DIAG1],0
+    imul rax,rdx
+    shl rax,2
+    cmp rax,[r12+INF_OUTCAP]
+    ja .outsmall
+    mov rdi,[r12+INF_OUTPTR]
+    test rdi,rdi
+    jz .outsmall
+    ; Same full-source budget charge, no relaxation of original guards.
+    mov rcx,r12
+    call BudgetInit
+    mov edx,r14d
+    imul edx,r15d
+    shr edx,2
+    mov rax,[rbp-64]
+    shr rax,2
+    add rdx,rax
+    add rdx,4096
+    call BudgetCharge
+    test eax,eax
+    jz .fail
+    xor esi,esi
+.xtable:
+    mov ecx,esi
+    mov edx,r14d
+    mov r8d,[rbp-96]
+    call PngThumbAxis
+    imul eax,[rbp-80]
+    imul edx,[rbp-80]
+    lea r10,[rbp-3264]
+    lea r9,[rsi*2+rsi]
+    mov [r10+r9*4],eax
+    mov [r10+r9*4+4],edx
+    mov [r10+r9*4+8],r8d
+    inc esi
+    cmp esi,[rbp-96]
+    jb .xtable
+    xor esi,esi
+.yloop:
+    mov ecx,esi
+    mov edx,r15d
+    mov r8d,[rbp-104]
+    call PngThumbAxis
+    mov [rbp-120],r8d
+    cmp dword [rbp-112],0
+    jl .topdown
+    mov ecx,r15d
+    dec ecx
+    sub ecx,eax
+    mov eax,ecx
+    mov ecx,r15d
+    dec ecx
+    sub ecx,edx
+    mov edx,ecx
+.topdown:
+    imul rax,[rbp-88]
+    imul rdx,[rbp-88]
+    lea r8,[r13+rax]             ; row0
+    lea r9,[r13+rdx]             ; row1
+    ; FY saved before coordinate arithmetic; vector lane weights.
+    mov eax,[rbp-120]
+    mov edx,256
+    sub edx,eax
+    vmovd xmm5,edx
+    vpbroadcastw xmm5,xmm5
+    vmovd xmm1,eax
+    vpbroadcastw xmm1,xmm1
+    vpunpcklqdq xmm5,xmm5,xmm1
+    mov eax,128
+    vmovd xmm4,eax
+    vpbroadcastw xmm4,xmm4
+    lea r10,[rbp-3264]
+    mov rax,[rbp-96]
+    lea rax,[rax*2+rax]
+    lea r11,[r10+rax*4]
+.xloop:
+    mov eax,[r10]
+    mov edx,[r10+4]
+    cmp qword [rbp-80],4
+    je .rgba
+    ; Exact three-byte load, including the last pixel without padding.
+    movzx ecx,word [r8+rax]
+    movzx ebx,byte [r8+rax+2]
+    shl ebx,16
+    or ecx,ebx
+    vmovd xmm0,ecx
+    movzx ecx,word [r9+rax]
+    movzx ebx,byte [r9+rax+2]
+    shl ebx,16
+    or ecx,ebx
+    vpinsrd xmm0,xmm0,ecx,1
+    movzx ecx,word [r8+rdx]
+    movzx ebx,byte [r8+rdx+2]
+    shl ebx,16
+    or ecx,ebx
+    vmovd xmm1,ecx
+    movzx ecx,word [r9+rdx]
+    movzx ebx,byte [r9+rdx+2]
+    shl ebx,16
+    or ecx,ebx
+    vpinsrd xmm1,xmm1,ecx,1
+    jmp .blend
+.rgba:
+    vmovd xmm0,[r8+rax]
+    vpinsrd xmm0,xmm0,[r9+rax],1
+    vmovd xmm1,[r8+rdx]
+    vpinsrd xmm1,xmm1,[r9+rdx],1
+.blend:
+    vpbroadcastw xmm2,[r10+8]
+    vpsllw xmm3,xmm4,1
+    vpsubw xmm3,xmm3,xmm2
+    vpmovzxbw xmm0,xmm0
+    vpmovzxbw xmm1,xmm1
+    vpmullw xmm0,xmm0,xmm3
+    vpmullw xmm1,xmm1,xmm2
+    vpaddw xmm0,xmm0,xmm1
+    vpaddw xmm0,xmm0,xmm4
+    vpsrlw xmm0,xmm0,8
+    vpmullw xmm0,xmm0,xmm5
+    vpsrldq xmm1,xmm0,8
+    vpaddw xmm0,xmm0,xmm1
+    vpaddw xmm0,xmm0,xmm4
+    vpsrlw xmm0,xmm0,8
+    vpackuswb xmm0,xmm0,xmm0
+    vmovd eax,xmm0
+    or eax,0xff000000
+    mov [rdi],eax
+    add rdi,4
+    add r10,12
+    cmp r10,r11
+    jb .xloop
+    inc esi
+    cmp esi,[rbp-104]
+    jb .yloop
+    mov dword [r12+INF_DIAG1],BMP_THUMB_TAG
+    mov eax,1
+    jmp .done
+.outsmall:
+    mov byte [r12+INF_DETAIL],16
+    mov eax,2
+    jmp .done
+.fail:
+    xor eax,eax
+.done:
+    vzeroupper
+    add rsp,3272
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rbx
+    pop rbp
+    ret

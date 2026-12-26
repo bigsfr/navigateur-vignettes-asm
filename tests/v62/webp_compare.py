@@ -6,7 +6,7 @@ from PIL import Image
 ROOT=P.Path(__file__).resolve().parents[2]
 def run(c,**kw):return S.run(c,check=True,capture_output=True,**kw).stdout
 with tempfile.TemporaryDirectory() as td:
- t=P.Path(td);old=run(['git','-C',str(ROOT),'show','ea57f9effd98014376bf24401b2a64c27de4330b:webp.inc']).decode();new=(ROOT/'webp.inc').read_text()
+ t=P.Path(td);old=run(['git','-C',str(ROOT),'show','6f9b66250b357e59882e2fab75065b2fb9309400:webp.inc']).decode();new=(ROOT/'webp.inc').read_text()
  # Compile complete before/after wrappers, including unchanged VP8 decoder.
  for name,src in [('old',old),('new',new)]:
   (t/f'{name}.inc').write_text(src);(t/f'{name}.asm').write_text(f'BITS 64\ndefault rel\nglobal DecodeWebpNative\n%include "{name}.inc"\n%include "vp8.inc"\nsection .note.GNU-stack noalloc noexec nowrite progbits\n');run(['nasm','-f','elf64','-I',str(t)+'/', '-I',str(ROOT)+'/',str(t/f'{name}.asm'),'-o',str(t/f'{name}.o')]);run(['cc','-O2','-no-pie',str(ROOT/'tests/webp/harness.c'),str(t/f'{name}.o'),'-o',str(t/name)])

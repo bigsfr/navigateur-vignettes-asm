@@ -7,6 +7,7 @@
 void *threadWorkPtr[4],*threadPixPtr[4],*threadFileBufPtr[4];
 uint64_t threadWorkCap[4],threadPixCap[4],threadFileBufCap[4];
 static int allocfail,freefail,allocs,frees;
+MS uint64_t GetTickCount64(void){return 1;}
 MS void* VirtualAlloc(void *p,size_t n,unsigned type,unsigned prot){(void)p;(void)type;(void)prot;if(allocfail)return NULL;allocs++;return malloc(n);}
 MS int VirtualFree(void*p,size_t n,unsigned type){(void)n;(void)type;if(freefail)return 0;frees++;free(p);return 1;}
 extern MS int EnsureThreadBuffers(void*);
