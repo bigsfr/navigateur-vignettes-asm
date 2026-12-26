@@ -600,7 +600,7 @@ class Parser:
             elif typ == 3 or typ == 7:
                 if typ == 3 and not seen_frame_header:
                     seen_frame_header = 1
-                    self.parse_frame_header(payload, is_frame_obu=False)
+                    self.parse_frame_header(payload, is_frame_obu=False, item_rel=p)
                     r['frame_seen'] = 1
             elif typ == 6:
                 if not seen_frame_header:
@@ -1086,6 +1086,7 @@ class Parser:
         r['base_q'] = br.f(8)
         dq_y = self.read_delta_q(br)
         if s['num_planes'] > 1:
+            r['diff_uv_bitpos'] = (r['item_off'] + r.get('_frame_item_rel', 0)) * 8 + br.pos
             diff_uv = br.f(1) if s['separate_uv'] else 0
             dq_u_dc = self.read_delta_q(br)
             dq_u_ac = self.read_delta_q(br)
@@ -1097,10 +1098,12 @@ class Parser:
         else:
             dq_u_dc = dq_u_ac = dq_v_dc = dq_v_ac = 0
         self.quant_deltas = [dq_y, dq_u_dc, dq_u_ac, dq_v_dc, dq_v_ac]
-        if br.f(1):  # using_qmatrix
-            br.f(4); br.f(4)
-            if s['separate_uv']:
-                br.f(4)
+        r['using_qmatrix'] = br.f(1)
+        if r['using_qmatrix']:
+            r['qm_y_bitpos'] = (r['item_off'] + r.get('_frame_item_rel', 0)) * 8 + br.pos
+            r['qm_y'], r['qm_u'] = br.f(4), br.f(4)
+            r['qm_v_separate'] = s['separate_uv']
+            r['qm_v'] = br.f(4) if s['separate_uv'] else r['qm_u']
 
     def segmentation(self, br):
         r = self.r

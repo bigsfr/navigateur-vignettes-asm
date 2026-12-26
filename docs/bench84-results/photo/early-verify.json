@@ -1,0 +1,202 @@
+{
+  "edgeBudgetComparisons": 30,
+  "defaultBudgetComparisons": {
+    "16383x1-alpha.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 14355352
+    },
+    "16383x1-opaque.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 14228224
+    },
+    "16383x17-alpha.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 28824368
+    },
+    "16383x17-opaque.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 28439040
+    },
+    "17x16383-alpha.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 37173179
+    },
+    "17x16383-opaque.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 36754240
+    },
+    "1x16383-alpha.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 22728963
+    },
+    "1x16383-opaque.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 22576256
+    },
+    "2336x2336-alpha.webp": {
+      "accepted": false,
+      "detail": 33,
+      "minMeasuredUnits": 301974920
+    },
+    "2336x2336-opaque.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 296346688
+    },
+    "2337x2336-alpha.webp": {
+      "accepted": false,
+      "detail": 33,
+      "minMeasuredUnits": 304008154
+    },
+    "2337x2336-opaque.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 298370432
+    },
+    "2352x2352-alpha.webp": {
+      "accepted": false,
+      "detail": 33,
+      "minMeasuredUnits": 306116124
+    },
+    "2352x2352-opaque.webp": {
+      "accepted": false,
+      "detail": 33,
+      "minMeasuredUnits": 300411712
+    },
+    "2353x2352-opaque.webp": {
+      "accepted": false,
+      "detail": 33,
+      "minMeasuredUnits": 302447104
+    },
+    "4096x4096-opaque.webp": {
+      "accepted": false,
+      "detail": 33,
+      "minMeasuredUnits": 909509376
+    },
+    "cap3072.webp": {
+      "accepted": false,
+      "detail": 33,
+      "minMeasuredUnits": 511727680
+    },
+    "extended2048.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 260538876
+    },
+    "flat2048.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 227789440
+    },
+    "lossless.webp": {
+      "accepted": true,
+      "detail": 31,
+      "minMeasuredUnits": 1414792
+    },
+    "photo2048.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 243347200
+    },
+    "rawalpha-filter0.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 4215488
+    },
+    "rawalpha-filter1.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 4215488
+    },
+    "rawalpha-filter2.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 4215488
+    },
+    "rawalpha-filter3.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 4215488
+    },
+    "replica2048.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 260155132
+    },
+    "small.webp": {
+      "accepted": true,
+      "detail": 0,
+      "minMeasuredUnits": 20784832
+    }
+  },
+  "timings": {
+    "cap3072.webp": {
+      "before": {
+        "medianMs": 86.6609,
+        "status": 0,
+        "detail": 33
+      },
+      "after": {
+        "medianMs": 0.0639,
+        "status": 0,
+        "detail": 33
+      }
+    },
+    "2352x2352-opaque.webp": {
+      "before": {
+        "medianMs": 14.3516,
+        "status": 0,
+        "detail": 33
+      },
+      "after": {
+        "medianMs": 0.0595,
+        "status": 0,
+        "detail": 33
+      }
+    },
+    "4096x4096-opaque.webp": {
+      "before": {
+        "medianMs": 18.648,
+        "status": 0,
+        "detail": 33
+      },
+      "after": {
+        "medianMs": 0.076,
+        "status": 0,
+        "detail": 33
+      }
+    },
+    "replica2048.webp": {
+      "before": {
+        "medianMs": 522.3259,
+        "status": 1,
+        "detail": 0
+      },
+      "after": {
+        "medianMs": 504.2867,
+        "status": 1,
+        "detail": 0
+      }
+    },
+    "baseline.jpg": {
+      "before": {
+        "medianMs": 2.9502,
+        "status": 1,
+        "detail": 0
+      },
+      "after": {
+        "medianMs": 2.7395,
+        "status": 1,
+        "detail": 0
+      }
+    }
+  }
+}

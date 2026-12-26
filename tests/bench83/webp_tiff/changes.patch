@@ -1,0 +1,310 @@
+--- a/anieps.inc
++++ b/anieps.inc
+@@ -819,48 +819,33 @@
+     ja .fail                      ; code > nextCode : corrompu
+     je .kwkwk
+     ; entree normale : chaine code -> pile (inverse)
+-    mov qword [rbp-144],0         ; entryLen
+     mov rax,[rbp-136]
+-    mov [rbp-152],rax             ; c
++.chainstart:
++    mov rcx,[rbp-40]
++    lea r8,[rcx+20480]
++    xor r9d,r9d
+ .chain:
+-    mov rax,[rbp-152]
+-    cmp rax,256
++    cmp r9d,8192
++    jae .fail
++    cmp eax,256
+     jb .chainlast
+-    cmp qword [rbp-144],8192
+-    jae .fail
+-    mov rcx,[rbp-40]
+-    movzx edx,byte [rcx+rax+16384]
+-    mov rcx,[rbp-40]
+-    add rcx,20480
+-    add rcx,[rbp-144]
+-    mov [rcx],dl
+-    inc qword [rbp-144]
+-    mov rcx,[rbp-40]
+-    mov rax,[rbp-152]
+-    mov eax,[rcx+rax*4]           ; prefix (signe)
+-    movsxd rax,eax
+-    test rax,rax
+-    js .fail                      ; chaine cassee (ne doit pas arriver)
+-    mov [rbp-152],rax
++    mov dl,[rcx+rax+16384]
++    mov [r8+r9],dl
++    inc r9d
++    mov eax,[rcx+rax*4]
++    test eax,eax
++    js .fail
+     jmp .chain
+ .chainlast:
+-    cmp qword [rbp-144],8192
+-    jae .fail
+-    mov rcx,[rbp-40]
+-    add rcx,20480
+-    add rcx,[rbp-144]
+-    mov rax,[rbp-152]
+-    mov [rcx],al                  ; suffix[c]=c
+-    inc qword [rbp-144]
+-    mov rax,[rbp-152]
+-    mov [rbp-160],rax             ; entryFirst = dernier empile
++    mov [r8+r9],al
++    inc r9d
++    mov [rbp-144],r9
++    mov [rbp-160],rax
+     jmp .emit
+ .kwkwk:
+     ; entree = chaine(prev) + prevFirst
+-    mov qword [rbp-144],0
+     mov rax,[rbp-104]
+-    mov [rbp-152],rax
+-    jmp .chain                    ; .chainlast pose entryFirst=prevFirst
++    jmp .chainstart
+ .first:
+     cmp qword [rbp-136],256
+     jae .fail                     ; premier code apres Clear >= 256
+@@ -884,21 +869,19 @@
+     cmp rax,[rbp-32]
+     ja .fail                      ; depassement dst
+     ; emettre pile a l'envers
+-    mov rax,[rbp-144]
+-    mov [rbp-176],rax             ; i = entryLen
++    mov rcx,[rbp-144]
++    mov r8,[rbp-40]
++    lea r8,[r8+20480]
++    mov r9,[rbp-24]
++    add r9,[rbp-80]
++    add [rbp-80],rcx
+ .emitloop:
+-    cmp qword [rbp-176],0
+-    je .emitkw
+-    dec qword [rbp-176]
+-    mov rcx,[rbp-40]
+-    add rcx,20480
+-    add rcx,[rbp-176]
+-    movzx eax,byte [rcx]
+-    mov rcx,[rbp-24]
+-    add rcx,[rbp-80]
+-    mov [rcx],al
+-    inc qword [rbp-80]
+-    jmp .emitloop
++    dec rcx
++    mov al,[r8+rcx]
++    mov [r9],al
++    inc r9
++    test rcx,rcx
++    jnz .emitloop
+ .emitkw:
+     cmp qword [rbp-104],-1
+     je .added
+--- a/webp.inc
++++ b/webp.inc
+@@ -267,16 +267,21 @@
+ 
+ ; WlHuffDecode(rsi=code) -> eax symbole ; err pose si tronque/invalide
+ WlHuffDecode:
++    mov eax,[rsi+WL_CODE_SINGLE]
++    test eax,eax
++    js .many
++    ret
++.many:
+     push rbp
+     mov rbp,rsp
+     push r12
+     push r13
+     sub rsp,32
+     mov r12,rsi
+-    mov eax,[r12+WL_CODE_SINGLE]
+-    test eax,eax
+-    jns .ret                    ; symbole unique : zero bit consomme
++    cmp qword [rbx-72],10
++    jae .peek10
+     call WlRefill
++.peek10:
+     mov rax,[rbx-64]
+     and eax,1023
+     mov eax,[r12+rax*4]         ; entree sym | len<<16
+--- a/vp8.inc
++++ b/vp8.inc
+@@ -3480,6 +3480,8 @@
+ 
+ ; Vp8Convert : YUV -> BGRA outPtr, alpha 255
+ Vp8Convert:
++    push rsi
++    push rdi
+     push r12
+     push r13
+     push r14
+@@ -3488,20 +3490,68 @@
+ .y:
+     cmp r12,[rbp-56]
+     jae .done
++    mov rsi,r12
++    shr rsi,1
++    lea rdi,[rsi-1]
++    lea rcx,[rsi+1]
++    test r12b,1
++    cmovnz rdi,rcx
++    xor eax,eax
++    cmp rdi,rax
++    cmovl rdi,rax
++    mov rcx,[rbp-88]
++    shr rcx,1
++    dec rcx
++    cmp rdi,rcx
++    cmovg rdi,rcx
++    mov rcx,[rbp-80]
++    shr rcx,1
++    imul rsi,rcx
++    imul rdi,rcx
+     xor r13d,r13d               ; x
+ .x:
+     cmp r13,[rbp-48]
+     jae .nexty
+-    mov [rbp-580],r13
+-    mov [rbp-588],r12
+-    mov rax,[rbp-372]
+-    mov [rbp-572],rax
+-    call Vp8ChromaSample
+-    mov r14d,eax                ; U
+-    mov rax,[rbp-380]
+-    mov [rbp-572],rax
+-    call Vp8ChromaSample
+-    mov r15d,eax                ; V
++    mov r10,r13
++    shr r10,1
++    lea r11,[r10-1]
++    lea rcx,[r10+1]
++    test r13b,1
++    cmovnz r11,rcx
++    xor eax,eax
++    cmp r11,rax
++    cmovl r11,rax
++    mov rcx,[rbp-80]
++    shr rcx,1
++    dec rcx
++    cmp r11,rcx
++    cmovg r11,rcx
++    mov rcx,[rbp-372]
++    lea rax,[rcx+rsi]
++    add rcx,rdi
++    movzx edx,byte [rax+r10]
++    lea edx,[rdx+rdx*8]
++    movzx eax,byte [rax+r11]
++    movzx r8d,byte [rcx+r10]
++    add eax,r8d
++    lea eax,[rax+rax*2]
++    movzx ecx,byte [rcx+r11]
++    add eax,edx
++    lea r14d,[rax+rcx+8]
++    shr r14d,4
++    mov rcx,[rbp-380]
++    lea rax,[rcx+rsi]
++    add rcx,rdi
++    movzx edx,byte [rax+r10]
++    lea edx,[rdx+rdx*8]
++    movzx eax,byte [rax+r11]
++    movzx r8d,byte [rcx+r10]
++    add eax,r8d
++    lea eax,[rax+rax*2]
++    movzx ecx,byte [rcx+r11]
++    add eax,edx
++    lea r15d,[rax+rcx+8]
++    shr r15d,4
+     mov rax,r12
+     imul rax,[rbp-80]
+     add rax,r13
+@@ -3509,55 +3559,36 @@
+     movzx eax,byte [rcx+rax]
+     sub eax,16
+     imul eax,19077
+-    movsxd rax,eax
+-    mov [rbp-1358],rax          ; yterm
+-    ; R
+-    mov eax,r15d
+-    sub eax,128
+-    imul eax,26149
+-    movsxd rax,eax
+-    add rax,[rbp-1358]
+-    add rax,8192
+-    sar rax,14
+-    call Vp8Clamp255
+-    push rax
+-    ; G
+-    mov eax,r14d
+-    sub eax,128
+-    imul eax,-6419
+-    movsxd rcx,eax
+-    mov eax,r15d
+-    sub eax,128
+-    imul eax,-13320
+-    movsxd rax,eax
+-    add rax,rcx
+-    add rax,[rbp-1358]
+-    add rax,8192
+-    sar rax,14
+-    call Vp8Clamp255
+-    push rax
+-    ; B
+-    mov eax,r14d
+-    sub eax,128
+-    imul eax,33050
+-    movsxd rax,eax
+-    add rax,[rbp-1358]
+-    add rax,8192
+-    sar rax,14
+-    call Vp8Clamp255
+-    ; store BGRA
++    lea r8d,[eax+8192]
++    sub r14d,128
++    sub r15d,128
++    imul eax,r15d,26149
++    add eax,r8d
++    sar eax,14
++    movd xmm0,eax
++    imul eax,r14d,-6419
++    imul edx,r15d,-13320
++    add eax,edx
++    add eax,r8d
++    sar eax,14
++    movd xmm1,eax
++    imul eax,r14d,33050
++    add eax,r8d
++    sar eax,14
++    movd xmm2,eax
++    pcmpeqd xmm3,xmm3
++    psrld xmm3,24
++    punpckldq xmm2,xmm1
++    punpckldq xmm0,xmm3
++    punpcklqdq xmm2,xmm0
++    packssdw xmm2,xmm2
++    packuswb xmm2,xmm2
+     mov rcx,r12
+     imul rcx,[rbp-48]
+     add rcx,r13
+-    shl rcx,2
+     mov rdx,[rbp-24]
+     mov rdx,[rdx+16]
+-    mov [rdx+rcx],al
+-    pop rax
+-    mov [rdx+rcx+1],al
+-    pop rax
+-    mov [rdx+rcx+2],al
+-    mov byte [rdx+rcx+3],255
++    movd [rdx+rcx*4],xmm2
+     inc r13
+     jmp .x
+ .nexty:
+@@ -3568,6 +3599,8 @@
+     pop r14
+     pop r13
+     pop r12
++    pop rdi
++    pop rsi
+     ret
+ 
+ ; Vp8Alpha : applique ALPH si present. Echec -> alpha opaque, detail 35.

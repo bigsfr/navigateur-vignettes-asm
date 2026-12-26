@@ -1,0 +1,5 @@
+portrait-mixte-18-yuv420p.avif 244154 octets 1950243 echantillons de reference BGRA exact 65b50f1c43dfd18d
+portrait-mixte-30-yuv420p.avif 170562 octets 1950243 echantillons de reference BGRA exact c4e4aa6d5c602743
+portrait-mixte-40-yuv420p.avif 101860 octets 1950243 echantillons de reference BGRA exact 0e44d1b56bd53639
+portrait-mixte-25-yuv444p10le.avif 281394 octets 3898125 echantillons de reference BGRA exact d4f00110de8ae470
+portrait-mixte-35-gray.avif 120775 octets 1299375 echantillons de reference BGRA exact e80e4c1e9df3da3e

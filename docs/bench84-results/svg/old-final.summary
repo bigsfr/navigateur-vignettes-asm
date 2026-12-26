@@ -1,0 +1,10 @@
+corpus: 125 cas, 59 compares a la reference, pire diff moyenne 0.647/255, pire fraction diff>32 0.0078
+exact/AA/composition/aire: ok
+capacites: ok (workNeeded 100x50 = 9271936)
+limites: ok
+fuzz: 600 cas, 0 crash, rc={0: 375, 1: 179, 4: 46}
+bench 200 formes thumb=256: 3.431 ms/img (processus+harnais inclus, 200 iterations)
+bench 200 formes thumb=64: 1.066 ms/img (processus+harnais inclus, 500 iterations)
+bench simple thumb=256: 1.854 ms/img
+
+TOUT PASSE

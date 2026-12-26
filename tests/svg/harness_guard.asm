@@ -265,6 +265,9 @@ _start:
     mov rax,[args+72]
     mov eax,[rax+44]
     mov [hdr+72],rax
+    mov rax,[args+72]
+    mov eax,[rax+88]
+    mov [hdr+88],rax           ; V84 reason subsidiary code
     mov eax,1
     mov edi,1
     lea rsi,[hdr]

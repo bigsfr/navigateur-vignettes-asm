@@ -1,0 +1,16 @@
+fixtures/cap3072.webp before
+worker0 bytes work=16777216 pixels=37748736 input=1048576
+fixtures/cap3072.webp after
+worker0 bytes work=16777216 pixels=4194304 input=1048576
+early-extra/4096x4096-opaque.webp before
+worker0 bytes work=28311552 pixels=67108864 input=1048576
+early-extra/4096x4096-opaque.webp after
+worker0 bytes work=16777216 pixels=4194304 input=1048576
+early-extra/2352x2352-opaque.webp before
+worker0 bytes work=16777216 pixels=23068672 input=1048576
+early-extra/2352x2352-opaque.webp after
+worker0 bytes work=16777216 pixels=4194304 input=1048576
+fixtures/replica2048.webp before
+worker0 bytes work=58720256 pixels=16777216 input=1048576
+fixtures/replica2048.webp after
+worker0 bytes work=58720256 pixels=16777216 input=1048576

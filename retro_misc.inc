@@ -190,6 +190,118 @@ RM_ENTRY DecodeRetroMsxSc5Native,2,'5'
     mov qword [rbp+RM_STRIDE],128
     mov qword [rbp+RM_AUXB],0x7680
     jmp RMMsxNibbleBody
+; MSX2 SCREEN 6: one standalone BSAVE, 512x192/212, packed 2 bpp.
+RM_ENTRY DecodeRetroMsxSc6Native,40,'6'
+    mov rcx,[rbp+RM_BUF]
+    cmp qword [rbp+RM_LEN],7
+    jb RMFail
+    cmp byte [rcx],0xfe
+    jne RMFail
+    cmp word [rcx+1],0
+    jne RMFail
+    cmp word [rcx+5],0
+    jne RMFail
+    movzx eax,word [rcx+3]
+    inc eax
+    lea rdx,[rax+7]
+    cmp rdx,[rbp+RM_LEN]
+    jne RMFail
+    mov qword [rbp+RM_H],192
+    cmp eax,24576
+    je .setup
+    mov qword [rbp+RM_H],212
+    cmp eax,27136
+    je .setup
+    cmp eax,0x76a0
+    je .setup
+    cmp eax,32768
+    jne RMFail
+.setup:
+    mov [rbp+RM_EXTENT],rax
+    mov qword [rbp+RM_DATAOFF],7
+    mov qword [rbp+RM_W],512
+    call RMCheck
+    cmp eax,1
+    jne RMExit
+    cmp qword [rbp+RM_EXTENT],0x76a0
+    jb .default
+    mov eax,0x7680
+    call RMMsxPalAt
+    jmp .begin
+.default:
+    call RMMsxDefaultPal
+.begin:
+    mov r9,[rbp+RM_BUF]
+    add r9,7
+    mov r11,[rbp+RM_OUTCUR]
+    mov r10,[rbp+RM_H]
+    shl r10,7
+    lea r8,[rbp-RM_PALBASE]
+.byte:
+    movzx eax,byte [r9]
+    inc r9
+%rep 4
+    mov edx,eax
+    shr edx,6
+    and edx,3
+    mov ecx,[r8+rdx*4]
+    mov [r11],ecx
+    add r11,4
+    shl eax,2
+%endrep
+    dec r10
+    jnz .byte
+    jmp RMOk
+; KaGuYa AP: tightly packed straight BGRA rows, bottom to top even with BPP=24.
+RM_ENTRY DecodeKaguyaAp83,41,'A'
+    cmp qword [rbp+RM_LEN],12
+    jb RMFail
+    mov rcx,[rbp+RM_BUF]
+    cmp word [rcx],'AP'
+    jne RMFail
+    movzx eax,word [rcx+10]
+    cmp eax,24
+    je .dims
+    cmp eax,32
+    jne RMFail
+.dims:
+    mov eax,[rcx+2]
+    mov edx,[rcx+6]
+    cmp eax,16384
+    ja RMFail
+    cmp edx,16384
+    ja RMFail
+    mov [rbp+RM_W],rax
+    mov [rbp+RM_H],rdx
+    imul rax,rdx
+    lea rax,[rax*4+12]
+    cmp rax,[rbp+RM_LEN]
+    jne RMFail
+    call RMCheck
+    cmp eax,1
+    jne RMExit
+    mov r8,[rbp+RM_BUF]
+    add r8,12
+    mov r9,[rbp+RM_OUTCUR]
+    mov r10,[rbp+RM_W]
+    shl r10,2
+    mov r11,[rbp+RM_H]
+    mov rax,r11
+    imul rax,r10
+    add r9,rax
+.row:
+    sub r9,r10
+    xor eax,eax
+.pixel:
+    mov edx,[r8+rax]
+    mov [r9+rax],edx
+    add rax,4
+    cmp rax,r10
+    jb .pixel
+    add r8,r10
+    dec r11
+    jnz .row
+    jmp RMOk
 RM_ENTRY DecodeRetroMsxSc7Native,3,'7'
     mov qword [rbp+RM_W],512
     mov qword [rbp+RM_STRIDE],256
@@ -2118,6 +2230,7 @@ DecodeRetroMiscExtNative:
 section .data
 RMMiscExtTab:
     dq RMEsc2, DecodeRetroMsxSc2Native
+    dq RMEsc6, DecodeRetroMsxSc6Native
     dq RMEsc5, DecodeRetroMsxSc5Native
     dq RMEsc7, DecodeRetroMsxSc7Native
     dq RMEsc8, DecodeRetroMsxSc8Native
@@ -2143,6 +2256,7 @@ RMMiscExtTab:
     dq RMExga, DecodeRetroFalconXgaNative
     dq 0,0
 RMEsc2 db "sc2",0
+RMEsc6 db "sc6",0
 RMEsc5 db "sc5",0
 RMEsc7 db "sc7",0
 RMEsc8 db "sc8",0

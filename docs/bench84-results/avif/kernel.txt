@@ -1,0 +1,7 @@
+KERNEL exact 5472 combinations 3912192 positions: 19 tx sizes x 16 levels x 3 planes x 6 transform types; depths 8/10/12, 24-bit wrap and clipping
+BENCH_KERNEL 4x4 reference 4.035 tested 0.887 ns/coeff ratio 4.55
+BENCH_KERNEL 8x8 reference 3.777 tested 0.425 ns/coeff ratio 8.89
+BENCH_KERNEL 16x16 reference 3.637 tested 0.318 ns/coeff ratio 11.43
+BENCH_KERNEL 32x32 reference 3.659 tested 0.275 ns/coeff ratio 13.31
+BENCH_KERNEL 8x4 reference 4.078 tested 0.514 ns/coeff ratio 7.94
+BENCH_KERNEL 16x8 reference 3.668 tested 0.332 ns/coeff ratio 11.06

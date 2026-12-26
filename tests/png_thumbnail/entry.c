@@ -21,7 +21,7 @@ MS void *GetDC(void*a){(void)a;return (void*)1;}
 MS void *CreateCompatibleBitmap(void*a,unsigned w,unsigned h){(void)a;assert(w&&h&&w<=256&&h<=256);gw=w;gh=h;return (void*)2;}
 MS int SetDIBits(void*a,void*b,unsigned start,unsigned h,void*px,void*hdr,unsigned use){(void)a;(void)b;(void)start;(void)hdr;(void)use;assert(h==gh);memcpy(gdi,px,gw*gh*4);return h;}
 MS int DeleteObject(void*a){(void)a;return 1;}
-MS int ReleaseDC(void*a,void*b){(void)a;(void)b;return 1;}
+MS int ReleaseDC(void*a,void*b){assert(a==NULL && b==(void*)1);return 1;}
 static void p32(void*p,int off,uint32_t x){memcpy((char*)p+off,&x,4);}
 static uint32_t g32(void*p,int off){uint32_t x;memcpy(&x,(char*)p+off,4);return x;}
 static void trap(int sig,siginfo_t*si,void*u){ucontext_t*c=u;fprintf(stderr,"fault %p RIP %llx RAX %llx RCX %llx RDX %llx R8 %llx RSP %llx\n",si->si_addr,(unsigned long long)c->uc_mcontext.gregs[REG_RIP],(unsigned long long)c->uc_mcontext.gregs[REG_RAX],(unsigned long long)c->uc_mcontext.gregs[REG_RCX],(unsigned long long)c->uc_mcontext.gregs[REG_RDX],(unsigned long long)c->uc_mcontext.gregs[REG_R8],(unsigned long long)c->uc_mcontext.gregs[REG_RSP]);_Exit(128+sig);}

@@ -1,0 +1,121 @@
+{
+  "small.webp": [
+    {
+      "budget": 20784831,
+      "accepted": false,
+      "reasonDetail": 33
+    },
+    {
+      "budget": 20784832,
+      "accepted": true,
+      "reasonDetail": 0
+    },
+    {
+      "budget": 20784833,
+      "accepted": true,
+      "reasonDetail": 0
+    }
+  ],
+  "rawalpha-filter0.webp": [
+    {
+      "budget": 4215487,
+      "accepted": false,
+      "reasonDetail": 33
+    },
+    {
+      "budget": 4215488,
+      "accepted": true,
+      "reasonDetail": 0
+    },
+    {
+      "budget": 4215489,
+      "accepted": true,
+      "reasonDetail": 0
+    }
+  ],
+  "extended2048.webp": [
+    {
+      "budget": 260538875,
+      "accepted": false,
+      "reasonDetail": 33
+    },
+    {
+      "budget": 260538876,
+      "accepted": true,
+      "reasonDetail": 0
+    },
+    {
+      "budget": 260538877,
+      "accepted": true,
+      "reasonDetail": 0
+    }
+  ],
+  "2336x2336-opaque.webp": [
+    {
+      "budget": 296346687,
+      "accepted": false,
+      "reasonDetail": 33
+    },
+    {
+      "budget": 296346688,
+      "accepted": true,
+      "reasonDetail": 0
+    },
+    {
+      "budget": 296346689,
+      "accepted": true,
+      "reasonDetail": 0
+    }
+  ],
+  "2337x2336-opaque.webp": [
+    {
+      "budget": 298370431,
+      "accepted": false,
+      "reasonDetail": 33
+    },
+    {
+      "budget": 298370432,
+      "accepted": true,
+      "reasonDetail": 0
+    },
+    {
+      "budget": 298370433,
+      "accepted": true,
+      "reasonDetail": 0
+    }
+  ],
+  "1x16383-alpha.webp": [
+    {
+      "budget": 22728962,
+      "accepted": false,
+      "reasonDetail": 33
+    },
+    {
+      "budget": 22728963,
+      "accepted": true,
+      "reasonDetail": 0
+    },
+    {
+      "budget": 22728964,
+      "accepted": true,
+      "reasonDetail": 0
+    }
+  ],
+  "16383x17-alpha.webp": [
+    {
+      "budget": 28824367,
+      "accepted": false,
+      "reasonDetail": 33
+    },
+    {
+      "budget": 28824368,
+      "accepted": true,
+      "reasonDetail": 0
+    },
+    {
+      "budget": 28824369,
+      "accepted": true,
+      "reasonDetail": 0
+    }
+  ]
+}

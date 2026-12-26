@@ -819,48 +819,33 @@ LzwTiffDecode:
     ja .fail                      ; code > nextCode : corrompu
     je .kwkwk
     ; entree normale : chaine code -> pile (inverse)
-    mov qword [rbp-144],0         ; entryLen
     mov rax,[rbp-136]
-    mov [rbp-152],rax             ; c
+.chainstart:
+    mov rcx,[rbp-40]
+    lea r8,[rcx+20480]
+    xor r9d,r9d
 .chain:
-    mov rax,[rbp-152]
-    cmp rax,256
-    jb .chainlast
-    cmp qword [rbp-144],8192
+    cmp r9d,8192
     jae .fail
-    mov rcx,[rbp-40]
-    movzx edx,byte [rcx+rax+16384]
-    mov rcx,[rbp-40]
-    add rcx,20480
-    add rcx,[rbp-144]
-    mov [rcx],dl
-    inc qword [rbp-144]
-    mov rcx,[rbp-40]
-    mov rax,[rbp-152]
-    mov eax,[rcx+rax*4]           ; prefix (signe)
-    movsxd rax,eax
-    test rax,rax
-    js .fail                      ; chaine cassee (ne doit pas arriver)
-    mov [rbp-152],rax
+    cmp eax,256
+    jb .chainlast
+    mov dl,[rcx+rax+16384]
+    mov [r8+r9],dl
+    inc r9d
+    mov eax,[rcx+rax*4]
+    test eax,eax
+    js .fail
     jmp .chain
 .chainlast:
-    cmp qword [rbp-144],8192
-    jae .fail
-    mov rcx,[rbp-40]
-    add rcx,20480
-    add rcx,[rbp-144]
-    mov rax,[rbp-152]
-    mov [rcx],al                  ; suffix[c]=c
-    inc qword [rbp-144]
-    mov rax,[rbp-152]
-    mov [rbp-160],rax             ; entryFirst = dernier empile
+    mov [r8+r9],al
+    inc r9d
+    mov [rbp-144],r9
+    mov [rbp-160],rax
     jmp .emit
 .kwkwk:
     ; entree = chaine(prev) + prevFirst
-    mov qword [rbp-144],0
     mov rax,[rbp-104]
-    mov [rbp-152],rax
-    jmp .chain                    ; .chainlast pose entryFirst=prevFirst
+    jmp .chainstart
 .first:
     cmp qword [rbp-136],256
     jae .fail                     ; premier code apres Clear >= 256
@@ -884,21 +869,19 @@ LzwTiffDecode:
     cmp rax,[rbp-32]
     ja .fail                      ; depassement dst
     ; emettre pile a l'envers
-    mov rax,[rbp-144]
-    mov [rbp-176],rax             ; i = entryLen
+    mov rcx,[rbp-144]
+    mov r8,[rbp-40]
+    lea r8,[r8+20480]
+    mov r9,[rbp-24]
+    add r9,[rbp-80]
+    add [rbp-80],rcx
 .emitloop:
-    cmp qword [rbp-176],0
-    je .emitkw
-    dec qword [rbp-176]
-    mov rcx,[rbp-40]
-    add rcx,20480
-    add rcx,[rbp-176]
-    movzx eax,byte [rcx]
-    mov rcx,[rbp-24]
-    add rcx,[rbp-80]
-    mov [rcx],al
-    inc qword [rbp-80]
-    jmp .emitloop
+    dec rcx
+    mov al,[r8+rcx]
+    mov [r9],al
+    inc r9
+    test rcx,rcx
+    jnz .emitloop
 .emitkw:
     cmp qword [rbp-104],-1
     je .added

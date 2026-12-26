@@ -14,12 +14,12 @@ build.bat
 ```
 
 Le script vérifie les outils, assemble `main.asm`, lie et produit
-`navigateur-vignettes-v82.exe`. Alternative MSVC x64 (Developer Command
+`navigateur-vignettes-v84.exe`. Alternative MSVC x64 (Developer Command
 Prompt, NASM et Windows SDK installés) :
 
 ```bat
 nasm -f win64 main.asm -o main.obj
-link /NOLOGO /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:WinMain /NODEFAULTLIB /OUT:navigateur-vignettes-v82.exe main.obj kernel32.lib user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib
+link /NOLOGO /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:WinMain /NODEFAULTLIB /OUT:navigateur-vignettes-v84.exe main.obj kernel32.lib user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib
 ```
 
 Les seules DLL attendues sont Kernel32, User32, GDI32, Shell32, Comctl32
@@ -60,10 +60,14 @@ réussis si les données manquent. Voir les rapports spécifiques.
 
 ## Vérifier l’application sans utiliser un dossier personnel
 
-Pour un essai isolé, utilisez un dossier synthétique et définissez `VIGNETTES_START` avec son chemin absolu (moins de 260 octets ANSI). Le journal de cette version est `navigateur-v82.log` (rotation à 8 Mio). Une réussite sous Linux avec des appels simulés ne valide pas l’affichage réel sous Windows.
+Pour un essai isolé, utilisez un dossier synthétique et définissez `VIGNETTES_START` avec son chemin absolu (moins de 260 octets ANSI). Le journal de cette version est `navigateur-v84.log` (rotation à 8 Mio). Une réussite sous Linux avec des appels simulés ne valide pas l’affichage réel sous Windows.
 
 `VIGNETTES_WORKERS` accepte 4, 6, 8, 10 ou 12 (plafonné aux processeurs logiques). Par défaut 4. Validation V82 : voir les mesures 4/6/12 voies et le compromis mémoire dans [le rapport](V82-INTEGRATION.md). Lire les [mesures V74](V74-ALDER-LAKE.md) et [V75](V75-CACHE.md).
 
 V76 : utiliser les bancs documentés dans [VN](VN-CODECS-V76.md), [Amiga](FORMATS-AMIGA-V76.md), [Atari](../RAPPORT-ATARI-V76.md), [Photo](PHOTO-V76.md), [Textures](FORMATS-TEXTURES-V76.md) et [SVGZ](FORMATS-SVGZ-V76.md). Le générateur tests/v76_integration/large_fixtures.py prépare 12 grandes images et 12 contrôles synthétiques dans un nouveau dossier explicite.
 
 V82 : voir [tests et résultats d’intégration](V82-INTEGRATION.md) et [reproduction du banc](README-V82-BENCH.md). Les outils FFmpeg/libheif, RECOIL et ZX0 sont réservés aux tests ; aucun dans l’application.
+
+V83 : [tests et limites cloud](V83-INTEGRATION.md). Les validations V83 sont reprises dans le candidat V84 testé sous Windows.
+
+V84 : [tests et nouveautés](V84-INTEGRATION.md). Joindre la [notice BSD-2-Clause des tables AV1](LICENCE-TABLES-AV1-QM.txt) dans toute distribution du binaire.

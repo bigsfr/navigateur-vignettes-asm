@@ -118,6 +118,43 @@ DecodeBc7SingleBlock:
 .pixelstart:
     cmp dword [rbp-24],128
     jne .fail
+    ; Mode 6: single weight stream and no rotation. Four BGRA pixels in parallel.
+    cmp dword [rbp-20],6
+    jne .scalarpixels
+    vmovq xmm0,[rbp-64]
+    vpshufb xmm0,xmm0,[rel Bc7EndpointShuffle]
+    vpbroadcastq ymm0,xmm0
+    vmovdqu ymm3,[rel Bc7IndexShuffle]
+    mov eax,0x01ff01ff
+    vmovd xmm4,eax
+    vpbroadcastd ymm4,xmm4
+    mov eax,0x00400040
+    vmovd xmm5,eax
+    vpbroadcastd ymm5,xmm5
+    mov eax,0x00200020
+    vmovd xmm2,eax
+    vpbroadcastd ymm2,xmm2
+    xor ecx,ecx
+    mov rdx,[rbp-16]
+.vectorpixels:
+    vpbroadcastd ymm1,[rbp+rcx-96]
+    vpshufb ymm1,ymm1,ymm3
+    vpsignb ymm1,ymm1,ymm4
+    vpaddb ymm1,ymm1,ymm5
+    vpmaddubsw ymm1,ymm0,ymm1
+    vpaddw ymm1,ymm1,ymm2
+    vpsrlw ymm1,ymm1,6
+    vpackuswb ymm1,ymm1,ymm1
+    vpermq ymm1,ymm1,0xd8
+    vmovdqu [rdx+rcx*4],xmm1
+    add ecx,4
+    cmp ecx,16
+    jb .vectorpixels
+    vzeroupper
+    mov eax,1
+    leave
+    ret
+.scalarpixels:
     mov dword [rbp-124],0
 .pixel:
     mov eax,[rbp-124]
@@ -221,6 +258,12 @@ DecodeBc7SingleBlock:
     ret
 
 section .rdata align=16
+Bc7EndpointShuffle: db 4,5,2,3,0,1,6,7,128,128,128,128,128,128,128,128
+Bc7IndexShuffle:
+    times 8 db 0
+    times 8 db 1
+    times 8 db 2
+    times 8 db 3
 Bc7WeightTable:
     times 32 db 0
     db 0,21,43,64

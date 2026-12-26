@@ -123,7 +123,7 @@ CASES = [
     ("dash_zero_round", '<svg viewBox="0 0 200 60"><line x1="10" y1="30" x2="190" y2="30" stroke="black" stroke-width="10" stroke-linecap="round" stroke-dasharray="0 20"/></svg>', 200, 1, 0, False),
     ("dash_inherit", '<svg viewBox="0 0 100 100"><g stroke="black" stroke-width="3" stroke-dasharray="6 4" fill="none"><line x1="5" y1="30" x2="95" y2="30"/><line x1="5" y1="70" x2="95" y2="70" stroke-dasharray="none"/></g></svg>', 100, 1, 0, False),
     ("dash_fine", '<svg viewBox="0 0 100 100"><line x1="0" y1="50" x2="100" y2="50" stroke="black" stroke-width="6" stroke-dasharray="0.01 0.01"/></svg>', 100, 1, 0, False),
-    ("style_element", '<svg viewBox="0 0 100 100"><style>.a{fill:red}</style><rect class="a" width="100" height="100"/></svg>', 64, 4, 9, False),
+    ("style_element", '<svg viewBox="0 0 100 100"><style>.a{fill:red}</style><rect class="a" width="100" height="100"/></svg>', 64, 1, 0, False),
     # script/animation/foreignObject ignores, switch = 1er enfant
     # (rendu statique comme librsvg ; detail 10 historique, plus emis)
     ("script_ignored", '<svg viewBox="0 0 100 100"><script>alert(1)</script><rect width="100" height="100" fill="#ff0000"/></svg>', 64, 1, 0, False),

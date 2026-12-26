@@ -1,0 +1,2 @@
+99 raster comparisons vs independent librsvg/cairo; 96 max premultiplied channel difference 0/255; 3 bevel comparisons: <=6/3072 differing pixels over 32, exact vs explicit attributes; 176 explicit refusals; 530 guarded executions
+DecodeThumb: 102 cold + 102 warm cache exact, 140 diagnostic refusals; zero leaked GDI bitmaps, zero cached refusals

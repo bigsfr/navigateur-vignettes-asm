@@ -167,6 +167,9 @@ _start:
     lea rax,[info]
     mov eax,[rax+44]
     mov [hdr+72],rax
+    lea rax,[info]
+    mov eax,[rax+88]
+    mov [hdr+88],rax           ; V84 reason subsidiary code
     mov rax,2
     mov rdi,[args+8]
     mov esi,0x241

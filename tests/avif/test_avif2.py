@@ -340,7 +340,7 @@ def expected_mask(info):
     # v51 : delta_q/delta_lf acceptes, bit 131072 jamais pose
     # v55 : SCT palette accepte, bit 1024 jamais pose
     # v51 : alpha compose par wrapper, bit 2048 jamais pose
-    if d(532) != 0: m |= 4096
+    # V84 : matrices de quantification gérées; bit 4096 obsolète.
     if d(96) != d(88) or d(100) != d(92): m |= 8192
     if not (1 <= d(88) <= 16384) or not (1 <= d(92) <= 16384): m |= 16384
     # v49: filter-intra+edge acceptes, bit 32768 jamais pose
@@ -350,7 +350,7 @@ def expected_mask(info):
 BLK = [(1, 'depth'), (2, 'chroma'), (4, 'non-key'), (8, 'tuiles hors bornes'),
        (16, 'superres'), (32, 'grain non conforme (v55 accepte si conforme)'), (64, 'seg'), (128, 'CDEF (v50 accepte)'),
        (256, 'restoration (v51 accepte)'), (512, 'deblock (v50 accepte)'), (1024, 'SCT (v55 accepte)'),
-       (2048, 'alpha (v51 compose)'), (4096, 'qmatrix'), (8192, 'resize'),
+       (2048, 'alpha (v51 compose)'), (4096, 'qmatrix (V84 accepte)'), (8192, 'resize'),
        (16384, 'dims'), (32768, 'filter-intra/edge (v49 accepte)'), (65536, 'intrabc (v55 accepte)'),
        (131072, 'delta-lf (v51 accepte)')]
 

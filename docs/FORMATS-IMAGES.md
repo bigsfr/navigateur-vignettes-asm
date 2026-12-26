@@ -4,10 +4,10 @@
 
 Le navigateur procède en deux temps : il liste le fichier d’après son extension, puis tente de produire une vignette d’après son contenu. Un aperçu intégré ou réduit n’équivaut pas au décodage de l’image entière.
 
-Inventaire et décodeurs V82.
+Inventaire et décodeurs V84.
 
-**512 extensions référencées dans l'inventaire** ([table source](../formats.inc)), et non
-512 décodeurs. Les extensions organisent le scan ; les signatures et
+**514 extensions référencées dans l'inventaire** ([table source](../formats.inc)), et non
+514 décodeurs. Les extensions organisent le scan ; les signatures et
 en-têtes sont validés au décodage. Une variante absente ou non prise en
 charge reste un placeholder. Quelques familles effectivement décodées :
 
@@ -26,6 +26,7 @@ Windows ni extraction d'archives de jeux.
 
 | Extension | Signature | Pixels pris en charge |
 |---|---|---|
+| .cgw | `AP` | KaGuYa AP autonome, raster BGRA 4 octets/pixel, 24/32 annoncés, lignes inversées, alpha conservé ; [limites](RETRO-VN-V83.md). |
 | .qnt | `QNT\0` | versions 0, 1, 2, BGR 24 bits, transparence optionnelle ; prédiction inverse et flux zlib stricts |
 | .pms | `PM\x01\0` / `PM\x02\0` | palette 256 couleurs ou RGB565, alpha 8 bits optionnel ; commandes de ligne, motifs, références et composantes partagées |
 | .gga | extension + structure | D.O., BGR24 LZSS, taille décompressée exacte |
@@ -173,3 +174,14 @@ Ces extensions sont recherchées lors du parcours. **Cette liste n’est pas une
 - [ORA/KRA ZIP32 Deflate](V82-LayerZIP-Deflate.md) : aperçu PNG déclaré compressé méthode 8, limite archive 64 Mio et membre 16 Mio ; grandes archives >64 Mio toujours uniquement méthode STORED sélective. Aucun décodage de calques.
 - [SGX SymbOS ZX0](SGX-ZX0-V82.md) : sous-ensemble 4/16 couleurs brut et compressé ; [Commodore P4I](P4I-V82.md), [Atari ST Imagic IC1/IC2/IC3](IMAGIC-V82.md). CE2, MG et SPR restent différés ; aucune extension exécutable ajoutée.
 - [Textures KTX/KTX2/PVR AVX2](OPTIMISATION-V82-AVX2.md) : copie des textures non comprimées plus rapide, sans changement de pixels ni nouvelle variante.
+
+## Ajouts V83
+- [MSX2 SCREEN 6 (.sc6) et KaGuYa AP (.cgw)](RETRO-VN-V83.md), variantes strictes.
+- [WebP et TIFF LZW](WEBP-TIFF-LZW-V83.md), [BC7 mode 6](BC7-V83.md) : optimisation sans nouvelle variante des formats existants.
+
+## Ajouts V84
+- [AVIF : matrices de quantification AV1](AVIF-QMATRIX-V84.md), segmentation toujours non gérée.
+- [WebP et transparence](V84-PHOTOS.md) : plus de VP8 2048² admis, alpha compressé corrigé dans les cas validés, budget conservé.
+- [SVG UTF-16 avec BOM et classes CSS internes simples](SVG-V84.md).
+- [PNG Sub](PNG-SUB-V84.md), [PNG Paeth/Average](PNG-PAETH-V84.md) et [refus VP8 anticipé](V84-REFUS-ANTICIPE.md) : optimisation sans nouvelle variante des formats existants.
+- [Inventaire : faux positifs de suffixes ambigus](INVENTAIRE-COLLISIONS-V84.md), 514 extensions répertoriées restent, certains fichiers non-images sont filtrés.

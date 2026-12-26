@@ -1,6 +1,6 @@
 ; Table des formats IMAGE uniquement : extension, route (lettre historique,
 ; le dispatch reel se fait par signature dans main.asm/decoders*.inc).
-; 512 extensions reconnues (inventaire, non nombre de decodeurs) (revue secu :
+; 514 extensions reconnues (inventaire, non nombre de decodeurs) (revue secu :
 ; .scr retire, voir ci-dessous ; v53 : .nc retire, G-code CNC pas une
 ; image, NetCDF reste reconnu via .cdf). Reconnu != decode : les formats sans
 ; decodeur maison donnent un placeholder raison=7 (voir README).
@@ -857,6 +857,9 @@ fmtTable:
     ; Retro / ordinateurs anciens - MSX SC5
     db "sc5",0
     db "S"
+    db "sc6",0,"S"
+    ; KaGuYa AP standalone art, conservative extension list
+    db "cgw",0,"S"
     ; Retro / ordinateurs anciens - MSX SC7
     db "sc7",0
     db "S"

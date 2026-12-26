@@ -1,0 +1,47 @@
+OK level00.avif: 97x109 yuv420p QM=(0, 0, 0), native+BGRA exact
+OK level01.avif: 113x111 yuv420p QM=(1, 1, 1), native+BGRA exact
+OK level02.avif: 129x109 yuv420p QM=(2, 2, 2), native+BGRA exact
+OK level03.avif: 97x111 yuv420p QM=(3, 3, 3), native+BGRA exact
+OK level04.avif: 113x109 yuv420p QM=(4, 4, 4), native+BGRA exact
+OK level05.avif: 129x111 yuv420p QM=(5, 5, 5), native+BGRA exact
+OK level06.avif: 97x109 yuv420p QM=(6, 6, 6), native+BGRA exact
+OK level07.avif: 113x111 yuv420p QM=(7, 7, 7), native+BGRA exact
+OK level08.avif: 129x109 yuv420p QM=(8, 8, 8), native+BGRA exact
+OK level09.avif: 97x111 yuv420p QM=(9, 9, 9), native+BGRA exact
+OK level10.avif: 113x109 yuv420p QM=(10, 10, 10), native+BGRA exact
+OK level11.avif: 129x111 yuv420p QM=(11, 11, 11), native+BGRA exact
+OK level12.avif: 97x109 yuv420p QM=(12, 12, 12), native+BGRA exact
+OK level13.avif: 113x111 yuv420p QM=(13, 13, 13), native+BGRA exact
+OK level14.avif: 129x109 yuv420p QM=(14, 14, 14), native+BGRA exact
+OK level15.avif: 97x111 yuv420p QM=(15, 15, 15), native+BGRA exact
+OK 420_8.avif: 131x117 yuv420p QM=(8, 8, 8), native+BGRA exact
+OK 420_10.avif: 131x117 yuv420p10le QM=(8, 8, 8), native+BGRA exact
+OK 420_12.avif: 131x117 yuv420p12le QM=(8, 8, 8), native+BGRA exact
+OK 422_8.avif: 131x117 yuv422p QM=(8, 8, 8), native+BGRA exact
+OK 422_10.avif: 131x117 yuv422p10le QM=(8, 8, 8), native+BGRA exact
+OK 422_12.avif: 131x117 yuv422p12le QM=(8, 8, 8), native+BGRA exact
+OK 444_8.avif: 131x117 yuv444p QM=(8, 8, 8), native+BGRA exact
+OK 444_10.avif: 131x117 yuv444p10le QM=(8, 8, 8), native+BGRA exact
+OK 444_12.avif: 131x117 yuv444p12le QM=(8, 8, 8), native+BGRA exact
+OK mono_8.avif: 131x117 gray QM=(8, 8, 8), native+BGRA exact
+OK mono_10.avif: 131x117 gray10le QM=(8, 8, 8), native+BGRA exact
+OK mono_12.avif: 131x117 gray12le QM=(8, 8, 8), native+BGRA exact
+OK identity_gbrp.avif: 97x126 gbrp QM=(4, 4, 4), native+BGRA exact
+OK identity_gbrp10le.avif: 97x126 gbrp10le QM=(4, 4, 4), native+BGRA exact
+OK identity_gbrp12le.avif: 97x126 gbrp12le QM=(4, 4, 4), native+BGRA exact
+OK four-tiles.avif: 255x255 yuv420p QM=(7, 7, 7), native+BGRA exact
+OK sb128.avif: 255x255 yuv420p QM=(7, 7, 7), native+BGRA exact
+OK current-q.avif: 255x255 yuv420p QM=(7, 7, 7), native+BGRA exact
+OK separate_0.avif: 97x126 gbrp QM=(1, 4, 12), native+BGRA exact
+OK separate_1.avif: 97x126 gbrp QM=(15, 0, 14), native+BGRA exact
+OK separate_2.avif: 97x126 gbrp QM=(0, 15, 15), native+BGRA exact
+OK separate_3.avif: 97x126 gbrp QM=(10, 9, 3), native+BGRA exact
+OK alpha-quant.avif: 128x97 gbrp QM=(3, 3, 3), native+BGRA exact
+OK portrait-875x1485.avif: 875x1485 yuv420p QM=(8, 8, 8), native+BGRA exact
+OK sans-matrice-875x1485.avif: 875x1485 yuv420p QM=(None, None, None), native+BGRA exact
+GUARD segmentation+QM refusé, masque 64; pas de pixels
+RESULT tests 41 native_samples 5130797 levels [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] depths [8, 10, 12] chroma [0, 1, 2, 3]
+RESULT transform_sizes_seen [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14, 15, 16] [(4, 4), (8, 8), (16, 16), (32, 32), (64, 64), (4, 8), (8, 4), (8, 16), (16, 8), (16, 32), (32, 16), (4, 16), (16, 4), (8, 32), (32, 8)] transform_types_seen [0, 1, 2, 3, 9, 10, 11]
+RESULT trunc_rejected 124 bounded {0: 1, 3: 1, 2: 1} bitflip_results {4: 8, 1: 90, 0: 2}
+RESULT synthetic portrait bytes 55194
+BENCH noQM old_ms [271.254, 390.04, 276.54, 325.993, 275.857, 267.128, 247.835, 274.358] new_ms [383.35, 346.145, 257.591, 339.648, 309.071, 321.773, 270.56, 303.595] median 275.11 315.42

@@ -1697,6 +1697,9 @@ pngRev8:
     db 11,139,75,203,43,171,107,235,27,155,91,219,59,187,123,251
     db 7,135,71,199,39,167,103,231,23,151,87,215,55,183,119,247
     db 15,143,79,207,47,175,111,239,31,159,95,223,63,191,127,255
+; V84: repeat the last complete pixel of the 12-byte prefix block.
+pngSubCarry3: db 9,10,11,9,10,11,9,10,11,9,10,11,9,10,11,9
+pngSubCarry6: db 6,7,8,9,10,11,6,7,8,9,10,11,6,7,8,9
 ; v43 : tables defiltrage speculatif (shift bpp, shift 2bpp, a0)
 pngSpecTab3:
     db 128,128,128,0,1,2,3,4,5,6,7,8,9,10,11,12
@@ -4676,6 +4679,9 @@ PngThumbRender:
 ; Shared existing row reconstruction. Private PNG helper; caller
 ; saves XMM6..15 for Win64. Streaming and full paths use identical SIMD.
 PngUnfilterRow:
+    cmp eax,1
+    je .maybeSub
+.regular:
     push rbp
     mov rbp,rsp
     sub rsp,448
@@ -4727,7 +4733,7 @@ PngUnfilterRow:
     cmp qword [rbp-184],3
     je .unfpx
     cmp qword [rbp-184],4
-    jne .unfscalar
+    jne .unfWide
 .unfpx:
     mov r8,[rbp-232]               ; cur
     mov r9,[rbp-224]               ; prev ou 0
@@ -4962,22 +4968,17 @@ PngUnfilterRow:
     je .unfpxavg
     ; Paeth : pa=|b-c| pb=|a-c| pc=|a+b-2c|
     vpsubd xmm2,xmm1,xmm7
-    vpabsd xmm2,xmm2               ; pa
     vpsubd xmm3,xmm6,xmm7
-    vpabsd xmm3,xmm3               ; pb
-    vpaddd xmm4,xmm6,xmm1
-    vpsubd xmm4,xmm4,xmm7
-    vpsubd xmm4,xmm4,xmm7
-    vpabsd xmm4,xmm4               ; pc
-    vmovdqa xmm5,xmm7              ; pred=c
-    vpcmpgtd xmm8,xmm3,xmm4        ; pb>pc
-    vpxor xmm8,xmm8,xmm15          ; pb<=pc
-    vpblendvb xmm5,xmm5,xmm1,xmm8  ; pred=b si pb<=pc
-    vpcmpgtd xmm9,xmm2,xmm3        ; pa>pb
-    vpcmpgtd xmm10,xmm2,xmm4       ; pa>pc
-    vpor xmm9,xmm9,xmm10
-    vpxor xmm9,xmm9,xmm15          ; pa<=pb et pa<=pc
-    vpblendvb xmm5,xmm5,xmm6,xmm9  ; pred=a si ...
+    vpaddd xmm4,xmm2,xmm3
+    vpabsd xmm2,xmm2              ; pa
+    vpabsd xmm3,xmm3              ; pb
+    vpabsd xmm4,xmm4              ; pc
+    vpminud xmm8,xmm3,xmm4
+    vpcmpeqd xmm9,xmm8,xmm3
+    vpblendvb xmm5,xmm7,xmm1,xmm9
+    vpminud xmm8,xmm2,xmm8
+    vpcmpeqd xmm9,xmm8,xmm2
+    vpblendvb xmm5,xmm5,xmm6,xmm9
     jmp .unfpxadd
 .unfpxsub:
     vmovdqa xmm5,xmm6
@@ -5029,6 +5030,86 @@ PngUnfilterRow:
     cmp rcx,[rbp-216]
     jae .unfdone
     jmp .unfscalar_tail            ; r8,r9,rdx,r10,rcx deja poses
+.unfWide:
+    ; Lanes are channels, not neighboring pixels.
+    mov r8,[rbp-232]
+    mov r9,[rbp-224]
+    mov rdx,[rbp-184]
+    mov r10,[rbp-320]
+    xor ecx,ecx
+    cmp r10,3
+    jb .unfscalar
+    cmp rdx,1
+    je .unfWideGo
+    cmp rdx,2
+    je .unfWideGo
+    cmp rdx,6
+    je .unfWideGo
+    cmp rdx,8
+    jne .unfscalar
+.unfWideGo:
+    vpxor xmm6,xmm6,xmm6           ; reconstructed predecessor
+    vpxor xmm7,xmm7,xmm7           ; above predecessor
+    vpcmpeqw xmm15,xmm15,xmm15
+    vpsrlw xmm15,xmm15,8           ; 255 in every lane
+    mov r11,[rbp-216]
+.unfWideLoop:
+    lea rax,[rcx+8]
+    cmp rax,r11
+    ja .unfpxtail2
+    vpmovzxbw xmm0,[r8+rcx]
+    vpxor xmm1,xmm1,xmm1
+    test r9,r9
+    jz .unfWidePred
+    vpmovzxbw xmm1,[r9+rcx]
+.unfWidePred:
+    cmp r10,3
+    je .unfWideAvg
+    vpsubw xmm2,xmm1,xmm7          ; b-c
+    vpsubw xmm3,xmm6,xmm7          ; a-c
+    vpaddw xmm4,xmm2,xmm3
+    vpabsw xmm2,xmm2
+    vpabsw xmm3,xmm3
+    vpabsw xmm4,xmm4
+    vpminuw xmm8,xmm3,xmm4
+    vpcmpeqw xmm9,xmm8,xmm3
+    vpblendvb xmm5,xmm7,xmm1,xmm9 ; pb <= pc
+    vpminuw xmm8,xmm2,xmm8
+    vpcmpeqw xmm9,xmm8,xmm2
+    vpblendvb xmm5,xmm5,xmm6,xmm9 ; pa <= min(pb,pc)
+    jmp .unfWideAdd
+.unfWideAvg:
+    vpaddw xmm5,xmm6,xmm1
+    vpsrlw xmm5,xmm5,1
+.unfWideAdd:
+    vpaddw xmm0,xmm0,xmm5
+    vpand xmm6,xmm0,xmm15
+    vmovdqa xmm7,xmm1
+    vpackuswb xmm0,xmm6,xmm6
+    cmp rdx,8
+    je .unfWide8
+    cmp rdx,6
+    je .unfWide6
+    vmovd eax,xmm0
+    cmp rdx,2
+    je .unfWide2
+    mov [r8+rcx],al
+    inc rcx
+    jmp .unfWideLoop
+.unfWide2:
+    mov [r8+rcx],ax
+    add rcx,2
+    jmp .unfWideLoop
+.unfWide6:
+    vmovd [r8+rcx],xmm0
+    vpextrw eax,xmm0,2
+    mov [r8+rcx+4],ax
+    add rcx,6
+    jmp .unfWideLoop
+.unfWide8:
+    vmovq [r8+rcx],xmm0
+    add rcx,8
+    jmp .unfWideLoop
 .unfscalar:
     mov r8,[rbp-232]               ; cur
     mov r9,[rbp-224]               ; prev ou 0
@@ -5117,6 +5198,104 @@ PngUnfilterRow:
     vzeroupper
     leave
     ret
+.maybeSub:
+    ; V84: Sub never depends on the previous row. For all six valid
+    ; PNG byte strides, a bytewise prefix scan replaces the general
+    ; predictor. All loads/stores stay inside this scanline, including tail.
+    cmp r8,32
+    jb .regular
+    cmp r9,4
+    je .sub4
+    cmp r9,1
+    je .sub1
+    cmp r9,2
+    je .sub2
+    cmp r9,3
+    je .sub3
+    cmp r9,6
+    je .sub6
+    cmp r9,8
+    jne .regular
+%macro PNG_SUB_FAST 3
+.sub%1:
+    vpxor xmm0,xmm0,xmm0             ; repeated carry pixel
+    mov r10,rcx
+%%blocks:
+    vmovdqu xmm1,[r10]
+%assign PNG_SUB_STEP %1
+%rep %2
+    vpslldq xmm2,xmm1,PNG_SUB_STEP
+    vpaddb xmm1,xmm1,xmm2
+%assign PNG_SUB_STEP PNG_SUB_STEP*2
+%endrep
+%if %1 == 4
+    vpshufd xmm2,xmm1,0ffh
+%elif %1 == 8
+    vpunpckhqdq xmm2,xmm1,xmm1
+%else
+    vpsrldq xmm2,xmm1,16-%1
+    %3 xmm2,xmm2
+%endif
+    vpaddb xmm1,xmm1,xmm0
+    vpaddb xmm0,xmm0,xmm2           ; carry chain = one byte addition
+    vmovdqu [r10],xmm1
+    add r10,16
+    sub r8,16
+    cmp r8,16
+    jae %%blocks
+    test r8,r8
+    jz %%done
+%%tail:
+    mov al,[r10-%1]
+    add [r10],al
+    inc r10
+    dec r8
+    jnz %%tail
+%%done:
+    ret
+%endmacro
+    PNG_SUB_FAST 8,1,vpbroadcastq
+    PNG_SUB_FAST 4,2,vpbroadcastd
+    PNG_SUB_FAST 2,3,vpbroadcastw
+    PNG_SUB_FAST 1,4,vpbroadcastb
+%undef PNG_SUB_STEP
+%unmacro PNG_SUB_FAST 3
+%macro PNG_SUB_FAST12 2
+.sub%1:
+    vpxor xmm0,xmm0,xmm0
+    vmovdqu xmm4,[rel %2]
+    mov r10,rcx
+%%blocks:
+    vmovdqu xmm1,[r10]              ; safe if >=16; commit only 12
+    vpslldq xmm2,xmm1,%1
+    vpaddb xmm1,xmm1,xmm2
+%if %1 == 3
+    vpslldq xmm2,xmm1,6
+    vpaddb xmm1,xmm1,xmm2
+%endif
+    vpshufb xmm2,xmm1,xmm4
+    vpaddb xmm1,xmm1,xmm0
+    vpaddb xmm0,xmm0,xmm2
+    vmovq [r10],xmm1
+    vpextrd [r10+8],xmm1,2
+    add r10,12
+    sub r8,12
+    cmp r8,16
+    jae %%blocks
+    test r8,r8
+    jz %%done
+%%tail:
+    mov al,[r10-%1]
+    add [r10],al
+    inc r10
+    dec r8
+    jnz %%tail
+%%done:
+    ret
+%endmacro
+    PNG_SUB_FAST12 3,pngSubCarry3
+    PNG_SUB_FAST12 6,pngSubCarry6
+%unmacro PNG_SUB_FAST12 2
 
 ; Streaming PNG uses the same DEFLATE parser and exact row filter/render.
 ; On compaction only the *filtered* last 32K bytes remain for DEFLATE.

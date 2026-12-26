@@ -143,6 +143,10 @@ _start:
     je .mf
     cmp eax,'e'
     je .me
+    cmp eax,'k'
+    je .map83
+    cmp eax,'q'
+    je .m6sc
     cmp eax,'8'
     je .m8
     cmp eax,'i'
@@ -166,6 +170,12 @@ _start:
     cmp eax,'d'
     je .md
     jmp .fail
+.map83:
+    call DecodeKaguyaAp83
+    jmp .result
+.m6sc:
+    call DecodeRetroMsxSc6Native
+    jmp .result
 .m1:
     call DecodeRetroMsxSc2Native
     jmp .result
