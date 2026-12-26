@@ -3729,7 +3729,11 @@ PngUnfilter:
     cmp qword [rbp-96],8
     jne .pxsetup
     cmp qword [rbp-104],2
-    je .convfast
+    jne .convcheckrgba
+    cmp qword [rbp-144],6
+    jae .pxsetup
+    jmp .convfast
+.convcheckrgba:
     cmp qword [rbp-104],6
     jne .pxsetup
 .convfast:
@@ -3797,6 +3801,17 @@ PngUnfilter:
     mov [rbp-360],rcx              ; dst
     mov byte [rcx+3],0xFF
     mov rax,[rbp-104]
+    cmp rax,0
+    jne .pxcheckrgb
+    cmp qword [rbp-144],2
+    jae .pxtrns
+    jmp .pxnormal
+.pxcheckrgb:
+    cmp rax,2
+    jne .pxnormal
+    cmp qword [rbp-144],6
+    jae .pxtrns
+.pxnormal:
     cmp rax,6
     je .pxrgba
     cmp rax,2
@@ -3811,6 +3826,13 @@ PngUnfilter:
     mov [rcx],al
     mov [rcx+1],al
     mov [rcx+2],al
+    jmp .pxnext
+.pxtrns:
+    mov rcx,[rbp-232]
+    mov edx,[rbp-256]
+    call PngThumbSample
+    mov rcx,[rbp-360]
+    mov [rcx],eax
     jmp .pxnext
 .pxgraya:
     cmp qword [rbp-96],16
@@ -4051,8 +4073,76 @@ PngSample:
 ; The fast entry point never changes the legacy full raster decode.
 ; Parent PNG frame is r12. All source scanlines were inflated and
 ; defiltered successfully before this routine, with all original budgets.
-; It intentionally preserves the prior bilinear alpha-opaque policy.
+; It preserves semantic PNG alpha and valid tRNS color keys.
 ;
+; ThumbAlphaMix4(rcx=four packed BGRA/RGBA pixels TL,BL,TR,BR,
+; edx=fx 0..255, r8d=fy 0..255) -> raw straight colour.
+; One exact 2D interpolation in premultiplied space for mixed alpha;
+; opaque caller path retains legacy two-pass rounded colour exactly.
+ThumbAlphaMix4:
+    sub rsp,80
+    mov [rsp+32],rcx
+    mov eax,256
+    sub eax,edx
+    mov r9d,256
+    sub r9d,r8d
+    mov r10d,eax
+    imul r10d,r9d
+    mov [rsp],r10d
+    imul eax,r8d
+    mov [rsp+4],eax
+    imul r9d,edx
+    mov [rsp+8],r9d
+    imul edx,r8d
+    mov [rsp+12],edx
+    vpxor xmm4,xmm4,xmm4
+    xor r9d,r9d
+    xor r10d,r10d
+.loop:
+    mov rcx,[rsp+32]
+    mov eax,[rcx+r10*4]
+    shr eax,24
+    imul eax,[rsp+r10*4]       ; alpha weighted <= 255*65536
+    add r9d,eax
+    vmovd xmm1,eax
+    vpbroadcastd xmm1,xmm1
+    vpmovzxbd xmm0,[rcx+r10*4] ; exact four bytes
+    vpmulld xmm0,xmm0,xmm1
+    vpaddd xmm4,xmm4,xmm0     ; unsigned sum <= 255*255*65536
+    inc r10d
+    cmp r10d,4
+    jb .loop
+    mov eax,r9d
+    add eax,32768
+    shr eax,16
+    test eax,eax
+    jz .zero
+    shl eax,24
+    mov r10d,eax
+    vmovdqu [rsp+16],xmm4
+    mov r8d,r9d
+    shr r8d,1
+    xor r11d,r11d
+.color:
+    mov eax,[rsp+16+r11*4]
+    add eax,r8d
+    xor edx,edx
+    div r9d
+    mov ecx,r11d
+    shl ecx,3
+    shl eax,cl
+    or r10d,eax
+    inc r11d
+    cmp r11d,3
+    jb .color
+    mov eax,r10d
+    add rsp,80
+    ret
+.zero:
+    xor eax,eax
+    add rsp,80
+    ret
+
 ; PngThumbAxis(ecx=destination index, edx=source dimension, r8d=dest dimension)
 ; eax source0, edx source1, r8d fractional weight (0..255)
 PngThumbAxis:
@@ -4082,7 +4172,7 @@ PngThumbAxis:
     ret
 
 ; PngThumbSample(rcx=raw row, edx=x, r12=PNG frame) -> BGRA dword.
-; Alpha is always opaque because historical bilinear forces it opaque.
+; Preserve explicit alpha, tRNS palette and color-key transparency.
 ; Match all existing conversion paths, including 16-bit high byte,
 ; grayscale levels and out-of-range palette fallback black.
 PngThumbSample:
@@ -4119,17 +4209,51 @@ PngThumbSample:
     movzx eax,byte [rcx+rdx]
     jmp .grayorpal
 .widegray:
-    movzx eax,byte [rcx+rdx*2]
+    movzx eax,word [rcx+rdx*2]
+    ror ax,8
 .grayorpal:
     cmp r8d,3
     jne .gray
     cmp rax,[r12-128]
     jae .black
+    mov r10d,eax
     lea rax,[rax*2+rax]
     add rax,[r12-120]
     mov rcx,rax
-    jmp .rgb8
+    movzx eax,byte [rcx]
+    shl eax,16
+    movzx edx,byte [rcx+1]
+    shl edx,8
+    or eax,edx
+    movzx edx,byte [rcx+2]
+    or eax,edx
+    cmp r10,[r12-144]
+    jae .palopaque
+    mov rcx,[r12-136]
+    movzx edx,byte [rcx+r10]
+    shl edx,24
+    or eax,edx
+    ret
+.palopaque:
+    or eax,0xff000000
+    ret
 .gray:
+    ; grayscale tRNS compares the unscaled sample (including 16-bit low byte).
+    mov r10d,0xff000000
+    cmp qword [r12-144],2
+    jb .grayscale
+    mov rcx,[r12-136]
+    movzx edx,word [rcx]
+    ror dx,8
+    cmp eax,edx
+    jne .grayscale
+    xor r10d,r10d
+.grayscale:
+    cmp r9d,16
+    jne .gray1
+    shr eax,8
+    jmp .graypack
+.gray1:
     cmp r9d,1
     jne .g2
     imul eax,255
@@ -4145,21 +4269,45 @@ PngThumbSample:
     imul eax,17
 .graypack:
     imul eax,0x010101
-    or eax,0xff000000
+    or eax,r10d
     ret
 .graya:
     cmp r9d,16
     je .ga16
     movzx eax,byte [rcx+rdx*2]
+    movzx r10d,byte [rcx+rdx*2+1]
+    shl r10d,24
     jmp .graypack
 .ga16:
     movzx eax,byte [rcx+rdx*4]
+    movzx r10d,byte [rcx+rdx*4+2]
+    shl r10d,24
     jmp .graypack
 .rgb:
     lea rdx,[rdx*2+rdx]
     cmp r9d,16
     je .rgb16index
     add rcx,rdx
+    mov r10d,0xff000000
+    cmp qword [r12-144],6
+    jb .rgb8
+    mov rdx,[r12-136]
+    movzx eax,word [rdx]
+    ror ax,8
+    movzx r8d,byte [rcx]
+    cmp eax,r8d
+    jne .rgb8
+    movzx eax,word [rdx+2]
+    ror ax,8
+    movzx r8d,byte [rcx+1]
+    cmp eax,r8d
+    jne .rgb8
+    movzx eax,word [rdx+4]
+    ror ax,8
+    movzx r8d,byte [rcx+2]
+    cmp eax,r8d
+    jne .rgb8
+    xor r10d,r10d
 .rgb8:
     movzx eax,byte [rcx]
     shl eax,16
@@ -4168,10 +4316,24 @@ PngThumbSample:
     or eax,edx
     movzx edx,byte [rcx+2]
     or eax,edx
-    or eax,0xff000000
+    or eax,r10d
     ret
 .rgb16index:
     lea rcx,[rcx+rdx*2]
+    mov r10d,0xff000000
+    cmp qword [r12-144],6
+    jb .rgb16
+    mov rdx,[r12-136]
+    movzx eax,word [rdx]
+    cmp ax,[rcx]
+    jne .rgb16
+    movzx eax,word [rdx+2]
+    cmp ax,[rcx+2]
+    jne .rgb16
+    movzx eax,word [rdx+4]
+    cmp ax,[rcx+4]
+    jne .rgb16
+    xor r10d,r10d
 .rgb16:
     movzx eax,byte [rcx]
     shl eax,16
@@ -4180,15 +4342,19 @@ PngThumbSample:
     or eax,edx
     movzx edx,byte [rcx+4]
     or eax,edx
-    or eax,0xff000000
+    or eax,r10d
     ret
 .rgba:
     cmp r9d,16
     je .rgba16
     lea rcx,[rcx+rdx*4]
+    movzx r10d,byte [rcx+3]
+    shl r10d,24
     jmp .rgb8
 .rgba16:
     lea rcx,[rcx+rdx*8]
+    movzx r10d,byte [rcx+6]
+    shl r10d,24
     jmp .rgb16
 .black:
     mov eax,0xff000000
@@ -4197,7 +4363,7 @@ PngThumbSample:
 PngThumbRender:
     push rbp
     mov rbp,rsp
-    sub rsp,3264
+    sub rsp,3424
     ; x table entries 12 bytes, destination width <=256.
     mov rax,[r12-32]
     mov ecx,[rax+INF_OUTW]
@@ -4219,6 +4385,8 @@ PngThumbRender:
 .tryrgb:
     cmp qword [r12-104],2
     jne .modeok
+    cmp qword [r12-144],6
+    jae .modeok
     mov qword [rbp-112],3
 .modeok:
     xor ecx,ecx
@@ -4311,9 +4479,25 @@ PngThumbRender:
     mov rcx,[rbp-64]
     call PngThumbSample
     mov [rbp-100],eax
-    ; Same 2-step rounded interpolation and opaque alpha as MakeThumb.
+    ; Same 2-step rounded interpolation, including alpha, as MakeThumb.
     vmovq xmm0,[rbp-96]
     vmovq xmm1,[rbp-104]
+    vmovq rax,xmm0
+    vmovq rdx,xmm1
+    and rax,rdx
+    mov rdx,0xff000000ff000000
+    and rax,rdx
+    cmp rax,rdx
+    je .genericopaque
+    vmovq [rbp-3232],xmm0
+    vmovq [rbp-3224],xmm1
+    lea rcx,[rbp-3232]
+    mov rax,[rbp-88]
+    mov edx,[rax+8]
+    mov r8d,[rbp-72]
+    call ThumbAlphaMix4
+    jmp .genericstore
+.genericopaque:
     vpmovzxbw xmm0,xmm0
     vpmovzxbw xmm1,xmm1
     mov rax,[rbp-88]
@@ -4343,7 +4527,7 @@ PngThumbRender:
     vpsrlw xmm0,xmm0,8
     vpackuswb xmm0,xmm0,xmm0
     vmovd eax,xmm0
-    or eax,0xff000000
+.genericstore:
     mov rcx,[rbp-24]
     mov [rcx],eax
     add qword [rbp-24],4
@@ -4408,6 +4592,35 @@ PngThumbRender:
     vmovd xmm1,[r8+rdx]
     vpinsrd xmm1,xmm1,[r9+rdx],1
 .fast_blend:
+    cmp qword [rbp-112],4
+    jne .fastopaque
+    vmovq rax,xmm0
+    vmovq rdx,xmm1
+    and rax,rdx
+    mov rdx,0xff000000ff000000
+    and rax,rdx
+    cmp rax,rdx
+    je .fastopaque
+    vmovq [rbp-3232],xmm0
+    vmovq [rbp-3224],xmm1
+    mov [rbp-3240],r8
+    mov [rbp-3248],r9
+    mov [rbp-3256],r10
+    mov [rbp-3264],r11
+    vmovdqu [rbp-3280],xmm4
+    vmovdqu [rbp-3296],xmm5
+    lea rcx,[rbp-3232]
+    mov edx,[r10+8]
+    mov r8d,[rbp-72]
+    call ThumbAlphaMix4
+    mov r8,[rbp-3240]
+    mov r9,[rbp-3248]
+    mov r10,[rbp-3256]
+    mov r11,[rbp-3264]
+    vmovdqu xmm4,[rbp-3280]
+    vmovdqu xmm5,[rbp-3296]
+    jmp .fastswizzle
+.fastopaque:
     vpbroadcastw xmm2,[r10+8]
     vpsllw xmm3,xmm4,1
     vpsubw xmm3,xmm3,xmm2
@@ -4425,9 +4638,13 @@ PngThumbRender:
     vpsrlw xmm0,xmm0,8
     vpackuswb xmm0,xmm0,xmm0
     vmovd eax,xmm0
+.fastswizzle:
     bswap eax
     ror eax,8
+    cmp qword [rbp-112],4
+    je .fastalpha
     or eax,0xff000000
+.fastalpha:
     mov [r11],eax
     add r11,4
     add r10,12

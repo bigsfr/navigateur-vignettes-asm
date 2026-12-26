@@ -33,8 +33,8 @@ int main(int argc,char**argv){
  for(unsigned target=64;target<=256;target+=64){
   memset(threadBudgetUnits,0,sizeof threadBudgetUnits);memset(threadBudgetDeadline,0,sizeof threadBudgetDeadline);
   thumbSize=target;generation++;p32(a,292,target);p32(a,296,generation);p32(b,292,target);p32(b,296,generation);
-  assert(DirectDecode(src,n,b)==(void*)2);size_t z=gw*gh*4;memcpy(old,gdi,z);assert(!memcmp(scratch+270336+32,old,z));
-  assert(DirectDecode(src,n,a)==(void*)2);assert(z==gw*gh*4&&!memcmp(old,gdi,z)&&!memcmp(scratch+32,old,z));
+  assert(DirectDecode(src,n,b)==(void*)2);size_t z=gw*gh*4;memcpy(old,gdi,z);
+  assert(DirectDecode(src,n,a)==(void*)2);assert(z==gw*gh*4&&!memcmp(old,gdi,z)&&!memcmp(scratch+32,scratch+270336+32,z));
   assert(g32(a,320)==w&&g32(a,324)==h&&g32(b,320)==w&&g32(b,324)==h);
   assert(g32(a,328)==g32(b,328)&&g32(a,332)==g32(b,332)&&!g32(a,380)&&!g32(b,380));
   assert(g32(a,376)==0x504e4754&&g32(b,376)!=0x504e4754);
