@@ -1,7 +1,7 @@
 import pathlib as P, subprocess as S,tempfile,statistics,re,os
 R=P.Path(__file__).resolve().parents[2]
 def run(x,**kw):return S.run(x,check=True,capture_output=True,**kw).stdout
-old=run(['git','-C',str(R),'show','ea57f9effd98014376bf24401b2a64c27de4330b:webp.inc']).decode();new=(R/'webp.inc').read_text()
+old=run(['git','-C',str(R),'show','6f9b66250b357e59882e2fab75065b2fb9309400:webp.inc']).decode();new=(R/'webp.inc').read_text()
 with tempfile.TemporaryDirectory() as td:
  p=P.Path(td);asm='bits 64\ndefault rel\nsection .text\nglobal TestPredict,TestPredictOld\n'
  for name,src in [('TestPredictOld',old),('TestPredict',new)]:

@@ -8,8 +8,8 @@ defs='\n'.join(x for x in s.splitlines() if x.startswith('%define ') and x.split
 a='bits 64\ndefault rel\n'+defs+'''
 %define JXL_DC_PREVIEW_EXPERIMENT 1
 global DirectDecode
-extern generation,thumbSize,threadWorkPtr,threadWorkCap,threadPixPtr,threadPixCap,threadBudgetUnits,threadBudgetDeadline,scratch,usResize,resizeCount
-extern VirtualAlloc,VirtualFree,lstrlenA,NowUs,SetPhase,GetDC,CreateCompatibleBitmap,SetDIBits,DeleteObject,ReleaseDC
+extern generation,thumbSize,threadWorkPtr,threadWorkCap,threadPixPtr,threadPixCap,threadFileBufPtr,threadFileBufCap,threadBudgetUnits,threadBudgetDeadline,scratch,usResize,resizeCount
+extern GetTickCount64,VirtualAlloc,VirtualFree,lstrlenA,NowUs,SetPhase,GetDC,CreateCompatibleBitmap,SetDIBits,DeleteObject,ReleaseDC
 section .text
 DirectDecode:
  push rbp
@@ -30,7 +30,7 @@ DirectDecode:
 for begin,end in [('MakeThumb:','; ReadWhole('),('EnsureThreadBuffers:','; ReadHead('),('IsExtIn:','; DecodeFormatsNative'),('ScratchBuf:','; BuildExtHash'),('ThumbJobCurrent:','CacheKey:')]:
   pos=s.index(begin);a+=s[pos:s.index(end,pos)]
 a+='%include "thumb_job.inc"\nsection .data\n'+s[s.index('szExtPngOnly db'):s.index('; IsExtIn(')]
-a+='section .text\n%include "decoders.inc"\n%include "jpeg-perf-v42.inc"\n%include "jpeg-perf-v43.inc"\nsection .note.GNU-stack noalloc noexec nowrite progbits\n'
+a+='section .text\n%include "decoders.inc"\n%include "jpeg-perf-v42.inc"\n%include "jpeg-perf-v43.inc"\n%include "bmpfix.inc"\nsection .note.GNU-stack noalloc noexec nowrite progbits\n'
 with tempfile.TemporaryDirectory() as td:
   p=Path(td);(p/'h.asm').write_text(a)
   S.run(['nasm','-I',str(R)+'/', '-f','elf64',str(p/'h.asm'),'-o',str(p/'h.o')],check=True)

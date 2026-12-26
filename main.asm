@@ -3088,6 +3088,8 @@ MakeThumb:
     jz .not_png_thumb
     cmp dword [r9+380],0x504e4754
     je .pixdone
+    cmp dword [r9+380],0x424d5054
+    je .pixdone
 .not_png_thumb:
 %ifdef JXL_DC_PREVIEW_EXPERIMENT
     ; Reduced DC preview already has the requested size; not pixel art.
@@ -5737,13 +5739,25 @@ DecodeViaDecoder:
     ; files retain the legacy full raster decode/resize policy.
     lea rcx,[DecodePngNative]
     cmp rax,rcx
-    jne .decoderchosen
+    jne .trybmpthumb
     mov rcx,[rbp-24]
     lea rdx,[szExtPngOnly]
     call IsExtIn
     test eax,eax
     jz .decoderchosen
     lea rax,[DecodePngThumbNative]
+    mov [rbp-40],rax
+    jmp .decoderchosen
+.trybmpthumb:
+    lea rcx,[DecodeBmpRleNative]
+    cmp rax,rcx
+    jne .decoderchosen
+    mov rcx,[rbp-24]
+    lea rdx,[szExtBmpOnly]
+    call IsExtIn
+    test eax,eax
+    jz .decoderchosen
+    lea rax,[DecodeBmpThumbNative]
     mov [rbp-40],rax
 .decoderchosen:
     mov rcx,[rbp-24]
@@ -5981,6 +5995,14 @@ DecodeViaDecoder:
     jne .notexactpng
     mov dword [rcx+380],0x504e4754 ; private handoff; MakeThumb replaces with final 0/1
 .notexactpng:
+    lea rax,[DecodeBmpThumbNative]
+    cmp [rbp-40],rax
+    jne .notexactbmp
+    mov rcx,[rbp-24]
+    cmp dword [rcx+376],0x424d5054
+    jne .notexactbmp
+    mov dword [rcx+380],0x424d5054
+.notexactbmp:
     lea rax,[rbp-288]
     mov eax,[rax]
     mov [rbp-64],rax
@@ -6183,6 +6205,7 @@ szExtRetroAtari db "pi1",0,"pi2",0,"pi3",0,"pc1",0,"pc2",0,"pc3",0
 szExtRetroMisc db "sc2",0,"sc5",0,"sc7",0,"sc8",0,"ge5",0,"cpc",0
     db "hgr",0,"shr",0,"mag",0,"chr",0,"gbt",0,"xga",0,0
 szExtPngOnly db "png",0,0
+szExtBmpOnly db "bmp",0,0
 szExtRetroAll db "iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
     db "rgb8",0,"rgbn",0,"cdxl",0,"anim",0,"pi1",0,"pi2",0,"pi3",0
     db "pc1",0,"pc2",0,"pc3",0,"neo",0,"spc",0,"sps",0,"koa",0,"kla",0
