@@ -1,0 +1,13 @@
+{
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "logical_cpu_pinned": 0,
+  "os": "Linux",
+  "kernel": "6.18.64",
+  "python": "3.12.16",
+  "pillow": "13.0.0",
+  "numpy": "2.3.5",
+  "nasm": "NASM version 2.16.01",
+  "reps": 7,
+  "source_main_sha256": "ad3224732fd23a6451f908c09f25e1642603f3f22de7cb496a88dfc5e5b73917",
+  "texture_source_sha256": "47d7cdb9c4daeec1622ef8be924e0ad8ec3de4209c51f8398f68c64e1ac83516"
+}

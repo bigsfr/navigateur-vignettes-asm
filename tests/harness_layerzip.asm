@@ -25,6 +25,7 @@ global DecodeLayerZipNative
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc"
 %include "jpeg-perf-v43.inc"
+%include "psp.inc"
 %include "layerzip.inc"
 %else
 section .bss
@@ -39,6 +40,7 @@ global _start
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc"
 %include "jpeg-perf-v43.inc"
+%include "psp.inc"
 %include "layerzip.inc"
 _start:
     mov rax,[rsp]

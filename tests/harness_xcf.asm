@@ -25,6 +25,7 @@ global DecodeXcfNative
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc"
 %include "jpeg-perf-v43.inc"
+%include "psp.inc"
 %include "xcf.inc"
 %else
 section .bss
@@ -39,6 +40,7 @@ global _start
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc"
 %include "jpeg-perf-v43.inc"
+%include "psp.inc"
 %include "xcf.inc"
 _start:
     mov rax,[rsp]

@@ -2,7 +2,7 @@
 # Tests decodeur XCF maison (xcf.inc) : generateur XCF synthetique +
 # reference composite Python (meme arithmetique premultipliee entiere),
 # fichier reel de Jerome si present, fuzz troncatures/mutations.
-import hashlib, os, random, struct, subprocess, sys, tempfile
+import hashlib, os, random, struct, subprocess, sys, tempfile, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix="xcf-test-")
@@ -40,6 +40,8 @@ def tile_data(pixels, bpp, compression):
     # pixels: liste de tuples d'octets longueur bpp (plans BE par canal)
     if compression == 0:
         return b"".join(bytes(p) for p in pixels)
+    if compression == 2:
+        return zlib.compress(b"".join(bytes(p) for p in pixels))
     out = bytearray()
     for plane in range(bpp):
         out += rle_plane(bytes(p[plane] for p in pixels))
@@ -270,12 +272,12 @@ def main():
     b.add_layer(2, 2, 1, px)
     exp = composite(2, 2, [([(255, 128, 0, 255)] * 4, 2, 2, 255, (0,0), None)])
     check("u32 gamma", b.build(), exp)
-    # 7. compression zlib -> retour 4
-    b = XcfBuilder(4, 4, compression=2)
+    # 7. compression fractal -> retour 4
+    b = XcfBuilder(4, 4, compression=3)
     b.add_layer(4, 4, 1, [(1,2,3,255)] * 16)
     hdr, _ = run(b.build())
     assert hdr[0] == 4, hdr
-    print("OK zlib refuse retour 4")
+    print("OK fractal refuse retour 4")
     # 8. fichier reel Jerome si present
     real = os.path.expanduser("~/workspace/user/files/Sans_titre.xcf")
     if os.path.exists(real):

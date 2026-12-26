@@ -1,4 +1,4 @@
-; KRA/OpenRaster: ZIP central directory, strictly stored named PNG only.
+; KRA/OpenRaster: ZIP central directory, named PNG STORED or DEFLATE (small archives).
 ; Full composite selected; no extraction / filenames opened externally.
 ; ABI same as PNG. Reject ZIP64/multi-disk/encrypted/descriptor entries.
 DecodeLayerZipNative:
@@ -16,6 +16,7 @@ DecodeLayerZipNative:
     mov r12,rdx
     mov r13,r9
     mov [rbp-8],r8
+    mov qword [rbp-80],0
     test r9,r9
     jz .bad
     mov rcx,r9
@@ -62,7 +63,8 @@ DecodeLayerZipNative:
     mov [rbp-24],r15 ; start of central directory
     mov qword [rbp-32],0 ; selected PNG offset
     mov qword [rbp-40],0 ; mime entry present
-    mov qword [rbp-48],0 ; selected data len
+    mov qword [rbp-48],0 ; selected uncompressed data len
+    mov qword [rbp-80],0 ; original work pointer if partitioned
 .loop:
     lea rax,[r15+46]
     cmp rax,[rbp-16]
@@ -92,10 +94,13 @@ DecodeLayerZipNative:
     jne .next
     cmp qword [rbp-32],0
     jne .bad
-    call .stored
+    call .record
     jc .unsupported
     mov [rbp-32],rdi
     mov [rbp-48],r10
+    mov [rbp-64],r11 ; compressed length
+    movzx eax,word [rsi+10]
+    mov [rbp-72],rax
     mov eax,[rsi+16]
     mov [rbp-56],rax
     jmp .next
@@ -107,7 +112,9 @@ DecodeLayerZipNative:
     jne .next
     cmp qword [rbp-40],0
     jne .bad
-    call .stored
+    cmp word [rsi+10],0 ; mimetype must remain stored
+    jne .unsupported
+    call .record
     jc .unsupported
     cmp r10,16
     je .checkora
@@ -151,7 +158,56 @@ DecodeLayerZipNative:
     call BudgetCharge
     test eax,eax
     jz .bad
-    ; CRC32 IEEE lookup table in stack; validate selected PNG payload.
+    ; Deflate member requires distinct bounded prefix in work; the PNG
+    ; decoder gets only the suffix, never overwriting its input.
+    mov rsi,rbx
+    add rsi,[rbp-32]
+    cmp qword [rbp-72],8
+    jne .crcinit
+    cmp qword [rbp-48],16777216 ; max unpacked PNG 16 MiB
+    ja .unsupported
+    cmp qword [rbp-64],16777216 ; max compressed PNG 16 MiB
+    ja .unsupported
+    mov rdx,[rbp-64]
+    mov rcx,r13
+    call BudgetCharge
+    test eax,eax
+    jz .bad
+    mov rax,[rbp-48]
+    add rax,63
+    and rax,-64
+    mov [rbp-96],rax
+    add rax,4096
+    cmp rax,[r13+INF_WORKSIZE]
+    jbe .defwork
+    mov [r13+INF_WORKNEED],rax
+    mov byte [r13+INF_DETAIL],17
+    mov eax,3
+    jmp .ret
+.defwork:
+    mov r8,[r13+INF_WORKPTR]
+    test r8,r8
+    jz .bad
+    mov [rbp-80],r8
+    mov rax,[r13+INF_WORKSIZE]
+    mov [rbp-88],rax
+    sub rax,[rbp-96]
+    mov [r13+INF_WORKSIZE],rax
+    lea rax,[r8]
+    add rax,[rbp-96]
+    mov [r13+INF_WORKPTR],rax
+    mov rcx,rsi
+    mov rdx,[rbp-64]
+    mov r9,[rbp-48]
+    sub rsp,40
+    mov [rsp+32],r13
+    call PspInflateStrictRawCapped
+    add rsp,40
+    test eax,eax
+    jz .bad
+    mov rsi,[rbp-80]
+.crcinit:
+    ; CRC32 IEEE of decompressed PNG, independent of method.
     xor r8d,r8d
 .tbl:
     mov eax,r8d
@@ -167,8 +223,6 @@ DecodeLayerZipNative:
     inc r8d
     cmp r8d,256
     jb .tbl
-    mov rsi,rbx
-    add rsi,[rbp-32]
     mov rdx,[rbp-48]
     xor ecx,ecx
     mov eax,-1
@@ -190,14 +244,23 @@ DecodeLayerZipNative:
     sub rsp,40
     call DecodePngNative
     add rsp,40
+    cmp qword [rbp-80],0
+    je .ret
+    cmp eax,3
+    jne .ret
+    mov rcx,[rbp-96]
+    add [r13+INF_WORKNEED],rcx ; exact total work on retry
     jmp .ret
-; Return rdi = data offset, r10 = length. Match central/local name, size,
+; Return rdi=data offset, r10=unpacked len, r11=compressed len. Match names, sizes,
 ; method, flags and CRC. Never allow payload overlapping central directory.
-.stored:
+.record:
     cmp word [rsi+8],0
     jne .stbad
     cmp word [rsi+10],0
+    je .methodok
+    cmp word [rsi+10],8
     jne .stbad
+.methodok:
     mov eax,[rsi+42]
     lea rdi,[rax+30]
     cmp rdi,[rbp-24]
@@ -205,25 +268,34 @@ DecodeLayerZipNative:
     lea rdx,[rbx+rax]
     cmp dword [rdx],0x04034b50
     jne .stbad
-    cmp dword [rdx+6],0
+    cmp word [rdx+6],0
+    jne .stbad
+    mov ax,[rdx+8]
+    cmp ax,[rsi+10]
     jne .stbad
     mov eax,[rdx+14]
     cmp eax,[rsi+16]
     jne .stbad
     mov r10d,[rdx+22]
-    cmp r10d,[rdx+18]
-    jne .stbad
-    cmp r10d,[rsi+20]
+    mov r11d,[rdx+18]
+    cmp r11d,[rsi+20]
     jne .stbad
     cmp r10d,[rsi+24]
     jne .stbad
+    cmp word [rsi+10],0
+    jne .recordsize
+    cmp r10,r11
+    jne .stbad
+.recordsize:
+    test r11,r11
+    jz .stbad
     movzx ecx,word [rdx+26]
     cmp cx,[rsi+28]
     jne .stbad
     movzx eax,word [rdx+28]
     add rdi,rcx
     add rdi,rax
-    lea rax,[rdi+r10]
+    lea rax,[rdi+r11]
     cmp rax,[rbp-24]
     ja .stbad
     xor eax,eax
@@ -247,6 +319,13 @@ DecodeLayerZipNative:
 .bad:
     xor eax,eax
 .ret:
+    cmp qword [rbp-80],0
+    je .unwind
+    mov rcx,[rbp-80]
+    mov [r13+INF_WORKPTR],rcx
+    mov rcx,[rbp-88]
+    mov [r13+INF_WORKSIZE],rcx
+.unwind:
     pop r15
     pop r14
     pop r13

@@ -1,0 +1,800 @@
+[
+  {
+    "name": "320x200.jpg",
+    "w": 320,
+    "h": 200,
+    "description": "JPEG baseline Q85",
+    "targets": [
+      160
+    ],
+    "bytes": 16457,
+    "sha256": "e8056a127953478d811d408f9a8ce265e5cf383db4d42ae3a5b81b35bdb73a2f"
+  },
+  {
+    "name": "320x200.png",
+    "w": 320,
+    "h": 200,
+    "description": "PNG RGB8 deflate6",
+    "targets": [
+      160
+    ],
+    "bytes": 2088,
+    "sha256": "56628a54989a240704144f0bf1884ed1a42364e307d181454832d5249f17637f"
+  },
+  {
+    "name": "320x200.bmp",
+    "w": 320,
+    "h": 200,
+    "description": "BMP RGB24",
+    "targets": [
+      160
+    ],
+    "bytes": 192054,
+    "sha256": "cf4cf2c822ad0cd32bac72984ab6a2d14150962203a64fbadcb0a3b9904c8f4d"
+  },
+  {
+    "name": "320x200.webp",
+    "w": 320,
+    "h": 200,
+    "description": "WEBP lossless",
+    "targets": [
+      160
+    ],
+    "bytes": 1318,
+    "sha256": "d297a0365e9f88656969f9d2758c34d0321407a4c164f87d8f184e8633c51c23"
+  },
+  {
+    "name": "320x200-alpha.png",
+    "w": 320,
+    "h": 200,
+    "description": "PNG RGBA8 deflate6",
+    "targets": [
+      160
+    ],
+    "bytes": 4711,
+    "sha256": "bbd2d67733e5f428645b5d9ff9c79de284bedbb2ff1e219cbb7fc4b543c2edfc"
+  },
+  {
+    "name": "320x200-progressive.jpg",
+    "w": 320,
+    "h": 200,
+    "description": "JPEG progressive Q85",
+    "targets": [
+      160
+    ],
+    "bytes": 14447,
+    "sha256": "d8d90642b1656886ea4540429004a9b9a330629e640225baf8f504cce51b8528"
+  },
+  {
+    "name": "320x200-lossy.webp",
+    "w": 320,
+    "h": 200,
+    "description": "WEBP lossy Q85",
+    "targets": [
+      160
+    ],
+    "bytes": 8876,
+    "sha256": "754e99779af6bbb59cba43155d2735665e34525478825494202c07302cb6692d"
+  },
+  {
+    "name": "320x200-lzw.tif",
+    "w": 320,
+    "h": 200,
+    "description": "TIFF RGB8 LZW",
+    "targets": [
+      160
+    ],
+    "bytes": 163148,
+    "sha256": "c76fd69d898585261349c02ce94dde4da6e49201ac1e993f9767b429f7c47d97"
+  },
+  {
+    "name": "320x200-raw.tif",
+    "w": 320,
+    "h": 200,
+    "description": "TIFF RGB8 raw",
+    "targets": [
+      160
+    ],
+    "bytes": 192140,
+    "sha256": "ccc689ed934de54856a7bfe41a07c6d43223a527ca88d70c5cc87f6d150068c7"
+  },
+  {
+    "name": "320x200.gif",
+    "w": 320,
+    "h": 200,
+    "description": "GIF palette128",
+    "targets": [
+      160
+    ],
+    "bytes": 14316,
+    "sha256": "dffb9dacbc28f32e0a50a173cf488a7c8b38983ae1979e17a0b228d4377e1e14"
+  },
+  {
+    "name": "320x200.tga",
+    "w": 320,
+    "h": 200,
+    "description": "TGA RGBA32 raw",
+    "targets": [
+      160
+    ],
+    "bytes": 256044,
+    "sha256": "f578348abf5e0ca574653452b1ac108637ad0d5940a8ec1cbd703939ecce6bce"
+  },
+  {
+    "name": "320x200.ppm",
+    "w": 320,
+    "h": 200,
+    "description": "PPM P6",
+    "targets": [
+      160
+    ],
+    "bytes": 192015,
+    "sha256": "c46708d4ddacb711db361447b63000eb3b056d03beb696b09db4f2d6d5a58309"
+  },
+  {
+    "name": "320x200.jp2",
+    "w": 320,
+    "h": 200,
+    "description": "JP2 lossless",
+    "targets": [
+      160
+    ],
+    "bytes": 11860,
+    "sha256": "a2a36a494a447cb5be5c67f40454122e41c8bdb9d9732791b4efa287ee1aaf1d"
+  },
+  {
+    "name": "320x200.avif",
+    "w": 320,
+    "h": 200,
+    "description": "AVIF Q85",
+    "targets": [
+      160
+    ],
+    "bytes": 11905,
+    "sha256": "053b32bc06bcbc332a826dd402ff8b74b4b73067f691cf9ad802565532f6d45f"
+  },
+  {
+    "name": "320x200.svg",
+    "w": 320,
+    "h": 200,
+    "description": "SVG simple two shapes",
+    "targets": [
+      160
+    ],
+    "bytes": 182,
+    "sha256": "2539ead330659f218071123526bd7454e166a2dc0ae7e7a6e3c6ea123330c3e3"
+  },
+  {
+    "name": "320x200.svgz",
+    "w": 320,
+    "h": 200,
+    "description": "SVGZ simple two shapes",
+    "targets": [
+      160
+    ],
+    "bytes": 146,
+    "sha256": "1d7ff6fcbf08ffbc81344ac210bfe1d161871c229d95e36bc4168bc5d9bfa8e8"
+  },
+  {
+    "name": "320x200-RGBA.ktx",
+    "w": 320,
+    "h": 200,
+    "description": "ktx RGBA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 256068,
+    "sha256": "d147041a3a55e7120a0af304a6394a4df04701678dfb76e96888bacd61b57fe7"
+  },
+  {
+    "name": "320x200-RGBA.ktx2",
+    "w": 320,
+    "h": 200,
+    "description": "ktx2 RGBA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 256196,
+    "sha256": "b5a1b2cda50d525ac7d623fc3e051a3fc4e8b02de19070663580f193370f4c52"
+  },
+  {
+    "name": "320x200-BGRA.ktx",
+    "w": 320,
+    "h": 200,
+    "description": "ktx BGRA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 256068,
+    "sha256": "864f91c52984db2df835a3339adcbc2541250be7969b949dcf626fcbb9561d45"
+  },
+  {
+    "name": "320x200-BGRA.ktx2",
+    "w": 320,
+    "h": 200,
+    "description": "ktx2 BGRA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 256196,
+    "sha256": "fbd72cf0a036ca6cab22c835b65aa4c2e66cf02c8a6517fbfc1be329041a5a5a"
+  },
+  {
+    "name": "320x200-bc1.dds",
+    "w": 320,
+    "h": 200,
+    "description": "DDS BC1",
+    "targets": [
+      160
+    ],
+    "bytes": 32148,
+    "sha256": "2a29de714a38dc566b3503616940e87ecbcc0a5916c42da782e42707edf5d566"
+  },
+  {
+    "name": "320x200-bc3.dds",
+    "w": 320,
+    "h": 200,
+    "description": "DDS BC3",
+    "targets": [
+      160
+    ],
+    "bytes": 64148,
+    "sha256": "f4da0017c68f3e20d5553c182b2c6cdb8a16ccf21b55cf7ca0b2780d3aee79e5"
+  },
+  {
+    "name": "320x200-bc7.dds",
+    "w": 320,
+    "h": 200,
+    "description": "DDS BC7",
+    "targets": [
+      160
+    ],
+    "bytes": 64148,
+    "sha256": "97bc2f37f6b610596160dcf82e8824822820992d6699d94171c35e1b2b55b0d6"
+  },
+  {
+    "name": "320x200-bc7.ktx2",
+    "w": 320,
+    "h": 200,
+    "description": "KTX2 BC7 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 64160,
+    "sha256": "53709bb2828439a1738e97c4896d872280cf40503ffc8c6088ab8f74fa352ebd"
+  },
+  {
+    "name": "1920x1080.jpg",
+    "w": 1920,
+    "h": 1080,
+    "description": "JPEG baseline Q85",
+    "targets": [
+      160
+    ],
+    "bytes": 490277,
+    "sha256": "c6549517f5f7c3fc6f8d89a75b4441390b325f74ef0c7fc5298e48d9b2cb2dc6"
+  },
+  {
+    "name": "1920x1080.png",
+    "w": 1920,
+    "h": 1080,
+    "description": "PNG RGB8 deflate6",
+    "targets": [
+      160
+    ],
+    "bytes": 22321,
+    "sha256": "49500fb21c4be3f89a4ce9d29019fe144acd5b6917b34e1aa5655b368414e90b"
+  },
+  {
+    "name": "1920x1080.bmp",
+    "w": 1920,
+    "h": 1080,
+    "description": "BMP RGB24",
+    "targets": [
+      160
+    ],
+    "bytes": 6220854,
+    "sha256": "bb18a3421ebf0bf8983bded0054f5da7665bfb069e1506c17fb79f5d7a7e8c70"
+  },
+  {
+    "name": "1920x1080.webp",
+    "w": 1920,
+    "h": 1080,
+    "description": "WEBP lossless",
+    "targets": [
+      160
+    ],
+    "bytes": 2024,
+    "sha256": "604e125f20998d2d01af231a82b56d81467820468d646905fa03f9a4182f823c"
+  },
+  {
+    "name": "1920x1080-alpha.png",
+    "w": 1920,
+    "h": 1080,
+    "description": "PNG RGBA8 deflate6",
+    "targets": [
+      160
+    ],
+    "bytes": 79449,
+    "sha256": "c94c035a5220b20072c384ab5248213cbc41e7e76baf22796eb42ce245367f07"
+  },
+  {
+    "name": "1920x1080-progressive.jpg",
+    "w": 1920,
+    "h": 1080,
+    "description": "JPEG progressive Q85",
+    "targets": [
+      160
+    ],
+    "bytes": 415370,
+    "sha256": "03f013a9b4296f907ce86c1865c4233602081f6b3586b640a190786cf40d8ea4"
+  },
+  {
+    "name": "1920x1080-lossy.webp",
+    "w": 1920,
+    "h": 1080,
+    "description": "WEBP lossy Q85",
+    "targets": [
+      160
+    ],
+    "bytes": 262046,
+    "sha256": "a98db11d406860d0fdcbecbb002d8f926b40abdb6a763caeffa050632c3b6c86"
+  },
+  {
+    "name": "1920x1080-lzw.tif",
+    "w": 1920,
+    "h": 1080,
+    "description": "TIFF RGB8 LZW",
+    "targets": [
+      160
+    ],
+    "bytes": 3259102,
+    "sha256": "0f976ba3b54ed1b702b477079ec5650d4da9297aa5175016fcec720917e54131"
+  },
+  {
+    "name": "1920x1080-raw.tif",
+    "w": 1920,
+    "h": 1080,
+    "description": "TIFF RGB8 raw",
+    "targets": [
+      160
+    ],
+    "bytes": 6220940,
+    "sha256": "94e881947b43964a65a78a583345095797ce06f9e8e3e265a5c757277e8fd481"
+  },
+  {
+    "name": "1920x1080.gif",
+    "w": 1920,
+    "h": 1080,
+    "description": "GIF palette128",
+    "targets": [
+      160
+    ],
+    "bytes": 240792,
+    "sha256": "8d084e0cc63af3e5a719aad7bee2e5907ed9eed2103d28dc7f0a64e06aa1a452"
+  },
+  {
+    "name": "1920x1080.tga",
+    "w": 1920,
+    "h": 1080,
+    "description": "TGA RGBA32 raw",
+    "targets": [
+      160
+    ],
+    "bytes": 8294444,
+    "sha256": "ad07344bbfa7474a3899264abfbdb10e29dd0361bf5643c95c45994e190cace4"
+  },
+  {
+    "name": "1920x1080.ppm",
+    "w": 1920,
+    "h": 1080,
+    "description": "PPM P6",
+    "targets": [
+      160
+    ],
+    "bytes": 6220817,
+    "sha256": "7ec2724db626bb7787aba6f4ba46abb38d65fbf26df17931c95c1ac606d6fb1b"
+  },
+  {
+    "name": "1920x1080.jp2",
+    "w": 1920,
+    "h": 1080,
+    "description": "JP2 lossless",
+    "targets": [
+      160
+    ],
+    "bytes": 355124,
+    "sha256": "330945ff7c8ea1e20ea6e12882d4bc0574bc88ebcdf391977430bb8a764c383f"
+  },
+  {
+    "name": "1920x1080.avif",
+    "w": 1920,
+    "h": 1080,
+    "description": "AVIF Q85",
+    "targets": [
+      160
+    ],
+    "bytes": 300644,
+    "sha256": "4b9cbd471a57024e3a0acaf4b2ce101674707b0486b7ea6ac537a2ec6dce5d2f"
+  },
+  {
+    "name": "1920x1080.svg",
+    "w": 1920,
+    "h": 1080,
+    "description": "SVG simple two shapes",
+    "targets": [
+      160
+    ],
+    "bytes": 189,
+    "sha256": "b5e0710e97a7d399b2e6ec8621ca0a20ab132e3f788edc94e01e2abfa1cb51dd"
+  },
+  {
+    "name": "1920x1080.svgz",
+    "w": 1920,
+    "h": 1080,
+    "description": "SVGZ simple two shapes",
+    "targets": [
+      160
+    ],
+    "bytes": 150,
+    "sha256": "9df50311e682d9cd9cdb252239055d09d8aa9d79d90f45990bdcc5ee9eed3b0c"
+  },
+  {
+    "name": "1920x1080-RGBA.ktx",
+    "w": 1920,
+    "h": 1080,
+    "description": "ktx RGBA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 8294468,
+    "sha256": "a17827b55eb9c4bff85483e02e957ff3b0d45b032c22a71159e2706186bbcfbd"
+  },
+  {
+    "name": "1920x1080-RGBA.ktx2",
+    "w": 1920,
+    "h": 1080,
+    "description": "ktx2 RGBA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 8294596,
+    "sha256": "f08e65e6c81ed601f253e8912858a3502fce30661a918e0d382a89f4e9c7eac8"
+  },
+  {
+    "name": "1920x1080-RGBA.pvr",
+    "w": 1920,
+    "h": 1080,
+    "description": "pvr RGBA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 8294452,
+    "sha256": "d3283ae8fcaceec98d45946706775c273c91fadafb7f012cadf11c6461b21cff"
+  },
+  {
+    "name": "1920x1080-BGRA.ktx",
+    "w": 1920,
+    "h": 1080,
+    "description": "ktx BGRA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 8294468,
+    "sha256": "a71a1c16d3f98be9f688d0ad7fce9462c1d128d8c797c00a088a7c82f553bad9"
+  },
+  {
+    "name": "1920x1080-BGRA.ktx2",
+    "w": 1920,
+    "h": 1080,
+    "description": "ktx2 BGRA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 8294596,
+    "sha256": "2c12aa421d3ede55d2e606621e199d0d1e679335c3fed437e1b6d17658ffa007"
+  },
+  {
+    "name": "1920x1080-BGRA.pvr",
+    "w": 1920,
+    "h": 1080,
+    "description": "pvr BGRA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 8294452,
+    "sha256": "56e711c0ca947e5ffcf341455ffb079e12d45da27a214f1cd5a0fced57aa7bc5"
+  },
+  {
+    "name": "1920x1080-bc1.dds",
+    "w": 1920,
+    "h": 1080,
+    "description": "DDS BC1",
+    "targets": [
+      160
+    ],
+    "bytes": 1036948,
+    "sha256": "a77f95c2b66087d0c66b950a0e41ef14574e28d824e055949c2e184282bed5fe"
+  },
+  {
+    "name": "1920x1080-bc3.dds",
+    "w": 1920,
+    "h": 1080,
+    "description": "DDS BC3",
+    "targets": [
+      160
+    ],
+    "bytes": 2073748,
+    "sha256": "7b98b932e57fc9216b37dbe8ec25408b92ee13674ad65b6ce8b467e46e08c7dd"
+  },
+  {
+    "name": "1920x1080-bc7.dds",
+    "w": 1920,
+    "h": 1080,
+    "description": "DDS BC7",
+    "targets": [
+      160
+    ],
+    "bytes": 2073748,
+    "sha256": "fc49f471fa607f47e5e47401ae92447b92677fe6f3619a9b239f8091b95abec8"
+  },
+  {
+    "name": "1920x1080-bc7.ktx2",
+    "w": 1920,
+    "h": 1080,
+    "description": "KTX2 BC7 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 2073760,
+    "sha256": "b6a8735444541f71d54f02fcd85108fd9067dd202e6f76e84d24e495fe45d2ba"
+  },
+  {
+    "name": "3840x2160.jpg",
+    "w": 3840,
+    "h": 2160,
+    "description": "JPEG baseline Q85",
+    "targets": [
+      160
+    ],
+    "bytes": 1943365,
+    "sha256": "e4140d27ac1373152303696a71578272f4d6575a3fedb8f8acd656bb47c29f31"
+  },
+  {
+    "name": "3840x2160.png",
+    "w": 3840,
+    "h": 2160,
+    "description": "PNG RGB8 deflate6",
+    "targets": [
+      160
+    ],
+    "bytes": 60200,
+    "sha256": "96f498c974f05235ac28b7e39a3cbcfa33844d73025332faaf9b028428ca831f"
+  },
+  {
+    "name": "3840x2160.bmp",
+    "w": 3840,
+    "h": 2160,
+    "description": "BMP RGB24",
+    "targets": [
+      160
+    ],
+    "bytes": 24883254,
+    "sha256": "d224c9f920e92c203a3b17f6e27235b6d132a36bd80553910cb0de49bf21d31b"
+  },
+  {
+    "name": "3840x2160.webp",
+    "w": 3840,
+    "h": 2160,
+    "description": "WEBP lossless",
+    "targets": [
+      160
+    ],
+    "bytes": 5468,
+    "sha256": "a2e4fd5b6b87c74b7d8bcd532472dc7c438bcc7caf3efd03adb127b1745af0a9"
+  },
+  {
+    "name": "3840x2160-alpha.png",
+    "w": 3840,
+    "h": 2160,
+    "description": "PNG RGBA8 deflate6",
+    "targets": [
+      160
+    ],
+    "bytes": 254368,
+    "sha256": "a2b516409b410c5edc5728ebc950928fcb23f9839caa3c67002cbd9a064e782a"
+  },
+  {
+    "name": "3840x2160.svg",
+    "w": 3840,
+    "h": 2160,
+    "description": "SVG simple two shapes",
+    "targets": [
+      160
+    ],
+    "bytes": 191,
+    "sha256": "7956029e28e975f61d7c64d0a9a30680ce02a0883d2b14e5809440fbd29b89f3"
+  },
+  {
+    "name": "3840x2160.svgz",
+    "w": 3840,
+    "h": 2160,
+    "description": "SVGZ simple two shapes",
+    "targets": [
+      160
+    ],
+    "bytes": 152,
+    "sha256": "dc6ef689e59a091f0e155cb75ba2fa70fa7c71b1c8ec8c3f667311faca9938c0"
+  },
+  {
+    "name": "3840x2160-RGBA.ktx",
+    "w": 3840,
+    "h": 2160,
+    "description": "ktx RGBA8 base only",
+    "targets": [
+      160,
+      256
+    ],
+    "bytes": 33177668,
+    "sha256": "267a3d83b136ae92b7910c00cd6fea0f5eb7b26eca89c4f366262adc307c193c"
+  },
+  {
+    "name": "3840x2160-RGBA.ktx2",
+    "w": 3840,
+    "h": 2160,
+    "description": "ktx2 RGBA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 33177796,
+    "sha256": "beaf51be81cc2b534e3c811659df24835b7e5382b5235735fc20e375a851ff51"
+  },
+  {
+    "name": "3840x2160-RGBA.pvr",
+    "w": 3840,
+    "h": 2160,
+    "description": "pvr RGBA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 33177652,
+    "sha256": "cfeaf50a9b84b5391c1425fd49752fccf67427b78a1a91f4e4dab70e55aba2b7"
+  },
+  {
+    "name": "3840x2160-BGRA.ktx",
+    "w": 3840,
+    "h": 2160,
+    "description": "ktx BGRA8 base only",
+    "targets": [
+      160,
+      256
+    ],
+    "bytes": 33177668,
+    "sha256": "5ba771ec687632726f8455d016034fba4ba9ef3e6bcda21ec1c0b0c28974c2d4"
+  },
+  {
+    "name": "3840x2160-BGRA.ktx2",
+    "w": 3840,
+    "h": 2160,
+    "description": "ktx2 BGRA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 33177796,
+    "sha256": "d86047bc94363f7496cfd19433180dbcf6bff907aae8c0c6e1c9d9dc85cd55c5"
+  },
+  {
+    "name": "3840x2160-BGRA.pvr",
+    "w": 3840,
+    "h": 2160,
+    "description": "pvr BGRA8 base only",
+    "targets": [
+      160
+    ],
+    "bytes": 33177652,
+    "sha256": "e42d7b3d1552abeabd864dde1dc859823fa58da77a2e55b9b85c57d4d2edb129"
+  },
+  {
+    "name": "2048x1024-mips-RGBA.ktx2",
+    "w": 2048,
+    "h": 1024,
+    "description": "KTX2 RGBA8 five mips",
+    "targets": [
+      160,
+      256
+    ],
+    "bytes": 11174180,
+    "sha256": "443710191c6d1e42c51b3860bdb7e3361c29b14a60c9807d73a1bbf2386d3755"
+  },
+  {
+    "name": "2048x1024-base-RGBA.ktx2",
+    "w": 2048,
+    "h": 1024,
+    "description": "KTX2 RGBA8 base only",
+    "targets": [
+      160,
+      256
+    ],
+    "bytes": 8388804,
+    "sha256": "47b0e99784c2645eecdbc54b5f035e1f4be60293b2bb096bc979f56d8a455d6e"
+  },
+  {
+    "name": "2048x1024-mips-BGRA.ktx2",
+    "w": 2048,
+    "h": 1024,
+    "description": "KTX2 BGRA8 five mips",
+    "targets": [
+      160,
+      256
+    ],
+    "bytes": 11174180,
+    "sha256": "0eaec98e3cfa2ec28198baf269d1b9c3794bea5718f621e706fdab22bfdada36"
+  },
+  {
+    "name": "2048x1024-base-BGRA.ktx2",
+    "w": 2048,
+    "h": 1024,
+    "description": "KTX2 BGRA8 base only",
+    "targets": [
+      160,
+      256
+    ],
+    "bytes": 8388804,
+    "sha256": "da27a20610f0adce056efe3908954a4d253013dd6e6dbea431fa0b3aaaa9e7f4"
+  },
+  {
+    "name": "1920x1080-complex.svg",
+    "w": 1920,
+    "h": 1080,
+    "description": "SVG 800 rectangles",
+    "targets": [
+      160
+    ],
+    "bytes": 49195,
+    "sha256": "38d5bd1b65b94499e785b370fe5e0ae4820497c4a67d6f313aa89793fc8890ea"
+  },
+  {
+    "name": "320x200-m1.jxl",
+    "w": 320,
+    "h": 200,
+    "description": "JXL modular=1 distance=0",
+    "targets": [
+      160
+    ],
+    "bytes": 23138,
+    "sha256": "d24ead1cc3bedecfb408559b2bbe0e5d5b286f31befefaaff006ab3308e95906"
+  },
+  {
+    "name": "320x200-m0.jxl",
+    "w": 320,
+    "h": 200,
+    "description": "JXL modular=0 distance=4",
+    "targets": [
+      160
+    ],
+    "bytes": 5870,
+    "sha256": "b585432a9694418e6f02df44fc375818401d9634ed279053179add00844108b4"
+  },
+  {
+    "name": "1920x1080-m1.jxl",
+    "w": 1920,
+    "h": 1080,
+    "description": "JXL modular=1 distance=0",
+    "targets": [
+      160
+    ],
+    "bytes": 206314,
+    "sha256": "7cb9f103ca2c59f782f3209d777f647025577a4d3e0768b5f74a63a6a69048ca"
+  },
+  {
+    "name": "1920x1080-m0.jxl",
+    "w": 1920,
+    "h": 1080,
+    "description": "JXL modular=0 distance=4",
+    "targets": [
+      160
+    ],
+    "bytes": 152302,
+    "sha256": "662e4b110350fc042e87c0a85105d53355e9af93e2fcaeaf12ff12aa258f0f20"
+  }
+]

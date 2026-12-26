@@ -240,11 +240,11 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v81"
+%define APP_VERSION "v82"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
-%define RENDER_VERSION 64 ; V81 OS4 ARGB, HEIF JPEG, KTX orientation/BC1 RGB; normal cache only
+%define RENDER_VERSION 65 ; V82 RAW/HEIC previews, XCF/ZIP, SGX/P4I/Imagic; normal cache only
 ; REGLE CACHE (revue secu, a appliquer a chaque changement) :
 ; bumper RENDER_VERSION des qu'un changement modifie les PIXELS
 ; produits pour un meme fichier (correction/ajout de decodeur,
@@ -6501,13 +6501,14 @@ szExtSai1 db "sai",0,0
 szExtSai2 db "sai2",0,0
 szExtGrp db "grp",0,0
 szExtLayerZip db "ora",0,"kra",0,0
+szExtRawPreview82 db "cr2",0,"nef",0,"nrw",0,"arw",0,"raf",0,"pef",0,"erf",0,"srw",0,0
 ; v51 retro : listes par groupe de decodeurs maison
 szExtIlbmAliases db "ham6",0,"ham8",0,"256",0,0
-szExtCommodore77 db "p64",0,"hbm",0,"hir",0,"hpi",0,"fgs",0,"ami",0,"vbm",0,"bm",0,0
+szExtCommodore77 db "p4i",0,"p64",0,"hbm",0,"hir",0,"hpi",0,"fgs",0,"ami",0,"vbm",0,"bm",0,0
 szExtRetroAmiga db "iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
     db "info",0,"deep",0,"rgb8",0,"rgbn",0,"cdxl",0,"anim",0,0
 szExtStad db "pac",0,0
-szExtRetroAtari db "ce1",0,"tg1",0,"coke",0,"pi1",0,"pi2",0,"pi3",0,"pc1",0,"pc2",0,"pc3",0
+szExtRetroAtari db "ic1",0,"ic2",0,"ic3",0,"ce1",0,"tg1",0,"coke",0,"pi1",0,"pi2",0,"pi3",0,"pc1",0,"pc2",0,"pc3",0
     db "neo",0,"spc",0,"sps",0,"koa",0,"kla",0,"dd",0,"ddl",0,"aas",0
     db "spu",0,"ximg",0,"doo",0,"sd0",0,"sd1",0,"sd2",0,"ca1",0,"ca2",0,"ca3",0
     db "lpk",0,"mpk",0,"hpk",0
@@ -6523,7 +6524,7 @@ szExtRetroMisc db "arv",0,"kty",0,"kt4",0,"ebd",0,"nl3",0,"mki",0,"sc2",0,"sc5",
     db "hgr",0,"shr",0,"mag",0,"chr",0,"gbt",0,"xga",0,0
 szExtPngOnly db "png",0,0
 szExtBmpOnly db "bmp",0,0
-szExtRetroAll db "arv",0,"kty",0,"kt4",0,"ebd",0,"nl3",0,"mki",0,"ce1",0,"tg1",0,"coke",0,"p64",0,"hbm",0,"hir",0,"hpi",0,"fgs",0,"ami",0,"vbm",0,"bm",0,"ham6",0,"ham8",0,"256",0,"iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
+szExtRetroAll db "arv",0,"kty",0,"kt4",0,"ebd",0,"nl3",0,"mki",0,"ic1",0,"ic2",0,"ic3",0,"ce1",0,"tg1",0,"coke",0,"p4i",0,"p64",0,"hbm",0,"hir",0,"hpi",0,"fgs",0,"ami",0,"vbm",0,"bm",0,"ham6",0,"ham8",0,"256",0,"iff",0,"ilbm",0,"lbm",0,"ham",0,"sham",0,"acbm",0
     db "info",0,"deep",0,"rgb8",0,"rgbn",0,"cdxl",0,"anim",0,"pi1",0,"pi2",0,"pi3",0
     db "pc1",0,"pc2",0,"pc3",0,"neo",0,"spc",0,"sps",0,"koa",0,"kla",0
     db "dd",0,"ddl",0,"aas",0,"fli",0,"flc",0,"macp",0,"mpnt",0,"img",0
@@ -7078,6 +7079,10 @@ DecodeJpegEntry:
     je .avifwhole
     cmp dword [rax+8],'jpeg'
     je .avifwhole
+    cmp dword [rax+8],'heic'
+    je .avifwhole
+    cmp dword [rax+8],'heix'
+    je .avifwhole
     cmp dword [rax+8],'miaf'
     je .avifwhole
     cmp dword [rax+8],'msf1'
@@ -7113,7 +7118,7 @@ DecodeJpegEntry:
     mov rdx,[rbp-72]
     mov r8,[rbp-8]
     mov r9d,'H'
-    lea rax,[DecodeHeifJpeg81]
+    lea rax,[DecodeHeifStill82]
     mov [rsp+32],rax
     call DecodeViaDecoder
     leave
@@ -7277,6 +7282,16 @@ DecodeNativeAll:
     mov rbp,rsp
     sub rsp,192
     mov [rbp-8],rcx
+    lea rdx,[szExtRawPreview82]
+    call IsExtIn
+    test eax,eax
+    jz .raw82normal
+    mov rcx,[rbp-8]
+    call DecodeRawPreview82
+    leave
+    ret
+.raw82normal:
+    mov rcx,[rbp-8]
     call IsJpegExt
     test eax,eax
     jnz .jpeg
@@ -8013,6 +8028,10 @@ DecodeNativeAll:
     je .avifwhole2
     cmp dword [rax+8],'jpeg'
     je .avifwhole2
+    cmp dword [rax+8],'heic'
+    je .avifwhole2
+    cmp dword [rax+8],'heix'
+    je .avifwhole2
     cmp dword [rax+8],'miaf'
     je .avifwhole2
     cmp dword [rax+8],'msf1'
@@ -8047,7 +8066,7 @@ DecodeNativeAll:
     mov rdx,[rbp-48]
     mov r8,[rbp-8]
     mov r9d,'H'
-    lea rax,[DecodeHeifJpeg81]
+    lea rax,[DecodeHeifStill82]
     mov [rsp+32],rax
     call DecodeViaDecoder
     leave
@@ -8216,6 +8235,8 @@ DecodeNativeAll:
 %include "webp.inc" ; v25 decodeur WebP lossless VP8L maison
 %include "vp8.inc" ; v35 decodeur WebP lossy VP8 intra maison
 %include "heif_jpeg_v81.inc"
+%include "heic_thumb82.inc"
+%include "raw_preview_v82.inc"
 %include "avif.inc" ; v26 AVIF phase1 : conteneur ISOBMFF + OBU AV1 maison
 %include "avif2.inc" ; v47/v48 AVIF socle : entropie CDF + intra DC/V/H/PAETH (bords/egalite spec corriges v48) + YUV->BGRA + porte couverture
 %include "av1_tables.inc" ; v48 tables normatives AV1 generees (CDF par defaut, scans, quant ; provenance en-tete, RAPPORT-AVIF-V48.md)

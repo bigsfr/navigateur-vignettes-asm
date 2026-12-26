@@ -120,3 +120,10 @@ Les rapports sont historiques et documentent leur périmètre à la date du test
 - [KTX orientation et métadonnées](FORMATS-KTX-METADATA-V78.md)
 
 - [Validation native Alder Lake V81](V81-WINDOWS-ALDER-LAKE.md)
+
+## V82
+- [Bilan d’intégration](V82-INTEGRATION.md)
+- [RAW aperçus déclarés](RAW-PREVIEWS-V82.md) · [HEIC miniature JPEG](HEIC-THUMB-V82.md)
+- [XCF zlib](V82-XCF-Zlib.md) · [ORA/KRA Deflate](V82-LayerZIP-Deflate.md)
+- [SGX ZX0](SGX-ZX0-V82.md) · [P4I](P4I-V82.md) · [Imagic](IMAGIC-V82.md)
+- [Banc de performance](RAPPORT-V82-PERF.md) · [AVX2 exact](OPTIMISATION-V82-AVX2.md) · [Reproduction](README-V82-BENCH.md) · [Mesures CSV](bench82-results/comparison.csv)

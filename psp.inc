@@ -2957,6 +2957,14 @@ PspInflateHuff:
 ; PspInflateZlib(rcx=src, rdx=len, r8=dst, r9=attendu) -> eax 1/0.
 ; LZ77 PSP = zlib (en-tete + DEFLATE + Adler-32 verifie) ; repli DEFLATE
 ; brut si l'en-tete zlib est invalide. Sortie exacte exigee.
+; Strict RFC1950 member, may be followed by unrelated records. Return rdx
+; consumed bytes including header and Adler. Same explicit info fifth arg.
+PspInflateStrictZlibMember:
+    mov r10d,2
+    jmp PspInflateZlib.common
+PspInflateStrictRawCapped:
+    mov r10d,3
+    jmp PspInflateZlib.common
 PspInflateStrictRaw:
     mov r10d,1
     jmp PspInflateZlib.common
@@ -2986,13 +2994,15 @@ PspInflateZlib:
     mov qword [rbp-160],0         ; bitCnt
     mov qword [rbp-168],0         ; dstPos
     mov qword [rbp-176],0         ; symboles
-    test r10d,r10d
+    mov [rbp-200],r10d ; explicit mode
+    mov qword [rbp-208],0 ; block count
+    test r10d,1
     jz .zlibdetect
     mov qword [rbp-40],2 ; strict raw, no zlib autodetect
     jmp .blocks
 .zlibdetect:
     cmp qword [rbp-16],2
-    jb .blocks
+    jb .invalidheader
     mov rax,[rbp-8]
     movzx eax,byte [rax]
     mov [rbp-120],rax             ; CMF
@@ -3002,13 +3012,13 @@ PspInflateZlib:
     mov rax,[rbp-120]
     and eax,15
     cmp eax,8
-    jne .blocks
+    jne .invalidheader
     mov rax,[rbp-120]
     shr eax,4
     cmp eax,7
-    ja .blocks
+    ja .invalidheader
     test qword [rbp-128],0x20     ; dictionnaire predefini : pas zlib ici
-    jnz .blocks
+    jnz .invalidheader
     mov rax,[rbp-120]
     shl eax,8
     or rax,[rbp-128]
@@ -3016,10 +3026,25 @@ PspInflateZlib:
     mov ecx,31
     div rcx
     test edx,edx
-    jnz .blocks
+    jnz .invalidheader
     mov qword [rbp-40],1
     mov qword [rbp-144],2
+    jmp .blocks
+.invalidheader:
+    cmp dword [rbp-200],2
+    je .fail
 .blocks:
+    cmp dword [rbp-200],2
+    jb .blockread
+    inc qword [rbp-208]
+    cmp qword [rbp-208],8192
+    ja .fail
+    mov rcx,[rbp-192]
+    mov edx,64
+    call BudgetCharge
+    test eax,eax
+    jz .fail
+.blockread:
     mov ecx,1
     call PspInflateBits
     cmp rax,-1
@@ -3429,6 +3454,8 @@ PspInflateZlib:
     cmp rax,[rbp-120]
     jne .fail
 .ok:
+    mov rdx,[rbp-144]
+    add rdx,4 ; strict zlib member consumed incl Adler
     mov r13,[rbp-184]
     mov eax,1
     leave
