@@ -1,5 +1,7 @@
 # Documentation
 
+- [V85 : inventaire et formats, validation native](V85-INTEGRATION.md)
+
 [Accueil](../README.md) · [Formats d’images](FORMATS-IMAGES.md) · [Historique des versions](HISTORIQUE-VERSIONS.md) · [Compiler et tester](COMPILER-ET-TESTER.md)
 
 ## Rapports et plans

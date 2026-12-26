@@ -4,7 +4,9 @@
 
 Le navigateur procède en deux temps : il liste le fichier d’après son extension, puis tente de produire une vignette d’après son contenu. Un aperçu intégré ou réduit n’équivaut pas au décodage de l’image entière.
 
-Inventaire et décodeurs V84.
+Inventaire et décodeurs V85.
+
+[V85](V85-INTEGRATION.md) : AVIF reconnaît aussi la taille étendue de ftyp ; JPEG XL Modular peut lire une seule portion jxlp non vide sans recopie ; MSX2 SCREEN 6 accepte aussi quatre tailles de VRAM brute sous .sc6. Aucun nouveau suffixe. Les limites des décodeurs restent applicables.
 
 **514 extensions référencées dans l'inventaire** ([table source](../formats.inc)), et non
 514 décodeurs. Les extensions organisent le scan ; les signatures et

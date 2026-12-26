@@ -53,6 +53,18 @@ ScanRoute84:
     mov [rbp-8],rdx
     mov [rbp-16],r8
     call RouteForName
+    mov rcx,[rbp-8]
+    mov r8,[rbp-16]
+    leave
+    jmp ScanPrepared85
+
+; RCX=path, R8=find data, EAX=route, EDX=kind. No shared scratch.
+ScanPrepared85:
+    push rbp
+    mov rbp,rsp
+    sub rsp,256
+    mov [rbp-8],rcx
+    mov [rbp-16],r8
     test eax,eax
     jz .return
     test edx,edx
@@ -153,18 +165,18 @@ ScanRoute84:
     mov rcx,[rbp-40]
     call CloseHandle
 .unknown:
-    inc dword [scanProbeUnknown84]
+    lock inc dword [scanProbeUnknown84]
     mov eax,[rbp-20]             ; access error/offline/race: keep, report separately
     jmp .return
 .closeunsafe:
     mov rcx,[rbp-40]
     call CloseHandle
 .unsafe:
-    inc dword [scanReparseCount]
+    lock inc dword [scanReparseCount]
     xor eax,eax
     jmp .return
 .excluded:
-    inc dword [scanProbeSkip84]
+    lock inc dword [scanProbeSkip84]
     xor eax,eax
 .return:
     leave
@@ -323,7 +335,27 @@ ScanRasterMagic84:
     jb .svg
     cmp dword [rcx+4],'ftyp'
     jne .svg
-    mov eax,[rcx+8]
+    mov eax,[rcx]
+    bswap eax
+    mov r9d,8
+    cmp eax,1
+    jne .ft_size
+    cmp edx,24
+    jb .no
+    mov rax,[rcx+8]
+    bswap rax
+    mov r9d,16
+.ft_size:
+    lea r10,[r9+8]
+    cmp rax,r10
+    jb .no
+    test al,3
+    jnz .no
+    cmp rax,r8
+    ja .no
+    cmp rax,rdx
+    cmovb rdx,rax
+    mov eax,[rcx+r9]
     cmp eax,'avif'
     je .yes
     cmp eax,'avis'
@@ -343,20 +375,18 @@ ScanRasterMagic84:
     ; A non-image major brand can advertise AVIF as compatible.
     ; Existing parser uses AvifIsAvif on this same bounded prefix.
     ; Do not treat arbitrary MP4 ('isom' alone) as an image.
-    cmp edx,20
-    jb .no
-    mov r9d,16
+    mov r9,r10
 .brands:
+    lea eax,[r9+4]
+    cmp eax,edx
+    ja .no
     mov eax,[rcx+r9]
     cmp eax,'avif'
     je .yes
     cmp eax,'avis'
     je .yes
     add r9d,4
-    lea eax,[r9+4]
-    cmp eax,edx
-    jbe .brands
-    jmp .no
+    jmp .brands
 .svg:
     ; Mirror the by-content SVG route: first '<', then 'svg', in first 32.
     xor r9d,r9d

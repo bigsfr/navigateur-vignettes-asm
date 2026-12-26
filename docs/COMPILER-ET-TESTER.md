@@ -14,12 +14,12 @@ build.bat
 ```
 
 Le script vérifie les outils, assemble `main.asm`, lie et produit
-`navigateur-vignettes-v84.exe`. Alternative MSVC x64 (Developer Command
+`navigateur-vignettes-v85.exe`. Alternative MSVC x64 (Developer Command
 Prompt, NASM et Windows SDK installés) :
 
 ```bat
 nasm -f win64 main.asm -o main.obj
-link /NOLOGO /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:WinMain /NODEFAULTLIB /OUT:navigateur-vignettes-v84.exe main.obj kernel32.lib user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib
+link /NOLOGO /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:WinMain /NODEFAULTLIB /OUT:navigateur-vignettes-v85.exe main.obj kernel32.lib user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib
 ```
 
 Les seules DLL attendues sont Kernel32, User32, GDI32, Shell32, Comctl32
