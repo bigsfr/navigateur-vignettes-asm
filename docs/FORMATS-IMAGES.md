@@ -15,7 +15,7 @@ charge reste un placeholder. Quelques familles effectivement décodées :
 
 | Famille | Chemins et limites |
 |---|---|
-| Photo | JPEG baseline/progressif, PNG (y compris Adam7 sur voie complète), GIF (première image, tampon agrandi en V87), BMP, TGA, QOI, TIFF et PCX dans les variantes prises en charge |
+| Photo | JPEG baseline/progressif, PNG (y compris Adam7 sur voie complète), [GIF](V88-GIF.md) (première image sur la toile logique), BMP, TGA, QOI, TIFF et PCX dans les variantes prises en charge |
 | Web | WebP VP8L/VP8 intra ; AVIF avec sous-ensembles prouvés (voir rapports AVIF) ; SVG natif, formes/chemins, dégradés, motifs rectangulaires limités et images intégrées |
 | JPEG 2000 / XL | JP2/J2K ; JPEG XL Modular 8 bits partiel, VarDCT SDR borné, mode DC rapide pour grandes sources admissibles, badge **JXLD** indiquant que les détails AC ne sont pas validés |
 | Graphisme | PSD/PDD/PSB, PSP, XCF, SAI1/SAI2 (miniature), ANI/ICO/CUR, DXF, EPS/TIFF (aperçu) |

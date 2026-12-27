@@ -60,7 +60,7 @@ réussis si les données manquent. Voir les rapports spécifiques.
 
 ## Vérifier l’application sans utiliser un dossier personnel
 
-Pour un essai isolé, utilisez un dossier synthétique et définissez `VIGNETTES_START` avec son chemin absolu (moins de 260 octets ANSI). Le journal de cette version est `navigateur-v87.log` (rotation à 8 Mio). Une réussite sous Linux avec des appels simulés ne valide pas l’affichage réel sous Windows.
+Pour un essai isolé, utilisez un dossier synthétique et définissez `VIGNETTES_START` avec son chemin absolu (moins de 260 octets ANSI). Le journal de cette version est `navigateur-v88.log` (rotation à 8 Mio). Une réussite sous Linux avec des appels simulés ne valide pas l’affichage réel sous Windows.
 
 `VIGNETTES_WORKERS` accepte 4, 6, 8, 10 ou 12 (plafonné aux processeurs logiques). Par défaut 4. Validation V82 : voir les mesures 4/6/12 voies et le compromis mémoire dans [le rapport](V82-INTEGRATION.md). Lire les [mesures V74](V74-ALDER-LAKE.md) et [V75](V75-CACHE.md).
 
@@ -73,3 +73,5 @@ V83 : [tests et limites cloud](V83-INTEGRATION.md). Les validations V83 sont rep
 V84 : [tests et nouveautés](V84-INTEGRATION.md). Joindre la [notice BSD-2-Clause des tables AV1](LICENCE-TABLES-AV1-QM.txt) dans toute distribution du binaire.
 
 V87 : [comparaisons et utilisation des bancs](V87-INTEGRATION.md).
+
+V88 : [GIF sur la toile logique et migration de cache](V88-GIF.md).

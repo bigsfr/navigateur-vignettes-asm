@@ -240,11 +240,11 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v87"
+%define APP_VERSION "v88"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
-%define RENDER_VERSION 67 ; V84 AVIF matrices, WebP alpha, SVG encoding/CSS; normal cache only
+%define RENDER_VERSION 68 ; V88 GIF first frame on logical canvas; normal cache only
 ; REGLE CACHE (revue secu, a appliquer a chaque changement) :
 ; bumper RENDER_VERSION des qu'un changement modifie les PIXELS
 ; produits pour un meme fichier (correction/ajout de decodeur,

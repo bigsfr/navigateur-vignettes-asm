@@ -204,6 +204,9 @@ DecodeGifNative:
     mov [rbp-64],rax               ; largeur ecran logique
     movzx eax,word [rcx+8]
     mov [rbp-72],rax
+    mov [rbp-320],rax             ; logical screen height
+    mov rax,[rbp-64]
+    mov [rbp-312],rax            ; logical screen width
     cmp qword [rbp-64],0
     je .fail
     cmp qword [rbp-72],0
@@ -224,6 +227,8 @@ DecodeGifNative:
     ; capacite sortie
     mov rax,[rbp-64]
     imul rax,[rbp-72]
+    cmp rax,67108864             ; logical canvas also bounded
+    ja .fail
     shl rax,2
     mov rcx,[rbp-32]
     cmp rax,[rcx+INF_OUTCAP]
@@ -272,6 +277,11 @@ DecodeGifNative:
     mov rcx,[rbp-8]
     movzx eax,byte [rcx+rax]
     inc qword [rbp-40]
+    cmp eax,0x01                 ; Plain Text consumes preceding GCE
+    jne .maybe_gce
+    mov qword [rbp-88],-1
+    jmp .skipsub
+.maybe_gce:
     cmp eax,0xF9
     jne .skipsub
     ; GCE : taille 4, packed, delai(2), index transparent, terminateur
@@ -283,6 +293,7 @@ DecodeGifNative:
     add rcx,[rbp-40]
     cmp byte [rcx],4
     jne .skipsub
+    mov qword [rbp-88],-1        ; latest GCE replaces prior flags
     movzx eax,byte [rcx+1]
     test eax,1
     jz .gcedone
@@ -303,6 +314,10 @@ DecodeGifNative:
     ja .fail
     mov rcx,[rbp-8]
     add rcx,[rbp-40]
+    movzx eax,word [rcx]
+    mov [rbp-328],rax            ; frame left
+    movzx eax,word [rcx+2]
+    mov [rbp-336],rax            ; frame top
     movzx eax,word [rcx+4]
     mov [rbp-64],rax               ; largeur image
     movzx eax,word [rcx+6]
@@ -319,11 +334,19 @@ DecodeGifNative:
     imul rax,[rbp-72]
     cmp rax,67108864                ; v23 plafond 64 Mpx
     ja .fail
+    mov rax,[rbp-328]
+    add rax,[rbp-64]
+    cmp rax,[rbp-312]
+    ja .fail
+    mov rax,[rbp-336]
+    add rax,[rbp-72]
+    cmp rax,[rbp-320]
+    ja .fail
     mov rax,[rbp-32]
-    mov edx,[rbp-64]
+    mov edx,[rbp-312]
     mov [rax+INF_SRCW],edx
     mov [rax+INF_OUTW],edx
-    mov edx,[rbp-72]
+    mov edx,[rbp-320]
     mov [rax+INF_SRCH],edx
     mov [rax+INF_OUTH],edx
     mov rax,[rbp-64]
@@ -428,6 +451,60 @@ DecodeGifNative:
     inc r10d
     jmp .palconv
 .palconvdone:
+    ; Full-canvas frame overwrites every pixel; do not perform a redundant fill.
+    mov rax,[rbp-64]
+    cmp rax,[rbp-312]
+    jne .canvas_fill
+    mov rax,[rbp-72]
+    cmp rax,[rbp-320]
+    je .canvas_ready
+.canvas_fill:
+    mov rdx,[rbp-312]
+    imul rdx,[rbp-320]
+    shl rdx,2
+    mov rcx,[rbp-32]
+    call BudgetCharge
+    test eax,eax
+    jz .fail
+    ; Transparent canvas: active transparency index, alpha zero. Opaque
+    ; background: use the GIF logical-screen global background colour.
+    xor eax,eax
+    mov rdx,[rbp-88]
+    cmp rdx,[rbp-112]
+    jae .canvas_opaque
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_WORKPTR]
+    mov eax,[rcx+rdx*4+24576]
+    and eax,0x00ffffff
+    jmp .canvas_store
+.canvas_opaque:
+    cmp qword [rbp-48],0
+    je .canvas_store
+    mov rcx,[rbp-8]
+    movzx edx,byte [rcx+11]
+    cmp rdx,[rbp-56]
+    jae .canvas_store
+    lea rdx,[rdx*2+rdx]
+    add rdx,[rbp-48]
+    movzx eax,byte [rdx]
+    shl eax,16
+    movzx ecx,byte [rdx+1]
+    shl ecx,8
+    or eax,ecx
+    movzx ecx,byte [rdx+2]
+    or eax,ecx
+    or eax,0xff000000
+.canvas_store:
+    mov [rbp-352],rdi
+    mov rcx,[rbp-32]
+    mov rdi,[rcx+INF_OUTPTR]
+    mov rcx,[rbp-312]
+    imul rcx,[rbp-320]
+    cld
+    rep stosd
+    mov rdi,[rbp-352]
+.canvas_ready:
+    call .row_pointer
     cmp qword [rbp-80],0
     je .lzwloop
     mov qword [rbp-256],8
@@ -553,11 +630,8 @@ DecodeGifNative:
     imul rax,[rbp-72]
     cmp [rbp-224],rax
     jae .emitdone
-    mov rax,[rbp-240]
-    imul rax,[rbp-64]
-    add rax,[rbp-232]
-    mov rcx,[rbp-32]
-    mov rcx,[rcx+INF_OUTPTR]
+    mov rax,[rbp-232]
+    mov rcx,[rbp-344]            ; row pointer computed once per row
     lea rcx,[rcx+rax*4]
     mov rax,[rbp-288]
     mov rdx,[rbp-32]
@@ -579,7 +653,7 @@ DecodeGifNative:
     add [rbp-240],rax
     mov rax,[rbp-240]
     cmp rax,[rbp-72]
-    jb .nextpx
+    jb .newrow
     cmp qword [rbp-80],0
     je .nextpx
 .passnext:
@@ -609,8 +683,10 @@ DecodeGifNative:
     ; consomme des pixels et decale toutes les rangees suivantes)
     mov rax,[rbp-240]
     cmp rax,[rbp-72]
-    jb .nextpx
+    jb .newrow
     jmp .passnext
+.newrow:
+    call .row_pointer
 .nextpx:
     mov rax,[rbp-280]
     jmp .emitloop
@@ -693,6 +769,16 @@ DecodeGifNative:
     jb .fail
     mov eax,1
     leave
+    ret
+.row_pointer:
+    mov rax,[rbp-240]
+    add rax,[rbp-336]
+    imul rax,[rbp-312]
+    add rax,[rbp-328]
+    mov rcx,[rbp-32]
+    mov rcx,[rcx+INF_OUTPTR]
+    lea rcx,[rcx+rax*4]
+    mov [rbp-344],rcx
     ret
 .outsmall:
     mov rax,[rbp-32]
