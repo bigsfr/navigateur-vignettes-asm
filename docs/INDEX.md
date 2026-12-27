@@ -1,5 +1,6 @@
 # Documentation
 
+- [V89 : arbre asynchrone](V89-ARBRE.md)
 - [V88 : GIF toile logique](V88-GIF.md)
 - [V87 : tests et mesures natives Windows 11](V87-INTEGRATION.md)
 - [V85 : inventaire et formats, validation native](V85-INTEGRATION.md)

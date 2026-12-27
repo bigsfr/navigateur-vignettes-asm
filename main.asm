@@ -240,7 +240,7 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v88"
+%define APP_VERSION "v89"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
@@ -319,6 +319,7 @@ default rel
 %define WM_APP_SCAN_DONE 0x8001
 %define WM_APP_THUMB 0x8002
 %define WM_APP_BLOCKED 0x8003
+%define WM_APP_TREE_BATCH88 0x8004
 %define VOYANT_DONE 0           ; vert fixe : termine/inactif
 %define VOYANT_BLINK 1          ; orange/jaune : actif + progres recent
 %define VOYANT_WAIT 2           ; jaune fixe : actif/scan sans progres recent
@@ -11639,7 +11640,7 @@ TreeInsert:
     ; copier chemin en heap (lParam)
     mov rcx,[rbp-24]
     call lstrlenA
-    inc rax
+    add rax,17                  ; count/error, request id, NUL-terminated path
     mov [rbp-32],rax
     call GetProcessHeap
     mov rcx,rax
@@ -11649,7 +11650,7 @@ TreeInsert:
     mov [rbp-40],rax
     test rax,rax
     jz .fail
-    mov rcx,rax
+    lea rcx,[rax+16]
     mov rdx,[rbp-24]
     call lstrcpyA
     ; TVINSERTSTRUCTA a [rbp-256], zero AVX2
@@ -11667,6 +11668,7 @@ TreeInsert:
     mov [r10+16+24],rax
     mov dword [r10+16+44],1
     mov rax,[rbp-40]
+    add rax,16
     mov [r10+16+48],rax
     mov rcx,[hwndTree]
     mov edx,TVM_INSERTITEMA
@@ -11688,10 +11690,13 @@ TreeInsert:
 
 ; TreeDummy(rcx=parent)
 TreeDummy:
+    lea rdx,[szEmpty]
+TreeDummyWithText88:
     push rbp
     mov rbp,rsp
     sub rsp,192
     mov [rbp-8],rcx
+    mov [rbp-16],rdx
     lea r10,[rbp-128]
     vpxor ymm0,ymm0,ymm0
     vmovdqu [r10],ymm0
@@ -11702,7 +11707,7 @@ TreeDummy:
     mov [r10],rax
     mov qword [r10+8],-0x0FFFE
     mov dword [r10+16],TVIF_TEXT
-    lea rax,[szEmpty]
+    mov rax,[rbp-16]
     mov [r10+16+24],rax
     mov rcx,[hwndTree]
     mov edx,TVM_INSERTITEMA
@@ -11712,123 +11717,7 @@ TreeDummy:
     leave
     ret
 
-; TreePopulate(rcx=parent item, rdx=chemin)
-TreePopulate:
-    push rbp
-    mov rbp,rsp
-    sub rsp,1632
-    mov [rbp-8],rcx
-    mov [rbp-16],rdx
-    mov dword [rbp-40],0
-    ; supprimer enfants existants (dummy)
-.del:
-    mov rcx,[hwndTree]
-    mov edx,TVM_GETNEXTITEM
-    mov r8,TVGN_CHILD
-    mov r9,[rbp-8]
-    call SendMessageA
-    test rax,rax
-    jz .scan
-    mov rcx,[hwndTree]
-    mov edx,TVM_DELETEITEM
-    xor r8d,r8d
-    mov r9,rax
-    call SendMessageA
-    jmp .del
-.scan:
-    mov rcx,[rbp-16]
-    call lstrlenA
-    test rax,rax
-    jz .done
-    cmp rax,256
-    jae .done
-    mov [rbp-48],rax
-    lea rcx,[rbp-320]
-    mov rdx,[rbp-16]
-    mov r8,260
-    call lstrcpynA
-    lea rcx,[rbp-320]
-    mov rax,[rbp-48]
-    cmp byte [rcx+rax-1],'\'
-    je .star
-    mov byte [rcx+rax],'\'
-    inc rax
-.star:
-    mov byte [rcx+rax],'*'
-    mov byte [rcx+rax+1],0
-    lea rcx,[rbp-320]
-    lea rdx,[rbp-1024]
-    call FindFirstFileA
-    cmp rax,INVALID_HANDLE_VALUE
-    je .done
-    mov [rbp-24],rax
-.loop:
-    lea rax,[rbp-1024]
-    mov eax,[rax]
-    test eax,FILE_ATTRIBUTE_DIRECTORY
-    jz .next
-    lea rax,[rbp-1024]
-    lea rcx,[rax+44]
-    mov [rbp-32],rcx
-    lea rdx,[szDot]
-    call lstrcmpiA
-    test eax,eax
-    jz .next
-    mov rcx,[rbp-32]
-    lea rdx,[szDotDot]
-    call lstrcmpiA
-    test eax,eax
-    jz .next
-    mov rcx,[rbp-32]
-    call lstrlenA
-    mov rcx,rax
-    add rcx,[rbp-48]
-    inc rcx
-    cmp rcx,259
-    ja .next
-    lea rcx,[rbp-1300]
-    mov rdx,[rbp-16]
-    mov r8,260
-    call lstrcpynA
-    lea rcx,[rbp-1300]
-    mov rax,[rbp-48]
-    cmp byte [rcx+rax-1],'\'
-    je .cat
-    mov byte [rcx+rax],'\'
-    inc rax
-.cat:
-    lea rdi,[rcx+rax]
-    mov rsi,[rbp-32]
-    xor ecx,ecx
-.copyname:
-    movzx eax,byte [rsi+rcx]
-    mov [rdi+rcx],al
-    test eax,eax
-    jz .namedone
-    inc rcx
-    jmp .copyname
-.namedone:
-    mov rcx,[rbp-8]
-    mov rdx,[rbp-32]
-    lea r8,[rbp-1300]
-    call TreeInsert
-    test rax,rax
-    jz .next
-    inc dword [rbp-40]
-    mov rcx,rax
-    call TreeDummy
-.next:
-    mov rcx,[rbp-24]
-    lea rdx,[rbp-1024]
-    call FindNextFileA
-    test eax,eax
-    jnz .loop
-    mov rcx,[rbp-24]
-    call FindClose
-.done:
-    mov eax,[rbp-40]
-    leave
-    ret
+%include "tree_async88.inc"
 
 TreeAddDrives:
     push rbp
@@ -14054,6 +13943,8 @@ WndProc:
     je .scandone
     cmp edx,WM_APP_BLOCKED
     je .blockedmsg
+    cmp edx,WM_APP_TREE_BATCH88
+    je .treebatch
     cmp edx,0x0113
     je .timer
     cmp edx,0x000F
@@ -14065,6 +13956,11 @@ WndProc:
     cmp edx,0x0111
     je .command
     jmp .def
+.treebatch:
+    mov rcx,[rbp-24]
+    call TreeConsume88
+    xor eax,eax
+    jmp .return
 .command:
     mov rax,[rbp-24]
     and eax,0xFFFF
@@ -14627,6 +14523,11 @@ WndProc:
     test rax,rax
     jz .deleted_done            ; dummy nodes have no path
     mov [rbp-40],rax
+    mov rcx,rax
+    call TreeCancel88
+    mov rax,[rbp-40]
+    sub rax,16                 ; actual allocation begins before path
+    mov [rbp-40],rax
     call GetProcessHeap
     mov rcx,rax
     xor edx,edx
@@ -14637,20 +14538,21 @@ WndProc:
     jmp .return
 .expand:
     mov rax,[rbp-32]
-    cmp dword [rax+24],2
-    jne .def
-    mov rcx,[rax+96]
     mov rdx,[rax+136]
     test rdx,rdx
     jz .def
-    mov [rbp-40],rdx
-    call TreePopulate
-    mov [rbp-48],rax
-    lea rcx,[szFmtExpand]
-    mov rdx,[rbp-40]
-    mov r8,[rbp-48]
-    call LogFmt2
+    cmp dword [rax+24],1
+    jne .expand_go
+    mov rcx,rdx
+    call TreeCancel88          ; stop outdated enumeration after current OS call
     xor eax,eax
+    jmp .return
+.expand_go:
+    cmp dword [rax+24],2
+    jne .def
+    mov rcx,[rax+96]
+    call TreeStart88
+    xor eax,1                  ; failed/busy: keep node collapsed, retry safely
     jmp .return
 .selchanged:
     mov rax,[rbp-32]
