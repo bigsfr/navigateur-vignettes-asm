@@ -15,11 +15,11 @@ charge reste un placeholder. Quelques familles effectivement décodées :
 
 | Famille | Chemins et limites |
 |---|---|
-| Photo | JPEG baseline/progressif, PNG (y compris Adam7 sur voie complète), GIF, BMP, TGA, QOI, TIFF et PCX dans les variantes prises en charge |
+| Photo | JPEG baseline/progressif, PNG (y compris Adam7 sur voie complète), GIF (première image, tampon agrandi en V87), BMP, TGA, QOI, TIFF et PCX dans les variantes prises en charge |
 | Web | WebP VP8L/VP8 intra ; AVIF avec sous-ensembles prouvés (voir rapports AVIF) ; SVG natif, formes/chemins, dégradés, motifs rectangulaires limités et images intégrées |
 | JPEG 2000 / XL | JP2/J2K ; JPEG XL Modular 8 bits partiel, VarDCT SDR borné, mode DC rapide pour grandes sources admissibles, badge **JXLD** indiquant que les détails AC ne sont pas validés |
 | Graphisme | PSD/PDD/PSB, PSP, XCF, SAI1/SAI2 (miniature), ANI/ICO/CUR, DXF, EPS/TIFF (aperçu) |
-| Rétro/autres | Netpbm, XBM/XPM/PICON, WBMP, RAS, SGI, XWD, HDR, DDS, PCD, PES, MNG, PICT, IAF/GRA/TI, sous-ensembles Amiga/Atari/C64/MSX/Apple et autres |
+| Rétro/autres | Netpbm, XBM/XPM/PICON, WBMP, RAS, SGI, XWD, HDR, DDS, PCD, PES, MNG, PICT, [IAF](IAF-RLE.md)/GRA/TI, sous-ensembles Amiga/Atari/C64/MSX/Apple et autres |
 
 HEIC/HEIF et certains RAW ont uniquement des sous-ensembles d’aperçus JPEG déclarés (voir V82). Le décodage HEVC interne, le dématriçage RAW, JPEG XR et de nombreuses variantes scientifiques ou rares ne sont pas pris en charge. Aucun fallback de décodage
 Windows ni extraction d'archives de jeux.
@@ -65,8 +65,10 @@ Atari ST : DEGAS PI1–3 et PC1–3, NEOchrome, Spectrum SPC/SPS/SPU, GEM IMG/XI
 ## Photo, textures et SVGZ — V76
 
 - TIFF Deflate (bandes, 8 et 32946), OpenEXR scanline RGB/Y HALF/FLOAT non compressé, DNG aperçu JPEG IFD1 uniquement (pas de dématriçage). [Limites](PHOTO-V76.md).
-- KTX/KTX2 2D RGBA8/BGRA8 non compressés (V78 : choix des mipmaps), PVR v3 RGBA/BGRA non compressés, ICNS représentations PNG, ASTC blocs constants seulement, DDS DXGI alpha corrigé. [Limites](FORMATS-TEXTURES-V76.md).
+- KTX/KTX2 2D RGBA8/BGRA8 non compressés (V78 : choix des mipmaps), PVR v3 RGBA/BGRA non compressés, [ICNS représentations PNG et classiques RGB/RLE](ICNS-CLASSIC.md), ASTC blocs constants seulement, DDS DXGI alpha corrigé. [Limites](FORMATS-TEXTURES-V76.md).
 - SVGZ gzip à un membre, CRC32/ISIZE et tailles bornées. [Limites](FORMATS-SVGZ-V76.md).
+
+Les sprites `.spr` à signature SRLE ne sont pas décodés : palette authentique non vérifiée. Aucune couleur n'est inventée.
 
 ## Transparence et aperçus réduits
 

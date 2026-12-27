@@ -44,6 +44,17 @@ vp8_uv_probs db 142,114,183
 vp8_bmode_tree db 0,2,-1,4,-2,6,8,12,-3,10,-5,-6,-4,14,-7,16,-8,-9
 vp8_seg_tree db 2,4,0,-1,-2,-3
 vp8_bmode_map db 0,2,3,1
+align 32
+vp86_center   db 2,3,2,3,4,5,4,5,6,7,6,7,8,9,8,9
+vp86_neighbor db 0,1,4,5,2,3,6,7,4,5,8,9,6,7,10,11
+vp86_round8w  times 8 dw 8
+vp86_128w     times 8 dw 128
+vp86_y        times 8 dd 19077
+vp86_ybias    times 8 dd 8192-16*19077
+vp86_bu       times 8 dd 33050
+vp86_rv       times 8 dd 26149
+vp86_gu       times 8 dd -6419
+vp86_gv       times 8 dd -13320
 section .text
 
 ; ----------------------------------------------------------------------------
@@ -3526,6 +3537,85 @@ Vp8Convert:
 .x:
     cmp r13,[rbp-48]
     jae .nexty
+    ; V86: eight interior pixels, same V85 9:3:3:1 and BT.601.
+    ; First pair, short spans and right-edge loads remain scalar.
+    test r13d,1
+    jnz .pixel_scalar
+    test r13,r13
+    jz .pixel_scalar
+    lea rax,[r13+8]
+    cmp rax,[rbp-48]
+    ja .pixel_scalar
+    mov r10,r13
+    shr r10,1
+    mov rcx,[rbp-80]
+    shr rcx,1
+    lea rax,[r10+6]
+    cmp rax,rcx
+    jae .pixel_scalar             ; 8-byte load at c-1..c+6 must fit padded row
+%macro V86_CHROMA8 2
+    mov rax,[rbp-%1]
+    add rax,r10
+    vpmovzxbw xmm0,qword [rax+rsi-1]
+    vpmovzxbw xmm1,qword [rax+rdi-1]
+    vpsllw xmm2,xmm0,1
+    vpaddw xmm0,xmm0,xmm2
+    vpaddw xmm0,xmm0,xmm1         ; z = 3*currentRow + adjacentRow
+    vpshufb xmm1,xmm0,[rel vp86_center]
+    vpshufb xmm0,xmm0,[rel vp86_neighbor]
+    vpaddw xmm0,xmm0,xmm1
+    vpsllw xmm1,xmm1,1
+    vpaddw xmm0,xmm0,xmm1
+    vpaddw xmm0,xmm0,[rel vp86_round8w]
+    vpsrlw xmm0,xmm0,4
+    vpsubw xmm0,xmm0,[rel vp86_128w]
+    vpmovsxwd %2,xmm0
+%endmacro
+    V86_CHROMA8 372,ymm4
+    V86_CHROMA8 380,ymm5
+%unmacro V86_CHROMA8 2
+    mov rax,r12
+    imul rax,[rbp-80]
+    add rax,[rbp-364]
+    vpmovzxbd ymm0,qword [rax+r13]
+    vpmulld ymm0,ymm0,[rel vp86_y]
+    vpaddd ymm0,ymm0,[rel vp86_ybias]
+    vpmulld ymm1,ymm4,[rel vp86_bu]
+    vpaddd ymm1,ymm1,ymm0
+    vpmulld ymm2,ymm5,[rel vp86_rv]
+    vpaddd ymm2,ymm2,ymm0
+    vpmulld ymm4,ymm4,[rel vp86_gu]
+    vpmulld ymm5,ymm5,[rel vp86_gv]
+    vpaddd ymm4,ymm4,ymm5
+    vpaddd ymm4,ymm4,ymm0
+    vpsrad ymm1,ymm1,14
+    vpsrad ymm2,ymm2,14
+    vpsrad ymm4,ymm4,14
+    vpxor ymm3,ymm3,ymm3
+    vpmaxsd ymm1,ymm1,ymm3
+    vpmaxsd ymm2,ymm2,ymm3
+    vpmaxsd ymm4,ymm4,ymm3
+    vpcmpeqd ymm3,ymm3,ymm3
+    vpsrld ymm3,ymm3,24
+    vpminsd ymm1,ymm1,ymm3
+    vpminsd ymm2,ymm2,ymm3
+    vpminsd ymm4,ymm4,ymm3
+    vpslld ymm2,ymm2,16
+    vpslld ymm4,ymm4,8
+    vpslld ymm3,ymm3,24
+    vpor ymm1,ymm1,ymm2
+    vpor ymm4,ymm4,ymm3
+    vpor ymm1,ymm1,ymm4
+    mov rax,r12
+    imul rax,[rbp-48]
+    add rax,r13
+    mov rcx,[rbp-24]
+    mov rcx,[rcx+16]
+    vmovdqu [rcx+rax*4],ymm1
+    add r13,8
+    jmp .x
+.pixel_scalar:
+    vzeroupper                    ; scalar fallback below uses legacy SSE
     mov r10,r13
     shr r10,1
     lea r11,[r10-1]
@@ -3609,6 +3699,7 @@ Vp8Convert:
     inc r12
     jmp .y
 .done:
+    vzeroupper
     pop r15
     pop r14
     pop r13

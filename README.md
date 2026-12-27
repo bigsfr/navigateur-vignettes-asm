@@ -23,7 +23,9 @@ Application native Win32/GDI écrite en assembleur NASM x64, compatible Haswell 
 
 - [Formats d’images et formats de visual novels](docs/FORMATS-IMAGES.md)
 - [Configuration des voies de décodage et mesures Alder Lake](docs/V74-ALDER-LAKE.md) · [Cache asynchrone](docs/V75-CACHE.md)
+- [V87 : validation Windows 11, VP8, F5/dossier, IAF/GIF/ICNS](docs/V87-INTEGRATION.md)
 - [V85 : inventaire, WebP et variantes AVIF/JXL/MSX](docs/V85-INTEGRATION.md)
+- [Correctif IAF RLE : enveloppe non compressante et tests](docs/IAF-RLE.md)
 - [V84 : corrections des formats et inventaire](docs/V84-INTEGRATION.md) · [Mesures natives V82/V84](docs/V84-BANC-NATIF.md)
 - [V83 : optimisations et nouveaux formats (intégrée à V84)](docs/V83-INTEGRATION.md)
 - [Validation native V81](docs/V81-WINDOWS-ALDER-LAKE.md) · [Nouveautés et validation V82](docs/V82-INTEGRATION.md)

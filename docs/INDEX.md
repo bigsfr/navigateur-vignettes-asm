@@ -1,5 +1,6 @@
 # Documentation
 
+- [V87 : tests et mesures natives Windows 11](V87-INTEGRATION.md)
 - [V85 : inventaire et formats, validation native](V85-INTEGRATION.md)
 
 [Accueil](../README.md) · [Formats d’images](FORMATS-IMAGES.md) · [Historique des versions](HISTORIQUE-VERSIONS.md) · [Compiler et tester](COMPILER-ET-TESTER.md)
