@@ -240,7 +240,7 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v85"
+%define APP_VERSION "v87"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
@@ -4000,7 +4000,7 @@ DecodeNative:
     movzx eax,byte [rcx+3]
     or eax,0x20
     cmp eax,'f'
-    je .iafcheck
+    je .iafexplicit
 .extdone:
     cmp qword [rbp-16],96
     jb .notti
@@ -4050,6 +4050,10 @@ DecodeNative:
     cmp eax,0xFF
     je .gra
 .notgra:
+    xor r11d,r11d
+    jmp .iafcheck
+.iafexplicit:
+    mov r11d,1
 .iafcheck:
     cmp qword [rbp-16],12
     jb .notiaf
@@ -4061,8 +4065,16 @@ DecodeNative:
     mov eax,[rax+8]
     mov [rbp-160],rax             ; dword brut : bit31 = variante RLE
     and eax,0x7FFFFFFF
+    cmp eax,26
+    jb .notiaf
     cmp rax,[rbp-16]
-    jbe .notiaf
+    ja .iafsizeok
+    ; Only explicit .iaf RLE can store more bytes than its BMP payload.
+    test r11d,r11d
+    jz .notiaf
+    test dword [rbp-160],0x80000000
+    jz .notiaf
+.iafsizeok:
     cmp eax,67108864
     ja .notiaf
     ; IAF : en-tete 12 octets (8 zeros + taille decompressee), contenu
@@ -4105,7 +4117,11 @@ DecodeNative:
     mov r9,[rbp-104]
     call IafRleExpand
     test eax,eax
-    jnz .iafrleok
+    jz .iafrlefail
+    mov rax,[rbp-112]
+    cmp word [rax],0x4D42
+    je .iafrleok
+.iafrlefail:
     mov rcx,[rbp-8]
     mov dword [rcx+368],38        ; detail IAF RLE refuse
     mov rcx,[rbp-112]
@@ -6611,6 +6627,7 @@ IsExtIn:
 .candnext:
     mov rcx,[rbp-48]
     call lstrlenA
+    mov rcx,[rbp-48]            ; RCX volatile according to Win64 ABI
     lea rcx,[rcx+rax+1]
     jmp .cand
 .yes:
@@ -9510,6 +9527,7 @@ PublishQueueBounds:
     jmp WorkerWakeAll          ; tail call, preserve caller stack
 
 %include "resident_wake.inc"
+%include "inventory_release87.inc"
 
 ; EvictThumbs (thread UI uniquement, jamais concurrent de la peinture) :
 ; borne le cache RAM vignettes a MAXREADY HBITMAP / CACHE_RAM_MAX octets.
@@ -11111,6 +11129,11 @@ ScanThread:
     xor r8d,r8d
     call LogFmt2
 .freeall:
+    cmp dword [rbp-64],1
+    je .retain_inventory87
+    call InventoryRelease87
+    jmp .freedone
+.retain_inventory87:
     ; liberer les vignettes du dossier precedent (cache RAM borne)
     xor r10d,r10d
 .freeold:

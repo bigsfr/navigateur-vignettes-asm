@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0"
 if not defined NASM set "NASM=nasm"
 if not defined GOLINK set "GOLINK=golink"
-set "TARGET=navigateur-vignettes-v85.exe"
+set "TARGET=navigateur-vignettes-v87.exe"
 if "%NASM%"=="nasm" where nasm >nul 2>nul
 if errorlevel 1 goto :err_nasm
 if "%GOLINK%"=="golink" where golink >nul 2>nul

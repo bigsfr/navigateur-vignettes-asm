@@ -28,8 +28,9 @@ with tempfile.TemporaryDirectory() as d:
     p=Path(d);images=p/'fixtures'; images.mkdir(); layer=images/'sub';layer.mkdir()
     for folder,count in ((images,192),(layer,128)):
         for i in range(count):(folder/f'{i:04}.svg').write_bytes(svg if i%2 else html)
-    local=p/src.name;shutil.copyfile(src,local);logpath=p/'navigateur-v85.log'
-    def log():return logpath.read_bytes().decode('latin1') if logpath.exists() else ''
+    local=p/src.name;shutil.copyfile(src,local)
+    def log():
+        fs=list(p.glob('navigateur-*.log'));return fs[0].read_bytes().decode('latin1') if len(fs)==1 else ''
     def latest(num,files):
         s=log();scans=re.findall(r'scan termine : (\d+) reconnus, (\d+) fichiers vus',s)
         assert not re.findall(r'EXCEPTION',s)

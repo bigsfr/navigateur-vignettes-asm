@@ -215,8 +215,10 @@ DecodeGifNative:
     mov rax,[rbp-32]
     mov edx,[rbp-64]
     mov [rax+INF_SRCW],edx
+    mov [rax+INF_OUTW],edx       ; GrowBuffer needs the requested dimensions
     mov edx,[rbp-72]
     mov [rax+INF_SRCH],edx
+    mov [rax+INF_OUTH],edx
     mov dword [rax+INF_SCALE],1
     mov dword [rax+INF_FMT],'F'
     ; capacite sortie

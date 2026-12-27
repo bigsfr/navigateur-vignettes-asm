@@ -1364,16 +1364,26 @@ DecodeModernTexture:
 .endicon:
     mov rcx,[rbp-64]
     test rcx,rcx
-    jz .bad
+    jz .iconclassic
     mov rdx,[rbp-80]
     mov r8,[rbp-24]
     mov r9,[rbp-32]
     leave
     jmp DecodePngNative
+.iconclassic:
+    mov rcx,[rbp-8]
+    mov rdx,[rbp-16]
+    mov r8,[rbp-24]
+    mov r9,[rbp-32]
+    leave
+    jmp DecodeIcnsClassic
 .bad:
     xor eax,eax
     leave
     ret
+
+
+%include "icns_classic.inc"
 
 section .rdata align=2
 ; vpshufb lane-local RGBA -> BGRA, exact alpha preservation.
