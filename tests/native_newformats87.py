@@ -22,7 +22,7 @@ def verify(exe,site,pairs,bad,images):
             end=time.monotonic()+60
             while time.monotonic()<end and p.poll() is None:
                 logs=list(site.glob('navigateur-*.log'));text=logs[0].read_text(encoding='latin1') if len(logs)==1 else ''
-                if 'peinture finale generation' in text and len(list((site/'cache-vignettes').glob('*.v18')))==n:break
+                if ('peinture finale generation' in text and f'bilan placeholders : total={len(bad)}' in text and f'decodees {n} echecs {len(bad)}' in text and len(list((site/'cache-vignettes').glob('*.v18')))==n):break
                 time.sleep(.025)
             else:raise RuntimeError('No completed paint/cache before timeout')
             assert re.findall('scan dossier : ([^\r\n]+)',text)==[str(images)]

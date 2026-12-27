@@ -26,6 +26,8 @@ Windows ni extraction d'archives de jeux.
 
 ## Images autonomes de visual novels
 
+Les fichiers `.isf` et les sorties `.isf.out` identifiées comme scénarios Ikura GDL contiennent des commandes et données de scénario, pas une image raster autonome. Ils ne sont pas ajoutés à l'inventaire d'images ; cela ne préjuge pas du décodage des images associées GGD/GGP/DRG.
+
 | Extension | Signature | Pixels pris en charge |
 |---|---|---|
 | .cgw | `AP` | KaGuYa AP autonome, raster BGRA 4 octets/pixel, 24/32 annoncés, lignes inversées, alpha conservé ; [limites](RETRO-VN-V83.md). |
