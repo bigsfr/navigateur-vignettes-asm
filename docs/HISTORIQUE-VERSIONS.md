@@ -6,6 +6,7 @@ Les versions ci-dessous décrivent les **sources intégrées**. Une fusion n’e
 
 | Version | Changement visible ou technique | Détails |
 |---|---|---|
+| V90 | Publication de la barre verticale sans redondance sur la géométrie inchangée. | [Tests et limites](V90-DEFILEMENT.md) |
 | V89 | Arbre de dossiers asynchrone, lots bornés, annulation par requête. | [Tests et limites](V89-ARBRE.md) |
 | V88 | GIF : première image sur la toile logique, cache normal v68. | [Tests et limites](V88-GIF.md) |
 | V87 | WebP VP8 par 8 pixels, libération des résidents sur F5/dossier, IAF RLE, capacité GIF, ICNS classique et correction ABI Windows 11. | [Tests et limites](V87-INTEGRATION.md) |

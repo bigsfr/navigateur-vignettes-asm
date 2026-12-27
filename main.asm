@@ -240,7 +240,7 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v89"
+%define APP_VERSION "v90"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
@@ -11807,11 +11807,24 @@ Cols:
 ; UpdateScroll : calcule lignes/colonnes/max, renseigne la scrollbar verticale.
 ; Sans SetScrollInfo, WS_VSCROLL reste une barre morte (plage 0..0) : v6.
 UpdateScroll:
+    xor edx,edx
+    jmp UpdateScrollCommon
+; ApplyScroll may omit the old-position publication only if the geometry
+; exactly matches what was last published. It will publish the position once.
+UpdateScrollForApply:
+    mov edx,1
+    jmp UpdateScrollCommon
+; The ordinary full paint follows the last position publication. If the
+; complete geometry and published position still match, no scrollbar call.
+UpdateScrollForPaint:
+    mov edx,2
+UpdateScrollCommon:
     push rbp
     mov rbp,rsp
     sub rsp,192
+    mov [rbp-136],edx
     cmp qword [hwndGrid],0
-    je .done
+    je .invalid
     mov rcx,[hwndGrid]
     lea rdx,[rbp-64]
     call GetClientRect
@@ -11820,9 +11833,9 @@ UpdateScroll:
     mov eax,[rbp-64+12]
     mov [rbp-16],rax
     cmp qword [rbp-8],0
-    jle .done
+    jle .invalid
     cmp qword [rbp-16],0
-    jle .done
+    jle .invalid
     mov rcx,[rbp-8]
     call Cols
     mov [gridCols],eax
@@ -11864,25 +11877,82 @@ UpdateScroll:
     mov dword [scrollY],0
     mov dword [wheelStuckLogged],0 ; scroll a bouge : episode anomalie clos
 .si:
-    lea rdi,[rbp-128]
-    mov dword [rdi],28
-    mov dword [rdi+4],SIF_RANGE|SIF_PAGE|SIF_POS
-    mov dword [rdi+8],0
+    lea r10,[rbp-128]
+    mov dword [r10],28
+    mov dword [r10+4],SIF_RANGE|SIF_PAGE|SIF_POS
+    mov dword [r10+8],0
     mov rax,[rbp-32]
     imul rax,[rbp-40]
     add rax,2*GRID_MARGIN-1
-    mov [rdi+12],eax
+    mov [r10+12],eax
     mov eax,[rbp-16]
-    mov [rdi+16],eax
+    mov [r10+16],eax
     mov eax,[scrollY]
-    mov [rdi+20],eax
-    mov dword [rdi+24],0
+    mov [r10+20],eax
+    mov dword [r10+24],0
+    cmp dword [rbp-136],0
+    je .publish
     mov rcx,[hwndGrid]
+    cmp rcx,[scrollPubHwnd]
+    jne .publish
+    mov eax,[rbp-8]
+    cmp eax,[scrollPubWidth]
+    jne .publish
+    mov eax,[r10+12]
+    cmp eax,[scrollPubRange]
+    jne .publish
+    mov eax,[r10+16]
+    cmp eax,[scrollPubPage]
+    jne .publish
+    mov eax,[count]
+    cmp eax,[scrollPubCount]
+    jne .publish
+    mov eax,[thumbSize]
+    cmp eax,[scrollPubThumb]
+    jne .publish
+    mov eax,[gridCols]
+    cmp eax,[scrollPubCols]
+    jne .publish
+    cmp dword [rbp-136],2
+    jne .defer
+    mov eax,[scrollY]
+    cmp eax,[scrollPubPos]
+    jne .publish
+    xor eax,eax                ; paint: existing position already published
+    leave
+    ret
+.defer:
+    mov eax,1                  ; ApplyScroll: position publication deferred
+    leave
+    ret
+.publish:
+    ; Save before the call: a reentrant WM_SIZE updates the record itself.
+    mov rcx,[hwndGrid]
+    mov [scrollPubHwnd],rcx
+    mov eax,[rbp-8]
+    mov [scrollPubWidth],eax
+    mov eax,[r10+12]
+    mov [scrollPubRange],eax
+    mov eax,[r10+16]
+    mov [scrollPubPage],eax
+    mov eax,[count]
+    mov [scrollPubCount],eax
+    mov eax,[thumbSize]
+    mov [scrollPubThumb],eax
+    mov eax,[gridCols]
+    mov [scrollPubCols],eax
+    mov eax,[scrollY]
+    mov [scrollPubPos],eax
     mov edx,SB_VERT
     lea r8,[rbp-128]
     mov r9,1
     call SetScrollInfo
-.done:
+    xor eax,eax
+    leave
+    ret
+.invalid:
+    mov qword [scrollPubHwnd],0 ; geometry no longer proven
+    xor eax,eax
     leave
     ret
 
@@ -11932,7 +12002,8 @@ ApplyScroll:
     mov rbp,rsp
     sub rsp,112
     mov [rbp-8],rcx
-    call UpdateScroll
+    call UpdateScrollForApply
+    mov [rbp-24],eax
     mov rax,[rbp-8]
     cmp rax,0
     jge .lo
@@ -11943,15 +12014,30 @@ ApplyScroll:
     mov eax,[maxScrollY]
 .hi:
     cmp eax,[scrollY]
+    jne .changed
+    cmp dword [rbp-24],0
     je .done
+    mov dword [rbp-32],0
+    jmp .position
+.changed:
     mov [scrollY],eax
     mov dword [wheelStuckLogged],0 ; scroll a bouge : episode anomalie clos
+    mov dword [rbp-32],1
+.position:
     mov [rbp-16],rax
     mov rcx,[hwndGrid]
+    test rcx,rcx
+    jz .position_call
+    cmp rcx,[scrollPubHwnd]
+    jne .position_call
+    mov [scrollPubPos],eax
+.position_call:
     mov edx,SB_VERT
     mov r8,[rbp-16]
     mov r9,1
     call SetScrollPos
+    cmp dword [rbp-32],0
+    je .done
     mov dword [dirtyValid],0
     mov rcx,[hwndGrid]
     xor edx,edx
@@ -12203,7 +12289,7 @@ PaintGrid:
     mov qword [rbp-352],1
     jmp .backok
 .fullpaint:
-    call UpdateScroll
+    call UpdateScrollForPaint
     ; double buffer PERSISTANT : recree seulement si la taille change
     cmp qword [backDC],0
     je .newback
@@ -15038,3 +15124,14 @@ WinMain:
     mov eax,1
     leave
     ret
+
+section .bss align=64
+alignb 64
+scrollPubHwnd resq 1             ; last range publication; zero until first UpdateScroll
+scrollPubWidth resd 1
+scrollPubRange resd 1
+scrollPubPage resd 1
+scrollPubCount resd 1
+scrollPubThumb resd 1
+scrollPubCols resd 1
+scrollPubPos resd 1
