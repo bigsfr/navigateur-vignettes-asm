@@ -6,6 +6,7 @@ Les versions ci-dessous décrivent les **sources intégrées**. Une fusion n’e
 
 | Version | Changement visible ou technique | Détails |
 |---|---|---|
+| V88 | GIF : première image sur la toile logique, cache normal v68. | [Tests et limites](V88-GIF.md) |
 | V87 | WebP VP8 par 8 pixels, libération des résidents sur F5/dossier, IAF RLE, capacité GIF, ICNS classique et correction ABI Windows 11. | [Tests et limites](V87-INTEGRATION.md) |
 | V85 | Inventaire par lots, WebP VP8 AVX2, AVIF ftyp 64 bits, JXL et MSX2 SC6. | [Tests natifs et limites](V85-INTEGRATION.md) |
 | Correctif IAF après V85 | Enveloppe RLE explicitement identifiée même si sa taille augmente. | [Tests et limites](IAF-RLE.md) |

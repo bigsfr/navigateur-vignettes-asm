@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as d:
         return len(scans)>=num and scans[-1][0]==str(files)
     proc=subprocess.Popen([str(local)],cwd=p,env=dict(os.environ,VIGNETTES_START=str(images),VIGNETTES_WORKERS='4',NAV_PROFILE='1'));hw=0
     try:
-        hw=wait(lambda:window(proc.pid));grid=U.GetDlgItem(hw,1002);recurse=U.GetDlgItem(hw,1006);assert recurse
+        hw=wait(lambda:window(proc.pid));grid=wait(lambda:U.GetDlgItem(hw,1002));recurse=wait(lambda:U.GetDlgItem(hw,1006))
         wait(lambda:latest(1,96)); first=(images/'0000.svg');mt=first.stat().st_mtime_ns
         first.write_bytes(svg);os.utime(first,ns=(mt,mt))
         assert U.PostMessageW(grid,0x100,0x74,0);wait(lambda:latest(2,97))
