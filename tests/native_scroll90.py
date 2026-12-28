@@ -108,6 +108,19 @@ def finish(site,tag):
     fs=list(site.glob('navigateur-*.log'));assert len(fs)==1
     assert 'EXCEPTION' not in log(site)
     fs[0].rename(site/f'{tag}.log')
+def await_zoom(p,site,grid,mark):
+    # V90 can attest a generation before scan publication. The V91/V92 journal
+    # fix delays the attestation until actual paint. Wait independently for the
+    # target generation's scan, decoded count and completed placeholder report.
+    def complete():
+        part=log(site)[mark:]
+        m=re.search(r"zoom : inventaire reutilise, 240 fichiers \(generation (\d+)\)",part)
+        if not m:return False
+        gen=m.group(1); after=part[m.end():]
+        return 'perf : 240 vignettes decodees' in after and 'bilan placeholders : total=0' in after and f'peinture finale generation {gen} :' in part
+    wait(p,complete)
+    u.UpdateWindow(grid)
+    t=info(grid);time.sleep(.12);u.UpdateWindow(grid);assert info(grid)==t,'post-zoom scrollbar not stable'
 def scenario(exe,site):
     p,hw,grid,tree=initial(exe,site);rows=[];hashes=[]
     try:
@@ -141,10 +154,10 @@ def scenario(exe,site):
         mark=len(log(site))
         for d in (30,30,30):wheel(grid,pt,d,True);u.UpdateWindow(grid);rows.append(info(grid))
         wheel(grid,pt,30,True);u.UpdateWindow(grid)
-        wait(p,lambda:'inventaire reutilise, 240 fichiers' in log(site)[mark:] and 'peinture finale generation' in log(site)[mark:]);rows.append(info(grid))
+        await_zoom(p,site,grid,mark);rows.append(info(grid))
         time.sleep(.1);hashes.append(paint(hw,grid))
         mark=len(log(site));wheel(grid,pt,-120,True);u.UpdateWindow(grid)
-        wait(p,lambda:'inventaire reutilise, 240 fichiers' in log(site)[mark:] and 'peinture finale generation' in log(site)[mark:]);rows.append(info(grid))
+        await_zoom(p,site,grid,mark);rows.append(info(grid))
         send(grid,0x115,6,0);u.UpdateWindow(grid)
         # Actual selection and checkerboard on synthetic images.
         send(grid,0x201,1,(50<<16)|50);send(grid,0x202,0,(50<<16)|50);u.UpdateWindow(grid)

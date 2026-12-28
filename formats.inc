@@ -329,6 +329,7 @@ fmtTable:
     db "S"
     ; Photo / web / general - AVS X image
     db "aai",0,"S" ; Dune AAI raster
+    db "cel",0,"S" ; KiSS color CEL, strict signature gate
     db "avs",0
     db "S"
     ; Photo / web / general - EPT EPS+TIFF
@@ -649,6 +650,8 @@ fmtTable:
     db "S"
     ; Vectoriel / dessin - EMF
     db "emf",0
+    db "G"
+    db "emz",0
     db "G"
     ; Vectoriel / dessin - WMF
     db "wmf",0

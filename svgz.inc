@@ -2,13 +2,17 @@
 ; Only FTEXT, FNAME and FCOMMENT optional flags supported. CRC32/ISIZE checked.
 section .text
 DecodeSvgzNative:
+    lea r10,[DecodeSvgNative]
+    jmp DecodeGzipVectorNative
+DecodeGzipVectorNative:
     push rbp
     mov rbp,rsp
-    sub rsp,128
+    sub rsp,160              ; dispatch pointer at rbp-96, disjoint from arg5/shadow
     mov [rbp-8],rcx
     mov [rbp-16],rdx
     mov [rbp-24],r8
     mov [rbp-32],r9
+    mov [rbp-96],r10
     cmp rdx,20
     jb .fail
     cmp rdx,2097152
@@ -132,7 +136,7 @@ DecodeSvgzNative:
     sub rax,[rbp-56]
     mov [r9+INF_WORKSIZE],rax
     mov r8,[rbp-24]
-    call DecodeSvgNative
+    call qword [rbp-96]
     mov r9,[rbp-32]
     mov rcx,[rbp-80]
     mov [r9+INF_WORKPTR],rcx

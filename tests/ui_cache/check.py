@@ -19,7 +19,7 @@ body = re.sub(r";[^\n]*", "", "\n".join(blocks))
 defs = "\n".join(re.findall(r"^%define [^\n]+", src, re.M))
 calls = set(re.findall(r"^\s*call\s+(\w+)", body, re.M))
 mocks = set("""HeapAlloc HeapFree GetProcessHeap lstrlenA lstrcpyA SendMessageA
-FindFirstFileA FindNextFileA FindClose wsprintfA DeleteFileA CacheIndexInsert
+FindFirstFileA FindNextFileA FindClose GetLastError wsprintfA DeleteFileA CacheIndexInsert
 CacheIndexRemove LogFmt5 GetClientRect InvalidateRect DefWindowProcA""".split())
 regs = set("rbp rax rsp rcx rdx rdi rsi rbx".split()) | {"r"+str(i) for i in range(8,16)}
 variables = set(re.findall(r"\[(\w+)", body)) - regs

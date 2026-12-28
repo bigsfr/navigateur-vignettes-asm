@@ -1,4 +1,6 @@
-; Single-part OpenEXR v2 plain scanlines, full image -> BGRA8 preview.
+; Single-part OpenEXR v2 plain / ZIPS / ZIP scanlines -> BGRA8 preview.
+; V93: lossless ZIP chunks use strict RFC1950, inverse byte delta and even/odd layout.
+; OpenEXR File Layout, internal_zip.c semantics, independent ASM implementation.
 ; Original implementation from the published OpenEXR File Layout.
 ; No decoder DLLs.  RCX=file RDX=size R8=thumb R9=info. Win64.
 ; Locals under frame: -72 mask, -80 channels, -88 data, -96 display,
@@ -16,7 +18,7 @@ DecodeExrScan76:
  push r13
  push r14
  push r15
- sub rsp,184
+ sub rsp,360
  mov rbx,rcx
  mov r12,r9
  lea r13,[rcx+rdx]
@@ -79,7 +81,7 @@ DecodeExrScan76:
 %%next:
 %endmacro
  EXRKEY Channels,0,0,.channels
- EXRKEY Compression,1,1,.zero
+ EXRKEY Compression,1,1,.compression93
  EXRKEY Data,2,16,.data
  EXRKEY Display,3,16,.display
  EXRKEY Order,4,1,.order
@@ -130,13 +132,22 @@ DecodeExrScan76:
  cmp byte [r15],0
  jne .fail
  jmp .attr
-.zero:
- cmp byte [r15],0
+.compression93:
+ movzx eax,byte [r15]
+ cmp eax,0
+ je .compok93
+ cmp eax,2
+ je .compok93
+ cmp eax,3
  jne .fail
+.compok93:
+ mov [rbp-192],rax
  jmp .attr
 .order:
- cmp byte [r15],1
+ movzx eax,byte [r15]
+ cmp eax,1
  ja .fail
+ mov [rbp-264],rax
  jmp .attr
 .aspect:
  cmp dword [r15],0x3f800000       ; only square pixels
@@ -186,7 +197,17 @@ DecodeExrScan76:
  mov dword [r12+INF_FMT],'E'
  lea r14,[rsi+1]
  mov [rbp-136],r14
- lea rsi,[r14+rcx*8]
+ mov eax,[rbp-128]
+ mov edx,1
+ cmp qword [rbp-192],3
+ jne .blockcount93
+ mov edx,16
+ add eax,15
+ shr eax,4
+.blockcount93:
+ mov [rbp-200],rdx
+ mov [rbp-208],rax
+ lea rsi,[r14+rax*8]
  cmp rsi,r13
  ja .fail
  mov [rbp-144],rsi
@@ -195,20 +216,98 @@ DecodeExrScan76:
  mov [rbp-152],rdx
  imul rdx,[rbp-112]
  mov [rbp-160],rdx
- ; Refuse before requesting output when file cannot contain all the rows.
+ mov qword [r12+INF_WORKNEED],0
+ cmp qword [rbp-192],0
+ jne .validate93
+ ; Preserve exact existing plain scanline path.
  lea rcx,[rdx+8]
  imul rcx,[rbp-128]
  mov rdx,r13
  sub rdx,rsi
  cmp rcx,rdx
  ja .fail
+ jmp .outcheck93
+.validate93:
+ ; Validate every chunk boundary / coordinate before asking for output.
+ ; Offset table is increasing in y; physical order follows lineOrder.
+ mov rcx,r12
+ mov rdx,[rbp-208]
+ shl rdx,5
+ call BudgetCharge
+ test eax,eax
+ jz .fail
+ mov rax,[rbp-144]
+ cmp qword [rbp-264],0
+ je .boundary93
+ mov rax,r13
+.boundary93:
+ mov [rbp-272],rax
+ mov qword [rbp-216],0
+.preflight93:
+ mov rax,[rbp-216]
+ call .chunkbounds93
+ jc .fail
+ mov rcx,[rbp-240]             ; payload start; chunk start - 8
+ mov rdx,[rbp-248]
+ add rdx,rcx                   ; end of chunk; already bounded
+ sub rcx,8
+ cmp qword [rbp-264],0
+ jne .descending93
+ cmp rcx,[rbp-272]
+ jb .fail
+ mov [rbp-272],rdx
+ jmp .preflightnext93
+.descending93:
+ cmp rdx,[rbp-272]
+ ja .fail
+ mov [rbp-272],rcx
+.preflightnext93:
+ inc qword [rbp-216]
+ mov rax,[rbp-216]
+ cmp rax,[rbp-208]
+ jb .preflight93
+ ; One reusable work area: inflated (byte delta / shuffle), restored
+ ; interleaved chunk, then 8192 bytes strict DEFLATE tables.
+ mov rax,[rbp-200]
+ cmp rax,[rbp-128]
+ cmova rax,[rbp-128]
+ imul rax,[rbp-160]
+ add rax,15
+ and rax,-16
+ mov [rbp-256],rax             ; each buffer rounded up
+ lea rax,[rax*2+8192]
+ cmp rax,67108864
+ ja .fail
+ mov [r12+INF_WORKNEED],rax
+.outcheck93:
+ mov rax,[rbp-120]
+ imul rax,[rbp-128]
+ shl rax,2
  cmp rax,[r12+INF_OUTCAP]
  ja .grow
  cmp qword [r12+INF_OUTPTR],0
  je .grow
+ cmp qword [rbp-192],0
+ je .start93
+ mov rax,[r12+INF_WORKNEED]
+ cmp rax,[r12+INF_WORKSIZE]
+ ja .workgrow93
+ mov rax,[r12+INF_WORKPTR]
+ test rax,rax
+ jz .fail
+ mov [rbp-288],rax
+ add rax,[rbp-256]
+ mov [rbp-296],rax
+ add rax,[rbp-256]
+ mov [rbp-280],rax
+.start93:
  mov qword [rbp-168],0
  mov rcx,[r12+INF_OUTPTR]
  mov [rbp-176],rcx
+ cmp qword [rbp-192],0
+ je .row
+ mov qword [rbp-216],0
+ jmp .chunk93
 .row:
  mov rcx,r12
  mov rdx,[rbp-120]
@@ -237,6 +336,7 @@ DecodeExrScan76:
  cmp eax,[rsi]
  jne .fail
  add rsi,8
+.renderrow93:
  mov rdi,[rbp-176]
  mov r14,[rbp-120]
  mov eax,0xff000000
@@ -302,9 +402,81 @@ DecodeExrScan76:
  add [rbp-176],rax
  inc qword [rbp-168]
  mov rax,[rbp-168]
+ cmp qword [rbp-192],0
+ jne .blockrowdone93
  cmp rax,[rbp-128]
  jb .row
  mov eax,1
+ jmp .end
+.blockrowdone93:
+ dec qword [rbp-224]
+ jnz .compressedrow93
+ inc qword [rbp-216]
+ cmp rax,[rbp-128]
+ jb .chunk93
+ mov eax,1
+ jmp .end
+.chunk93:
+ mov rax,[rbp-216]
+ call .chunkbounds93
+ jc .fail
+ mov rsi,[rbp-240]
+ mov rdx,[rbp-248]
+ cmp rdx,[rbp-232]
+ je .compressedrow93            ; raw fallback when compression is not smaller
+ cmp rdx,6
+ jb .fail
+ ; Strict RFC1950 stream: exact size, no trailing data, checksum.
+ movzx eax,byte [rsi]
+ shr eax,4
+ cmp eax,7
+ ja .fail
+ sub rdx,4
+ mov eax,[rsi+rdx]
+ bswap eax
+ mov [rbp-304],eax
+ mov rcx,rsi
+ mov r8,[rbp-288]
+ mov r9,[rbp-232]
+ mov rax,[rbp-280]
+ mov [rsp+32],rax
+ mov [rsp+40],r12
+ call PcxPsdInflateStrict
+ test eax,eax
+ jz .fail
+ ; Three vectorized bounded passes: 32 / 16 / 32-byte groups.
+ ; Conservatively charge one unit for each raw byte (inflation charged
+ ; independently). The existing deadline and upper budgets stay unchanged.
+ mov rcx,r12
+ mov rdx,[rbp-232]
+ call BudgetCharge
+ test eax,eax
+ jz .fail
+ ; Verify Adler32 before modifying any stream bytes.
+ mov rcx,[rbp-288]
+ mov rdx,[rbp-232]
+ call Exr93Adler
+ cmp eax,[rbp-304]
+ jne .fail
+ mov rcx,[rbp-288]
+ mov rdx,[rbp-232]
+ call Exr93Unpredict
+ mov rcx,[rbp-288]
+ mov rdx,[rbp-232]
+ mov r8,[rbp-296]
+ call Exr93Unshuffle
+ mov rsi,[rbp-296]
+.compressedrow93:
+ mov rcx,r12
+ mov rdx,[rbp-120]
+ add rdx,64
+ call BudgetCharge
+ test eax,eax
+ jz .fail
+ jmp .renderrow93
+.workgrow93:
+ mov byte [r12+INF_DETAIL],17
+ mov eax,3
  jmp .end
 .grow:
  mov byte [r12+INF_DETAIL],16
@@ -313,7 +485,7 @@ DecodeExrScan76:
 .fail:
  xor eax,eax
 .end:
- add rsp,184
+ add rsp,360
  pop r15
  pop r14
  pop r13
@@ -322,6 +494,57 @@ DecodeExrScan76:
  pop rdi
  pop rbx
  pop rbp
+ ret
+; Current block index in rax. Validate exact top y, compressed length
+; (<= raw: equal means raw fallback), offset and non-overflowing end.
+; All dimensions established by header; scratch is not touched here.
+.chunkbounds93:
+ cmp rax,[rbp-208]
+ jae .badchunk93
+ mov rdx,[rbp-136]
+ mov rdx,[rdx+rax*8]
+ mov rcx,r13
+ sub rcx,rbx
+ sub rcx,8
+ jc .badchunk93
+ cmp rdx,rcx
+ ja .badchunk93
+ lea rsi,[rbx+rdx]
+ cmp rsi,[rbp-144]
+ jb .badchunk93
+ imul rax,[rbp-200]          ; index of first row
+ mov rdx,[rbp-128]
+ sub rdx,rax
+ jbe .badchunk93
+ cmp rdx,[rbp-200]
+ cmova rdx,[rbp-200]
+ mov [rbp-224],rdx
+ imul rdx,[rbp-160]
+ mov [rbp-232],rdx
+ mov rcx,[rbp-88]
+ add eax,[rcx+4]
+ cmp eax,[rsi]
+ jne .badchunk93
+ mov ecx,[rsi+4]
+ test ecx,ecx
+ jz .badchunk93
+ cmp rcx,rdx
+ ja .badchunk93
+ je .sizeok93                  ; exactly raw fallback, even if smaller than zlib header
+ cmp rcx,6
+ jb .badchunk93
+.sizeok93:
+ lea rsi,[rsi+8]
+ mov rdx,r13
+ sub rdx,rsi
+ cmp rcx,rdx
+ ja .badchunk93
+ mov [rbp-240],rsi
+ mov [rbp-248],rcx
+ clc
+ ret
+.badchunk93:
+ stc
  ret
 .string:
  mov ecx,32
@@ -371,3 +594,5 @@ align 4
 Exr76Scale: dd 4095.0
 Exr76Transfer:
 %include "exr_srgb_v76.inc"
+
+%include "exr_zip93_simd.inc"

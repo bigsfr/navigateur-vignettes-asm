@@ -48,6 +48,7 @@ static void entry(void*p){
 U MS FindFirstFileA(void*pattern,void*p){(void)pattern;cur=0;pass++;entry(p);return 1;}
 U MS FindNextFileA(U h,void*p){assert(h==1);if(++cur==3)return 0;entry(p);return 1;}
 U MS FindClose(U h){assert(h==1);return 1;}
+U MS GetLastError(void){return 18;}
 U MS wsprintfA(char*out,const char*fmt,void*dir,const char*name){
     (void)fmt;(void)dir;
     if(pass==2)strcpy(out,name); else *out=0;
