@@ -2,6 +2,8 @@
 
 Parcourez vos dossiers d’images sous Windows. L’arbre de gauche sert à choisir le dossier ; la grille affiche ses vignettes au fur et à mesure. Les fichiers d’origine ne sont ni modifiés ni supprimés. Les images transparentes apparaissent sur un damier gris lorsque le décodeur fournit un canal alpha fiable.
 
+**Version V94 : validation native Windows 11 / Alder Lake, cumul V91-V94.** [Tests, limites et compilation](docs/V94-WINDOWS.md).
+
 ## Démarrer
 
 Avec une copie compilée, lancez l’exécutable Windows x64. Pour le construire vous-même, installez NASM et GoLink, ajoutez-les au `PATH` puis lancez [build.bat](build.bat) depuis les sources. [Compilation avec Microsoft LINK et tests](docs/COMPILER-ET-TESTER.md).
@@ -21,18 +23,9 @@ Le cache local évite de recalculer les vignettes déjà vues. Une case sans ima
 
 Application native Win32/GDI écrite en assembleur NASM x64, compatible Haswell (AVX2) et validée sur Alder Lake (Core i5-12400F). Aucun codec tiers, .NET ou Python n’est requis pour utiliser l’exécutable.
 
-- [Formats d’images et formats de visual novels](docs/FORMATS-IMAGES.md)
-- [Configuration des voies de décodage et mesures Alder Lake](docs/V74-ALDER-LAKE.md) · [Cache asynchrone](docs/V75-CACHE.md)
-- [V90 : défilement et publication de la barre verticale](docs/V90-DEFILEMENT.md)
-- [V89 : ouverture asynchrone des dossiers](docs/V89-ARBRE.md)
-- [V88 : cadrage des GIF et cache](docs/V88-GIF.md)
-- [V87 : validation Windows 11, VP8, F5/dossier, IAF/GIF/ICNS](docs/V87-INTEGRATION.md)
-- [V85 : inventaire, WebP et variantes AVIF/JXL/MSX](docs/V85-INTEGRATION.md)
-- [Correctif IAF RLE : enveloppe non compressante et tests](docs/IAF-RLE.md)
-- [V84 : corrections des formats et inventaire](docs/V84-INTEGRATION.md) · [Mesures natives V82/V84](docs/V84-BANC-NATIF.md)
-- [V83 : optimisations et nouveaux formats (intégrée à V84)](docs/V83-INTEGRATION.md)
-- [Validation native V81](docs/V81-WINDOWS-ALDER-LAKE.md) · [Nouveautés et validation V82](docs/V82-INTEGRATION.md)
-- [Banc de performance par format](docs/RAPPORT-V82-PERF.md) · [Optimisation AVX2 des textures](docs/OPTIMISATION-V82-AVX2.md)
-- [Licence des tables AV1 (BSD-2-Clause)](docs/LICENCE-TABLES-AV1-QM.txt)
+- [Formats reconnus, variantes et limites](docs/FORMATS-IMAGES.md)
 - [Historique des versions](docs/HISTORIQUE-VERSIONS.md)
-- [Index des rapports techniques](docs/INDEX.md) · [Sources principales](main.asm) · [Licence MIT](LICENSE)
+- [Compiler et tester](docs/COMPILER-ET-TESTER.md)
+- [Validation V94 sous Windows](docs/V94-WINDOWS.md)
+- [Index des rapports techniques](docs/INDEX.md)
+- [Licence MIT](LICENSE) et [notice des tables AV1 BSD-2-Clause](docs/LICENCE-TABLES-AV1-QM.txt)

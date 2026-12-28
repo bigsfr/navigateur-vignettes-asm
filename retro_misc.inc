@@ -2295,3 +2295,4 @@ section .text
 
 %include "symbos_sgx.inc"
 %include "simple_raster78.inc"
+%include "kiss_cel92.inc"

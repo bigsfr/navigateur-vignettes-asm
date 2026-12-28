@@ -2,10 +2,14 @@
 
 [Accueil](../README.md) · [Formats](FORMATS-IMAGES.md) · [Tous les rapports](INDEX.md)
 
-Les versions ci-dessous décrivent les **sources intégrées**. Une fusion n’est pas une publication de binaire. Les mentions « candidat » dans un ancien rapport décrivent le moment du test.
+Les versions ci-dessous décrivent les **sources intégrées ou les candidats explicitement indiqués**. Une fusion n’est pas une publication de binaire. Les mentions « candidat » dans un ancien rapport décrivent le moment du test.
 
 | Version | Changement visible ou technique | Détails |
 |---|---|---|
+| V94 | EMF/EMZ borné, texte et formes simples, décompression gzip NASM et rendu GDI32. | [Formats](V94-EMF-EMZ.md) / [Tests Windows](V94-WINDOWS.md) |
+| V93 (jalon integre a V94) | Damier alpha 8 pixels AVX2, scan opaque 32 pixels, OpenEXR ZIPS/ZIP de scanlines HALF/FLOAT. | [Tests et limites](V93-INTEGRATION.md) |
+| V92 (jalon integre a V94) | CRC cache parallèle, bilinéaire AVX2, scan, cache interrompu, journal et KiSS CEL32. | [Tests et limites](V92-INTEGRATION.md) |
+| V91 (jalon integre a V94) | Preuve de peinture finale après publication UI, snapshot et BitBlt réussi. | [Tests et limites](V91-JOURNAL.md) |
 | V90 | Publication de la barre verticale sans redondance sur la géométrie inchangée. | [Tests et limites](V90-DEFILEMENT.md) |
 | V89 | Arbre de dossiers asynchrone, lots bornés, annulation par requête. | [Tests et limites](V89-ARBRE.md) |
 | V88 | GIF : première image sur la toile logique, cache normal v68. | [Tests et limites](V88-GIF.md) |

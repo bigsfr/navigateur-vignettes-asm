@@ -32,7 +32,7 @@ def run():
      exp=oracle(data,fmt,w,h);assert len(exp)==len(out)
      err=max(abs(a-b) for a,b in zip(out,exp));assert err<=1,(err,w,h,fmt,typ)
      good+=1;worst=max(err,worst)
-     for b in [data[:7],data[:len(data)//2],data[:-1],data[:4]+st.pack('<I',0x202)+data[8:],fixture(fmt,typ,w,h,'zip1')]:
+     for b in [data[:7],data[:len(data)//2],data[:-1],data[:4]+st.pack('<I',0x202)+data[8:],fixture(fmt,typ,w,h,'rle')]:
       assert decode(b)[0][0]!=1;bad+=1
   print(f'{good} true FFmpeg OpenEXR fixtures -> max sRGB8 pixel difference {worst}; {bad} unsupported/truncated rejected.')
 if __name__=='__main__':run()

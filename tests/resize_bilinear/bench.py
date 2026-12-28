@@ -34,9 +34,9 @@ def extract(s,name):
  ret
 '''
 helper=(root/'decoders.inc').read_text().split('\nThumbAlphaMix4:',1)[1].split('\n; PngThumbAxis',1)[0]
-asm='bits 64\ndefault rel\n%define E_ALPHA 300\nsection .text\nThumbAlphaMix4:'+helper+'\n'+extract(old,'old_bl')+extract(new,'new_bl')+'\nsection .note.GNU-stack noalloc noexec nowrite progbits\n'
+asm='bits 64\ndefault rel\n%define E_ALPHA 300\nsection .text\n%include "thumb_resize92.inc"\nThumbAlphaMix4:'+helper+'\n'+extract(old,'old_bl')+extract(new,'new_bl')+'\nsection .note.GNU-stack noalloc noexec nowrite progbits\n'
 with tempfile.TemporaryDirectory() as tmp:
     (Path(tmp)/'test.asm').write_text(asm)
-    subprocess.run([os.environ.get('NASM','nasm'),'-f','elf64','test.asm','-o','test.o'],cwd=tmp,check=True)
+    subprocess.run([os.environ.get('NASM','nasm'),'-I',str(root)+'/', '-f','elf64','test.asm','-o','test.o'],cwd=tmp,check=True)
     subprocess.run(['cc','-O2','-Wall','-Werror','-no-pie',str(Path(__file__).with_name('bench.c')),'test.o','-o','test'],cwd=tmp,check=True)
     subprocess.run(['./test'],cwd=tmp,check=True)

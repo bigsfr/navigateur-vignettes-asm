@@ -34,7 +34,7 @@ DirectDecode:
 for begin,end in [('MakeThumb:','; ReadWhole('),('BgraToBitmap:','; CacheLoad('),('EnsureThreadBuffers:','; ReadHead('),('IsExtIn:','; DecodeFormatsNative'),('ScratchBuf:','; BuildExtHash'),('ThumbJobCurrent:','CacheKey:')]:
   pos=s.index(begin);a+=s[pos:s.index(end,pos)]
 a+='%include "thumb_checker.inc"\n%include "thumb_job.inc"\nsection .data\n'+s[s.index('szExtPngOnly db'):s.index('; IsExtIn(')]
-a+='section .text\n%include "decoders.inc"\n%include "jpeg-perf-v42.inc"\n%include "jpeg-perf-v43.inc"\n%include "bmpfix.inc"\nsection .note.GNU-stack noalloc noexec nowrite progbits\n'
+a+='section .text\n%include "decoders.inc"\n%include "jpeg-perf-v42.inc"\n%include "jpeg-perf-v43.inc"\n%include "thumb_resize92.inc"\n%include "bmpfix.inc"\nsection .note.GNU-stack noalloc noexec nowrite progbits\n'
 with tempfile.TemporaryDirectory() as td:
   p=Path(td);(p/'h.asm').write_text(a)
   S.run(['nasm','-I',str(R)+'/', '-f','elf64',str(p/'h.asm'),'-o',str(p/'h.o')],check=True)

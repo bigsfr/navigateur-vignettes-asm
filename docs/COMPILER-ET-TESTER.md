@@ -14,18 +14,22 @@ build.bat
 ```
 
 Le script vérifie les outils, assemble `main.asm`, lie et produit
-`navigateur-vignettes-v90.exe`. Alternative MSVC x64 (Developer Command
+`navigateur-vignettes-v94.exe`. Alternative MSVC x64 (Developer Command
 Prompt, NASM et Windows SDK installés) :
 
 ```bat
 nasm -f win64 main.asm -o main.obj
-link /NOLOGO /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:WinMain /NODEFAULTLIB /OUT:navigateur-vignettes-v90.exe main.obj kernel32.lib user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib
+link /NOLOGO /MACHINE:X64 /SUBSYSTEM:WINDOWS /ENTRY:WinMain /NODEFAULTLIB /OUT:navigateur-vignettes-v94.exe main.obj kernel32.lib user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib
 ```
 
 Les seules DLL attendues sont Kernel32, User32, GDI32, Shell32, Comctl32
 et Ole32. Shell32 et Ole32 servent à l'ouverture associée / au
 glisser-déposer, pas au décodage. Un objet COFF n'est pas un exécutable ;
 le lien et les tests Windows restent distincts.
+
+## Bancs spécifiques V92/V93 (cloud)
+
+Voir [V92-INTEGRATION.md](V92-INTEGRATION.md) et [V93-INTEGRATION.md](V93-INTEGRATION.md) pour commandes reproductibles, résultats et distinction entre NASM seul, conventions Win64 simulées et vrai Windows. Le runner historique conserve quatre échecs déjà présents en V90/V91.
 
 ## Tester les décodeurs
 
@@ -60,7 +64,7 @@ réussis si les données manquent. Voir les rapports spécifiques.
 
 ## Vérifier l’application sans utiliser un dossier personnel
 
-Pour un essai isolé, utilisez un dossier synthétique et définissez `VIGNETTES_START` avec son chemin absolu (moins de 260 octets ANSI). Le journal de cette version est `navigateur-v90.log` (rotation à 8 Mio). Une réussite sous Linux avec des appels simulés ne valide pas l’affichage réel sous Windows.
+Pour un essai isolé, utilisez un dossier synthétique et définissez `VIGNETTES_START` avec son chemin absolu (moins de 260 octets ANSI). Le journal de cette version est `navigateur-v94.log` (rotation à 8 Mio). Une réussite sous Linux avec des appels simulés ne valide pas l’affichage réel sous Windows.
 
 `VIGNETTES_WORKERS` accepte 4, 6, 8, 10 ou 12 (plafonné aux processeurs logiques). Par défaut 4. Validation V82 : voir les mesures 4/6/12 voies et le compromis mémoire dans [le rapport](V82-INTEGRATION.md). Lire les [mesures V74](V74-ALDER-LAKE.md) et [V75](V75-CACHE.md).
 
@@ -79,3 +83,11 @@ V88 : [GIF sur la toile logique et migration de cache](V88-GIF.md).
 V89 : [arbre de dossiers et banc natif isolé](V89-ARBRE.md).
 
 V90 : [défilement et banc de publication](V90-DEFILEMENT.md).
+
+V91 candidat cloud : [journal final, harnais et tests Windows restant à faire](V91-JOURNAL.md).
+
+## Banc spécifique V94 (EMF/EMZ)
+
+Les essais cloud de validation NASM, oracle Inkscape et cache simulé sont décrits dans [V94-EMF-EMZ.md](V94-EMF-EMZ.md). Le vrai rendu GDI32 sur Windows doit encore être validé par le script tests/native_emf94.py EXE DOSSIER_NEUF. Aucun codec tiers au runtime.
+
+V94 : [validation native et commandes](V94-WINDOWS.md), [formats EMF/EMZ et limites](V94-EMF-EMZ.md). Le harnais `tests/test_securite.py` prend aussi en charge NASM et MSVC LINK x64 sous Windows.

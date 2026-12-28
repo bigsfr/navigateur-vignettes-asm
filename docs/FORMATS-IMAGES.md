@@ -4,12 +4,18 @@
 
 Le navigateur procède en deux temps : il liste le fichier d’après son extension, puis tente de produire une vignette d’après son contenu. Un aperçu intégré ou réduit n’équivaut pas au décodage de l’image entière.
 
-Inventaire et décodeurs V85.
+Inventaire et decodeurs V94, validation Windows documentee dans [le rapport](V94-WINDOWS.md). Les suffixes ne sont pas un nombre de decodeurs.
+
+[V94](V94-EMF-EMZ.md) : .emf et .emz (gzip) sous-ensemble texte Unicode, formes simples et état graphique borné ; validation NASM et rasterisation via GDI32 système, pas de codec tiers.
+
+[V93](V93-INTEGRATION.md) : OpenEXR ZIPS et ZIP sans perte pour les scanlines B/G/R ou Y HALF/FLOAT déjà admissibles en brut ; pas de nouveau suffixe.
+
+[V92](V92-INTEGRATION.md) : ajout de KiSS Cherry CEL 32 bits autonome, avec alpha et damier. Les vignettes SAI1 existantes ont été exercées à cache froid et chaud, sans nouveau décodeur SAI.
 
 [V85](V85-INTEGRATION.md) : AVIF reconnaît aussi la taille étendue de ftyp ; JPEG XL Modular peut lire une seule portion jxlp non vide sans recopie ; MSX2 SCREEN 6 accepte aussi quatre tailles de VRAM brute sous .sc6. Aucun nouveau suffixe. Les limites des décodeurs restent applicables.
 
-**514 extensions référencées dans l'inventaire** ([table source](../formats.inc)), et non
-514 décodeurs. Les extensions organisent le scan ; les signatures et
+**516 extensions référencées dans l'inventaire** ([table source](../formats.inc)), et non
+516 décodeurs. Les extensions organisent le scan ; les signatures et
 en-têtes sont validés au décodage. Une variante absente ou non prise en
 charge reste un placeholder. Quelques familles effectivement décodées :
 
@@ -18,11 +24,10 @@ charge reste un placeholder. Quelques familles effectivement décodées :
 | Photo | JPEG baseline/progressif, PNG (y compris Adam7 sur voie complète), [GIF](V88-GIF.md) (première image sur la toile logique), BMP, TGA, QOI, TIFF et PCX dans les variantes prises en charge |
 | Web | WebP VP8L/VP8 intra ; AVIF avec sous-ensembles prouvés (voir rapports AVIF) ; SVG natif, formes/chemins, dégradés, motifs rectangulaires limités et images intégrées |
 | JPEG 2000 / XL | JP2/J2K ; JPEG XL Modular 8 bits partiel, VarDCT SDR borné, mode DC rapide pour grandes sources admissibles, badge **JXLD** indiquant que les détails AC ne sont pas validés |
-| Graphisme | PSD/PDD/PSB, PSP, XCF, SAI1/SAI2 (miniature), ANI/ICO/CUR, DXF, EPS/TIFF (aperçu) |
+| Graphisme | PSD/PDD/PSB, PSP, XCF, SAI1/SAI2 (miniature), ANI/ICO/CUR, DXF, EPS/TIFF (aperçu), [Cherry CEL32](V92-INTEGRATION.md#nouveau-format--kiss-cherry-cel) |
 | Rétro/autres | Netpbm, XBM/XPM/PICON, WBMP, RAS, SGI, XWD, HDR, DDS, PCD, PES, MNG, PICT, [IAF](IAF-RLE.md)/GRA/TI, sous-ensembles Amiga/Atari/C64/MSX/Apple et autres |
 
-HEIC/HEIF et certains RAW ont uniquement des sous-ensembles d’aperçus JPEG déclarés (voir V82). Le décodage HEVC interne, le dématriçage RAW, JPEG XR et de nombreuses variantes scientifiques ou rares ne sont pas pris en charge. Aucun fallback de décodage
-Windows ni extraction d'archives de jeux.
+HEIC/HEIF et certains RAW ont uniquement des sous-ensembles d’aperçus JPEG déclarés (voir V82). Le décodage HEVC interne, le dématriçage RAW, JPEG XR et de nombreuses variantes scientifiques ou rares ne sont pas pris en charge. Aucun fallback générique de décodage Windows ni extraction d'archives de jeux. Pour EMF/EMZ uniquement, le sous-ensemble de commandes vectorielles validées est rasterisé par GDI32, déjà utilisé par l'interface.
 
 ## Images autonomes de visual novels
 
@@ -66,7 +71,7 @@ Atari ST : DEGAS PI1–3 et PC1–3, NEOchrome, Spectrum SPC/SPS/SPU, GEM IMG/XI
 
 ## Photo, textures et SVGZ — V76
 
-- TIFF Deflate (bandes, 8 et 32946), OpenEXR scanline RGB/Y HALF/FLOAT non compressé, DNG aperçu JPEG IFD1 uniquement (pas de dématriçage). [Limites](PHOTO-V76.md).
+- TIFF Deflate (bandes, 8 et 32946), OpenEXR scanline RGB/Y HALF/FLOAT non compressé, [ZIPS/ZIP](V93-INTEGRATION.md#openexr--zipszip-de-scanlines), DNG aperçu JPEG IFD1 uniquement (pas de dématriçage). [Limites](PHOTO-V76.md).
 - KTX/KTX2 2D RGBA8/BGRA8 non compressés (V78 : choix des mipmaps), PVR v3 RGBA/BGRA non compressés, [ICNS représentations PNG et classiques RGB/RLE](ICNS-CLASSIC.md), ASTC blocs constants seulement, DDS DXGI alpha corrigé. [Limites](FORMATS-TEXTURES-V76.md).
 - SVGZ gzip à un membre, CRC32/ISIZE et tailles bornées. [Limites](FORMATS-SVGZ-V76.md).
 
@@ -86,11 +91,11 @@ Ces extensions sont recherchées lors du parcours. **Cette liste n’est pas une
 
 **B** : `.basis`, `.bay`, `.bc1`, `.bc7`, `.bdf`, `.bif`, `.bil`, `.bip`, `.blp`, `.bm`, `.bmp`, `.bmq`, `.bpg`, `.bsq`, `.btf`, `.bti`, `.bw`
 
-**C** : `.ca1`, `.ca2`, `.ca3`, `.cal`, `.cals`, `.cam`, `.cap`, `.cb7`, `.cba`, `.cbr`, `.cbt`, `.cbz`, `.ccp4`, `.cdf`, `.cdr`, `.cdxl`, `.ce1`, `.cgm`, `.chr`, `.cin`, `.cineon`, `.clip`, `.clp`, `.cmx`, `.coke`, `.cpc`, `.cpt`, `.cr2`, `.cr3`, `.crw`, `.crx`, `.cs1`, `.csp`, `.ct`, `.cub`, `.cur`, `.cut`, `.czi`
+**C** : `.ca1`, `.ca2`, `.ca3`, `.cal`, `.cals`, `.cam`, `.cap`, `.cb7`, `.cba`, `.cbr`, `.cbt`, `.cbz`, `.ccp4`, `.cdf`, `.cdr`, `.cdxl`, `.ce1`, `.cel`, `.cgm`, `.cgw`, `.chr`, `.cin`, `.cineon`, `.clip`, `.clp`, `.cmx`, `.coke`, `.cpc`, `.cpt`, `.cr2`, `.cr3`, `.crw`, `.crx`, `.cs1`, `.csp`, `.ct`, `.cub`, `.cur`, `.cut`, `.czi`
 
 **D** : `.dcm`, `.dcr`, `.dcs`, `.dcx`, `.dd`, `.ddl`, `.dds`, `.deep`, `.dem`, `.dgd`, `.dhgr`, `.dhr`, `.dib`, `.dic`, `.dicom`, `.djv`, `.djvu`, `.dm3`, `.dm4`, `.dng`, `.doo`, `.dpx`, `.drf`, `.drg`, `.drw`, `.dt0`, `.dt1`, `.dt2`, `.dted`, `.dv`, `.dwf`, `.dwfx`, `.dxf`
 
-**E** : `.ebd`, `.ecw`, `.eip`, `.em`, `.emf`, `.eps`, `.epsf`, `.epsi`, `.ept`, `.erf`, `.etc2`, `.exr`
+**E** : `.ebd`, `.ecw`, `.eip`, `.em`, `.emf`, `.emz`, `.eps`, `.epsf`, `.epsi`, `.ept`, `.erf`, `.etc2`, `.exr`
 
 **F** : `.farbfeld`, `.fax`, `.ff`, `.fff`, `.fgs`, `.fig`, `.fit`, `.fits`, `.fl32`, `.flc`, `.fli`, `.flif`, `.fpx`, `.fsh`, `.fts`, `.ftx`, `.fxm`
 
@@ -118,7 +123,7 @@ Ces extensions sont recherchées lors du parcours. **Cette liste n’est pas une
 
 **R** : `.raf`, `.ras`, `.raw`, `.rc8`, `.rct`, `.rdc`, `.rgb`, `.rgb8`, `.rgba`, `.rgbe`, `.rgbn`, `.rla`, `.rle`, `.rst`, `.rw1`, `.rw2`, `.rwl`, `.rwz`
 
-**S** : `.sai`, `.sai2`, `.sc2`, `.sc5`, `.sc7`, `.sc8`, `.scn`, `.sct`, `.sd0`, `.sd1`, `.sd2`, `.sdat`, `.sdf`, `.ser`, `.sff`, `.sfw`, `.sgi`, `.sgx`, `.sh3`, `.sham`, `.shr`, `.sid`, `.sif`, `.sis`, `.six`, `.sixel`, `.sk1`, `.sketch`, `.spc`, `.spf`, `.spiff`, `.spr`, `.sps`, `.spu`, `.sr2`, `.srf`, `.srw`, `.sti`, `.stk`, `.sun`, `.svg`, `.svgz`, `.svs`, `.sxd`
+**S** : `.sai`, `.sai2`, `.sc2`, `.sc5`, `.sc6`, `.sc7`, `.sc8`, `.scn`, `.sct`, `.sd0`, `.sd1`, `.sd2`, `.sdat`, `.sdf`, `.ser`, `.sff`, `.sfw`, `.sgi`, `.sgx`, `.sh3`, `.sham`, `.shr`, `.sid`, `.sif`, `.sis`, `.six`, `.sixel`, `.sk1`, `.sketch`, `.spc`, `.spf`, `.spiff`, `.spr`, `.sps`, `.spu`, `.sr2`, `.srf`, `.srw`, `.sti`, `.stk`, `.sun`, `.svg`, `.svgz`, `.svs`, `.sxd`
 
 **T** : `.tex`, `.tfx`, `.tg1`, `.tga`, `.thm`, `.tif`, `.tiff`, `.tim`, `.tlg`, `.tlg5`, `.tlg6`, `.tm2`, `.tn1`, `.tn2`, `.tn3`, `.tn4`, `.tn5`, `.tn6`, `.tny`, `.tpl`, `.tub`, `.txd`
 

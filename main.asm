@@ -240,7 +240,7 @@ BITS 64
 default rel
 
 %define JXL_DC_PREVIEW_EXPERIMENT 1 ; default for thumbnails only
-%define APP_VERSION "v90"
+%define APP_VERSION "v94"
 %define WORKER_LIMIT 12
 %define WORKER_STORAGE 16
 %define WORKER_MASK (WORKER_STORAGE-1)
@@ -435,6 +435,7 @@ extern DeleteDC, SelectObject, BitBlt, StretchBlt, DeleteObject
 extern CreateSolidBrush, FillRect, SetBkMode, SetTextColor, TextOutA
 extern DrawTextA, GetObjectA, FrameRect
 extern SetStretchBltMode, SetBrushOrgEx, CreateBitmap, SetDIBits, GetSysColorBrush
+extern SetEnhMetaFileBits, PlayEnhMetaFile, DeleteEnhMetaFile, CreateDIBSection, GdiFlush
 extern GetFileSizeEx, GetDIBits
 extern ShellExecuteA
 extern OleInitialize, DoDragDrop
@@ -539,6 +540,8 @@ szPhase6 db "termine",0
 szPhaseTable dq szPhase0,szPhase1,szPhase2,szPhase3,szPhase4,szPhase5,szPhase6
 szFmtCacheStoreFail db "cache store ECHEC etape=%u erreur=%u fichier=%s (stores=0 v31 : cause journalisee, desactivation apres 8 echecs)",13,10,0
 szCacheStoreDisabled db "cache store DESACTIVE pour la session apres echecs repetes (decodage continue, aucun store)",13,10,0
+szCacheStartupIncomplete92 db "cache: inventaire incomplet, lecture directe seulement; ecriture et purge desactivees",13,10,0
+szDCCacheStartupIncomplete92 db "cache JXL: inventaire incomplet, bail libere et ecriture desactivee",13,10,0
 szFmtPerfPartial db "perf PARTIEL (%s) : %u decodees, %u echecs, sur %u reconnus, %u ms, %u vignettes/s (generation interrompue ou bloquee, bilan ci-dessous partiel)",13,10,0
 szMotifScan db "changement de dossier",0
 szMotifClose db "fermeture",0
@@ -553,7 +556,7 @@ szFmtQuiesce db "scan : attente quiescence workers=%u peinture=%u avant reutilis
 szScanFail db "scan : ECHEC CreateThread ScanThread, dossier non charge",13,10,0
 szWorkerFail db "scan : ECHEC CreateThread worker, decodage degrade",13,10,0
 szFmtClose db "fermeture demandee : generation incrementee, watchdog arrete=%u, workers restants=%u, sortie processus bornee (ExitProcess), log ferme proprement",13,10,0
-szFmtPaintFinal db "peinture finale generation %u : %u peintures, visibles peintes %u/%u pretes, decodees %u echecs %u",13,10,0
+szFmtPaintFinal db "peinture finale generation %u : %u peintures, visibles peintes %u/%u fenetre (marges incluses), decodees %u echecs %u",13,10,0
 szFmtPaintCells db "peinture cellules : premiere x=%u y=%u, derniere x=%u y=%u, gridStartX=%u, rcPaint %u,%u-%u,%u, partielle=%u",13,10,0
 szFmtPaintFail db "peinture : echec double buffer GDI erreur=%u client=%ux%u hdc=%u, retry timer 500 ms",13,10,0
 szCacheIndexVer db "v22"
@@ -809,6 +812,7 @@ paintTick resd 1
 paintVisReady resd 1
 paintVisTotal resd 1
 finalPaintGen resd 1
+uiScanDoneGen resd 1            ; UI accepted SCAN_DONE + RecalcGrid/zoom anchor
 paintFirstX resd 1
 paintFirstY resd 1
 paintLastX resd 1
@@ -2642,7 +2646,14 @@ PruneCache:
     lea rdx,[rbp-1024]
     call FindFirstFileA
     cmp rax,INVALID_HANDLE_VALUE
+    jne .countopen92
+    call GetLastError
+    cmp eax,2                   ; no matching normal record
     je .log
+    cmp eax,18                  ; no more files
+    je .log
+    jmp .unknown_total92
+.countopen92:
     mov [rbp-32],rax
 .countloop:
     lea rax,[rbp-1024]
@@ -2665,14 +2676,23 @@ PruneCache:
     shl rdx,32
     or rax,rdx
     add [rbp-8],rax
+    jnc .countnext
+    mov qword [rbp-8],-1           ; saturated/unknown, never prune or write
+    mov rcx,[rbp-32]
+    call FindClose
+    jmp .unknown_total92
 .countnext:
     mov rcx,[rbp-32]
     lea rdx,[rbp-1024]
     call FindNextFileA
     test eax,eax
     jnz .countloop
+    call GetLastError
+    mov [rbp-48],eax             ; FindClose may overwrite last error
     mov rcx,[rbp-32]
     call FindClose
+    cmp dword [rbp-48],18
+    jne .unknown_total92
     mov rax,[rbp-8]
     mov [cacheDiskBytes],rax
     cmp rax,536870912
@@ -2723,7 +2743,19 @@ PruneCache:
     call FindClose
     mov rax,[rbp-8]
     mov [cacheDiskBytes],rax
+    jmp .log
+.unknown_total92:
+    ; A failed enumeration proves neither an absent cache key nor a quota.
+    ; Keep reads with file validation, disable session writes; no purge.
+    mov dword [cacheIndexComplete],0
+    mov dword [cacheStoreDisabled],1
+    mov rax,[rbp-8]
+    mov [cacheDiskBytes],rax
+    lea rcx,[szCacheStartupIncomplete92]
+    call LogLine
 .log:
+    mov rax,[rbp-8]
+    mov [cacheDiskBytes],rax
     mov dword [cacheIndexReady],1
     lea rcx,[szFmtCacheLog]
     lea rdx,[cacheDir]
@@ -3067,6 +3099,14 @@ ScanDir:
 .star:
     mov byte [rcx+rax],'*'
     mov byte [rcx+rax+1],0
+    ; V92: prefix is constant for this directory frame. Copy it once;
+    ; recursion has its own frame. All name/path guards remain per file.
+    mov [rbp-96],rax
+    lea rsi,[rbp-320]
+    lea rdi,[rbp-1300]
+    mov rcx,rax
+    rep movsb
+    mov byte [rdi],0
     lea rcx,[rbp-320]
     lea rdx,[rbp-1024]
     call FindFirstFileA
@@ -3119,13 +3159,19 @@ ScanDir:
     mov rax,[rbp-40]
     movzx eax,byte [rax+rcx]
     test eax,eax
-    jz .qdone
+    jz .qknown92
     cmp eax,'?'
     je .qfound
     inc rcx
     cmp rcx,259
     jb .qscan
-    jmp .qdone
+    ; cFileName has 260 bytes, including terminal NUL. Never read beyond it.
+    mov rax,[rbp-40]
+    cmp byte [rax+259],0
+    jne .toolong
+.qknown92:
+    mov rax,rcx                 ; qscan already found the exact length
+    jmp .namelen92
 .qfound:
     lea rax,[rbp-1024]
     cmp byte [rax+304],0
@@ -3135,42 +3181,27 @@ ScanDir:
 .shortname:
     lea rax,[rax+304]
     mov [rbp-72],rax
-.qdone:
+    ; cAlternateFileName is bounded to 14 bytes, including NUL.
+    xor ecx,ecx
+.shortlen92:
+    cmp byte [rax+rcx],0
+    je .qknown92
+    inc rcx
+    cmp ecx,14
+    jb .shortlen92
+    jmp .toolong
+.namelen92:
     ; chemin complet [rbp-1300], borne stricte < 260 (v21)
-    mov rcx,[rbp-72]
-    call lstrlenA
-    mov [rbp-64],rax            ; longueur nom
-    mov rax,[rbp-56]
-    lea rcx,[rbp-320]
-    cmp byte [rcx+rax-1],'\'
-    je .noslash
-    inc rax
-.noslash:
-    add rax,[rbp-64]
+    mov [rbp-64],rax
+    add rax,[rbp-96]
     cmp rax,259
     ja .toolong
-    lea rcx,[rbp-1300]
-    mov rdx,[rbp-8]
-    mov r8,260
-    call lstrcpynA
-    lea rcx,[rbp-1300]
-    mov rax,[rbp-56]
-    cmp byte [rcx+rax-1],'\'
-    je .catname
-    mov byte [rcx+rax],'\'
-    inc rax
-.catname:
-    lea rdi,[rcx+rax]
+    lea rdi,[rbp-1300]
+    add rdi,[rbp-96]
     mov rsi,[rbp-72]
-    xor ecx,ecx
-.copyname:
-    movzx eax,byte [rsi+rcx]
-    mov [rdi+rcx],al
-    test eax,eax
-    jz .namedone
-    inc rcx
-    jmp .copyname
-.namedone:
+    mov rcx,[rbp-64]
+    inc rcx                     ; copy exact suffix plus terminal NUL
+    rep movsb
     jmp .havepath
 .toolong:
     inc dword [longPathCount]
@@ -3222,6 +3253,7 @@ ScanDir:
     ret
 
 ; ------------------------------------------------------------ vignettes
+%include "thumb_resize92.inc"
 ; MakeThumb(rcx=BGRA, edx=w, r8d=h, r9=entree ou 0) -> rax HBITMAP
 ; v17 : ratio strict, redimensionnement BILINEAIRE (plus de plus-proche-voisin)
 MakeThumb:
@@ -3659,6 +3691,29 @@ MakeThumb:
     mov rdi,[rbp-56]
     lea rcx,[rdi+rax*4]            ; ligne dst
     mov [rbp-136],rcx
+    ; V92: semantic-alpha paths retain the existing interpolation exactly.
+    ; Opaque rows gain four independent destination pixels per vector.
+    cmp qword [rbp-32],8
+    jb .scalarrow92
+    mov rax,[rbp-88]
+    test rax,rax
+    jz .opaquerow92
+    cmp dword [rax+E_ALPHA],0
+    jne .scalarrow92
+.opaquerow92:
+    mov [rbp-344],r10
+    mov rcx,r8
+    mov rdx,r9
+    lea r8,[rbp-4096]
+    mov r9,[rbp-136]
+    mov eax,[rbp-32]
+    mov [rsp+32],rax
+    mov eax,[rbp-128]
+    mov [rsp+40],rax
+    call ThumbOpaqueRow92
+    mov r10,[rbp-344]
+    jmp .xdone
+.scalarrow92:
     xor r11d,r11d                  ; x
     ; huit mots : 4 canaux de la ligne du haut, puis du bas.
     ; 255*256+128 <= 65535 : les produits/sommes 16 bits sont exacts.
@@ -6506,6 +6561,8 @@ IsSvgExt:
 szExtOtb78 db "otb",0,0
 szExtDcx78 db "dcx",0,0
 szExtSvgzOnly db "svgz",0,0
+szExtEmf94 db "emf",0,0
+szExtEmz94 db "emz",0,0
 szExtFormats db "pbm",0,"pgm",0,"ppm",0,"pam",0,"pnm",0,"xbm",0,"xpm",0
     db "picon",0,"wbmp",0,"ras",0,"sgi",0,"rgb",0,"xwd",0
     db "hdr",0,"dds",0,"pcd",0,"pes",0,"mng",0,"pict",0,"pct",0,0
@@ -6553,6 +6610,7 @@ szExtFarbfeld78 db "ff",0,"farbfeld",0,0
 szExtAai78 db "aai",0,0
 szExtAvs78 db "avs",0,0
 szExtMtv78 db "mtv",0,0
+szExtKissCel92 db "cel",0,0
 szExtRetroMisc db "arv",0,"kty",0,"kt4",0,"ebd",0,"nl3",0,"mki",0,"sc2",0,"sc5",0,"sc6",0,"sc7",0,"sc8",0,"ge5",0,"sgx",0,"cpc",0,"apf",0,"dhr",0,"dhgr",0,"3200",0,"sh3",0
     db "hgr",0,"shr",0,"mag",0,"chr",0,"gbt",0,"xga",0,0
 szExtPngOnly db "png",0,0
@@ -7364,6 +7422,20 @@ DecodeNativeAll:
     cmp rax,1
     je .layerlarge
     mov [rbp-16],rax
+    ; V94 explicit EMF/EMZ extension, no string tests on other route families.
+    mov rcx,[rbp-8]
+    cmp dword [rcx+E_ROUTE],'G'
+    jne .notemf94
+    lea rdx,[szExtEmf94]
+    call IsExtIn
+    test eax,eax
+    jnz .emf94
+    mov rcx,[rbp-8]
+    lea rdx,[szExtEmz94]
+    call IsExtIn
+    test eax,eax
+    jnz .emz94
+.notemf94:
     ; These exact layouts dispatch by extension, including 7-byte MTV.
     mov rcx,[rbp-8]
     lea rdx,[szExtKaguyaAp83]
@@ -7390,6 +7462,11 @@ DecodeNativeAll:
     call IsExtIn
     test eax,eax
     jnz .mtv78
+    mov rcx,[rbp-8]
+    lea rdx,[szExtKissCel92]
+    call IsExtIn
+    test eax,eax
+    jnz .kiss92
     cmp qword [rbp-24],8
     jae .normal_head
     mov rcx,[rbp-8]
@@ -7847,6 +7924,9 @@ DecodeNativeAll:
     jmp .simple78
 .mtv78:
     lea rax,[DecodeMtv78]
+    jmp .simple78
+.kiss92:
+    lea rax,[DecodeKissCel92]
 .simple78:
     mov [rbp-32],rax
     mov qword [rbp-40],'U'
@@ -7967,6 +8047,20 @@ DecodeNativeAll:
     mov [rbp-32],rax
     mov qword [rbp-40],'v'
     jmp .whole
+.emf94:
+    lea rax,[DecodeEmfNative]
+    jmp .emf94route
+.emz94:
+    lea rax,[DecodeEmzNative]
+.emf94route:
+    mov [rbp-32],rax
+    mov qword [rbp-40],'V'
+    cmp qword [rbp-48],2097152
+    jbe .whole
+    mov rcx,[rbp-8]
+    mov dword [rcx+348],7
+    mov dword [rcx+368],94+(1<<8)
+    jmp .closefail
 .svgz:
     lea rax,[DecodeSvgzNative]
     mov [rbp-32],rax
@@ -8289,6 +8383,7 @@ DecodeNativeAll:
 %include "dicom78.inc"
 %include "avif3.inc" ; v48 decodeur tuile AV1 intra maison (5973 lignes, MAE=0 sous-ensemble prouve, refus propre hors sous-ensemble)
 %include "svgz.inc"
+%include "emf94.inc"
 %include "svg.inc" ; v29 decodeur SVG maison (formes/path/transforms, AA 4x4)
 %include "dragdrop.inc" ; v38 drag and drop OLE source CF_HDROP
 %include "layerzip.inc"
@@ -11828,6 +11923,8 @@ UpdateScrollCommon:
     mov rcx,[hwndGrid]
     lea rdx,[rbp-64]
     call GetClientRect
+    test eax,eax
+    jz .invalid
     mov eax,[rbp-64+8]
     mov [rbp-8],rax
     mov eax,[rbp-64+12]
@@ -12153,11 +12250,15 @@ PaintVisChanged:
     leave
     ret
 
+%include "paint_final91.inc"
+
 PaintGrid:
     push rbp
     mov rbp,rsp
-    sub rsp,576
+    sub rsp,768
     mov [rbp-8],rcx
+    mov dword [rbp-632],0        ; pre-paint snapshot admissible
+    mov dword [rbp-636],0        ; a bitmap/placeholder/background transfer failed
     ; v20 : ne jamais lire entries pendant une transition de dossier.
     ; lock inc = barriere complete face au lock xchg de scanQuiesce.
     cmp dword [scanQuiesce],0
@@ -12230,6 +12331,8 @@ PaintGrid:
     mov rcx,[rbp-8]
     lea rdx,[rbp-192]
     call GetClientRect
+    test eax,eax
+    jz .dimfail
     mov eax,[rbp-192+8]
     mov [rbp-24],rax
     mov eax,[rbp-192+12]
@@ -12410,6 +12513,10 @@ PaintGrid:
     lea rdx,[rbp-320]
 .fillfull:
     call FillRect
+    test eax,eax
+    jnz .fillok91
+    mov dword [rbp-636],1
+.fillok91:
     ; v12 : peindre avec gridCols recalcule par UpdateScroll ci-dessus
     ; sur la largeur client reelle, jamais une valeur figee au scan.
     mov eax,[gridCols]
@@ -12487,6 +12594,29 @@ PaintGrid:
     mov edx,[rbp-104]
     call PublishQueueBounds
 .visdone:
+    ; After grid recalculation and bounds publication, BEFORE drawing.
+    ; Partial paints cannot prove complete publication.
+    cmp qword [rbp-352],0
+    jne .finalpre91done
+    ; V92: a rebuilt full backing bitmap does not expand BeginPaint's
+    ; clipped update region. Require the whole client update rectangle.
+    cmp dword [rbp-320],0
+    jne .finalpre91done
+    cmp dword [rbp-316],0
+    jne .finalpre91done
+    mov eax,[rbp-312]
+    cmp eax,[rbp-24]
+    jne .finalpre91done
+    mov eax,[rbp-308]
+    cmp eax,[rbp-32]
+    jne .finalpre91done
+    mov eax,[generation]
+    cmp eax,[finalPaintGen]
+    je .finalpre91done
+    lea rcx,[rbp-560]
+    call PaintFinalSnapshot
+    mov [rbp-632],eax
+.finalpre91done:
     mov rax,[rbp-96]
     mov [rbp-112],rax
     cmp qword [rbp-352],0
@@ -12715,7 +12845,10 @@ PaintGrid:
 .drawn:
     ; Count only successful bitmap transfers (not published handles).
     test eax,eax
-    jz .drawnrestore
+    jnz .drawncheck91
+    mov dword [rbp-636],1
+    jmp .drawnrestore
+.drawncheck91:
     mov eax,[rbp-112]
     cmp eax,[visStart]
     jb .drawnrestore
@@ -12797,6 +12930,15 @@ PaintGrid:
     call DrawTextA
     jmp .name
 .placeholder:
+    ; A genuine terminal refusal is allowed; an unexpectedly missing
+    ; ready bitmap is not proof even if the final whole-client blit works.
+    cmp dword [rbp-632],0
+    je .placeholder91
+    mov rcx,[rbp-152]
+    cmp dword [rcx+E_STATE],2
+    je .placeholder91
+    mov dword [rbp-636],1
+.placeholder91:
     lea rdi,[rbp-256]
     mov eax,[rbp-136]
     add eax,8
@@ -12818,6 +12960,10 @@ PaintGrid:
     mov rcx,[rbp-40]
     lea rdx,[rbp-256]
     call FillRect
+    test eax,eax
+    jnz .placeholderfill91
+    mov dword [rbp-636],1
+.placeholderfill91:
     mov rcx,[rbp-152]
     cmp dword [rcx+E_STATE],2
     jne .name
@@ -12949,6 +13095,7 @@ PaintGrid:
     mov qword [rbp-368],0
     mov qword [rbp-376],0
     mov dword [paintRetry],1
+    mov dword [rbp-636],1
 .blitsucceeded:
     mov eax,[rbp-368]
     mov [paintVisReady],eax
@@ -13011,27 +13158,50 @@ PaintGrid:
     mov [rsp+80],rax
     call LogFmt10
 .cellslogdone:
-    ; v24 : preuve affichage = decodage, une fois par generation quand
-    ; plus aucun decodage actif et peinture complete (pas partielle)
-    cmp qword [rbp-352],0
+    ; V91 : final only after an eligible PRE-paint snapshot, successful
+    ; transfers and whole-client BitBlt, and identical POST-paint state.
+    ; Visible ready count excludes off-client margin pixels; total is the
+    ; published window (including margins). Refusals are terminal too.
+    cmp dword [rbp-632],1
     jne .finaldone
-    cmp dword [activeDecode],0
+    cmp dword [rbp-636],0
     jne .finaldone
-    cmp dword [count],0
-    je .finaldone
-    mov eax,[generation]
-    cmp eax,[finalPaintGen]
-    je .finaldone
+    ; A reentrant resize must not certify the old client dimensions.
+    mov rcx,[rbp-8]
+    lea rdx,[rbp-192]
+    call GetClientRect
+    test eax,eax
+    jz .finaldone
+    mov eax,[rbp-192+8]
+    cmp eax,[rbp-24]
+    jne .finaldone
+    mov eax,[rbp-192+12]
+    cmp eax,[rbp-32]
+    jne .finaldone
+    lea rcx,[rbp-624]
+    call PaintFinalSnapshot
+    test eax,eax
+    jz .finaldone
+    lea rcx,[rbp-560]
+    lea rdx,[rbp-624]
+    call PaintFinalMatch
+    test eax,eax
+    jz .finaldone
+    mov eax,[rbp-560+PFINAL91_END]
+    sub eax,[rbp-560+PFINAL91_START]
+    cmp eax,[paintVisTotal]
+    jne .finaldone
+    mov eax,[rbp-560+PFINAL91_GEN]
     mov [finalPaintGen],eax
     lea rcx,[szFmtPaintFinal]
-    mov edx,[generation]
+    mov edx,[rbp-560+PFINAL91_GEN]
     mov r8,[paintCount]
     mov r9d,[paintVisReady]
     mov eax,[paintVisTotal]
     mov [rsp+32],rax
-    mov eax,[doneCount]
+    mov eax,[rbp-560+PFINAL91_DONE]
     mov [rsp+40],rax
-    mov eax,[failCount]
+    mov eax,[rbp-560+PFINAL91_FAIL]
     mov [rsp+48],rax
     call LogFmt6
 .finaldone:
@@ -14232,6 +14402,10 @@ WndProc:
 .clearanchor:
     mov dword [zoomApplyGen],0
     mov dword [scanReqAnchorValid],0
+    mov eax,[generation]
+    cmp rax,[rbp-24]
+    jne .scanignored
+    mov [uiScanDoneGen],eax      ; only full accepted UI completion
 .paintscan:
     ; Force the first partial paint on the UI thread, not in the scanner.
     ; Subsequent batches coalesce through InvalidateRect.
@@ -14444,7 +14618,7 @@ WndProc:
     cmp eax,[lastStatusBlocked]
     jne .statuschg              ; transition BLOQUE <-> normal
     cmp dword [needPaint],0
-    je .nostatus
+    je .finalcheck
 .statuschg:
     mov eax,[doneCount]
     mov [lastDone],eax
@@ -14474,20 +14648,13 @@ WndProc:
     xor r8d,r8d
     call InvalidateRect
 .finalcheck:
-    ; finale garantie : decodage termine, finale pas encore peinte
+    ; Retry even if status counters have not changed since scan completion.
+    ; The helper protects entries and rejects incomplete/moving windows.
     cmp qword [hwndGrid],0
     je .nostatus
-    cmp dword [activeDecode],0
-    jne .nostatus
-    cmp dword [count],0
-    je .nostatus
-    mov eax,[doneCount]
-    add eax,[failCount]
+    call PaintFinalMayRetry
     test eax,eax
     jz .nostatus
-    mov eax,[generation]
-    cmp eax,[finalPaintGen]
-    je .nostatus
     mov rcx,[hwndGrid]
     xor edx,edx
     xor r8d,r8d

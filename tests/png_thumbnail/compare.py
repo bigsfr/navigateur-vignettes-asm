@@ -22,6 +22,7 @@ global DecodePngNative,DecodePngThumbNative,DecodeJpegNative
 %include "decoders.inc"
 %include "jpeg-perf-v42.inc"
 %include "jpeg-perf-v43.inc"
+%include "thumb_resize92.inc"
 section .text
 global legacy_resize
 legacy_resize:

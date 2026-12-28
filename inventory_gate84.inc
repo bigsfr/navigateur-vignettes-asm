@@ -2,6 +2,7 @@
 ; Aucun decodeur, aucune execution, aucun ecriture de fichier dans ce filtre.
 ; Win64 ABI, seuls les registres volatils sont utilises outre rbp.
 extern GetFileInformationByHandle
+%include "kiss_cel92_header.inc"
 
 ; rcx=lowercase table string, edx=length. 1=by-signature, 2=SVG/HTML,
 ; 3=MAP/TEX/RDC: only definite text collisions excluded; unknown retained.
@@ -17,6 +18,11 @@ ScanAmbiguousExt84:
     ret
 .three:
     mov edx,[rcx]               ; 3 chars plus the proven NUL
+    cmp edx,'cel'
+    jne .not_cel
+    mov al,4                   ; exact independent KiSS color CEL
+    ret
+.not_cel:
     cmp edx,'svg'
     jne .not_svg
     mov al,2
@@ -134,6 +140,14 @@ ScanPrepared85:
     jmp .acceptclose
 .by_magic:
     mov r8,[rbp-32]
+    cmp dword [rbp-52],4
+    jne .ordinary_magic92
+    call KissCelHeader92
+    test eax,eax
+    jz .confirmreject
+    mov eax,[rbp-20]
+    jmp .acceptclose
+.ordinary_magic92:
     call ScanRasterMagic84
     test eax,eax
     jnz .acceptclose

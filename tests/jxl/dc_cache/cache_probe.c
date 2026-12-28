@@ -18,6 +18,7 @@ uint32_t dcCacheReady,dcCacheHits,cacheHits,dcCacheInvalid,dcCacheStores,generat
 uint64_t dcCacheBytes,dcCacheLease,cacheDiskBytes;
 uint32_t cacheReady=1,cacheIndexReady,cacheIndexComplete,cacheIndexCount,cacheStoreDisabled,cacheStoreFullLogged,cacheStores,cacheStoreFails,cacheStoreLogDone;
 char szFmtCacheStoreFail[]="",szCacheStoreDisabled[]="",szFmtCacheFull[]="";
+char szCacheStartupIncomplete92[]="",szDCCacheStartupIncomplete92[]="";
 char szFmtCachePattern[]="%s*.v18",szFmtCacheLog[]="",szFmtCacheIndex[]="";
 extern uint8_t cacheIndexState[262144];extern uint32_t cacheIndexBytes[262144];extern uint64_t cacheIndexKeys[262144];
 extern MS void PruneCache(void),CacheNormalPackCRC(void*,size_t);
@@ -58,8 +59,8 @@ MS int DeleteFileA(char*p){return unlink(p)==0;}
 MS int MoveFileExA(char*a,char*b,uint32_t flags){return !fail_move&&rename(a,b)==0;}
 MS int wsprintfA(char*out,const char*fmt,const char*a,const char*b){return !strcmp(fmt,"%s%s")?sprintf(out,fmt,a,b):sprintf(out,fmt,a);}
 struct F{DIR*d;int normal;};
-MS int FindNextFileA(struct F*f,void*out){struct dirent*e;while((e=readdir(f->d))){size_t n=strlen(e->d_name);if(n<4||(f->normal?strcmp(e->d_name+n-4,".v18"):strncmp(e->d_name+n-4,".jd",3)))continue;char p[640];snprintf(p,sizeof p,"%s%s",cacheDir,e->d_name);struct stat s;if(lstat(p,&s))continue;memset(out,0,592);u32(out,0,attr(&s));u32(out,28,(uint64_t)s.st_size>>32);u32(out,32,s.st_size);snprintf((char*)out+44,260,"%s",e->d_name);return 1;}return 0;}
-MS struct F*FindFirstFileA(char*pattern,void*out){struct F*f=calloc(1,sizeof *f);f->normal=strstr(pattern,"*.v18")!=NULL;f->d=opendir(cacheDir);if(!f->d||!FindNextFileA(f,out)){if(f->d)closedir(f->d);free(f);return(void*)-1;}return f;}
+MS int FindNextFileA(struct F*f,void*out){struct dirent*e;while((e=readdir(f->d))){size_t n=strlen(e->d_name);if(n<4||(f->normal?strcmp(e->d_name+n-4,".v18"):strncmp(e->d_name+n-4,".jd",3)))continue;char p[640];snprintf(p,sizeof p,"%s%s",cacheDir,e->d_name);struct stat s;if(lstat(p,&s))continue;memset(out,0,592);u32(out,0,attr(&s));u32(out,28,(uint64_t)s.st_size>>32);u32(out,32,s.st_size);snprintf((char*)out+44,260,"%s",e->d_name);return 1;}errno=18;return 0;}
+MS struct F*FindFirstFileA(char*pattern,void*out){struct F*f=calloc(1,sizeof *f);f->normal=strstr(pattern,"*.v18")!=NULL;f->d=opendir(cacheDir);if(!f->d||!FindNextFileA(f,out)){if(f->d){closedir(f->d);errno=2;}free(f);return(void*)-1;}return f;}
 MS int FindClose(struct F*f){closedir(f->d);free(f);return 1;}
 MS void CachePathKey(uint64_t key,char*out){sprintf(out,"%s%016llx.v18",cacheDir,(unsigned long long)key);}
 MS void*ScratchBuf(void*entry){return scratch;}

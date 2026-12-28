@@ -190,7 +190,14 @@ DCCacheStartup:
     lea rdx,[rbp-1024]
     call FindFirstFileA
     cmp rax,INVALID_HANDLE_VALUE
+    jne .opened92
+    call GetLastError
+    cmp eax,2
     je .ready
+    cmp eax,18
+    je .ready
+    jmp .abandon92
+.opened92:
     mov [rbp-8],rax
 .loop:
     test dword [rbp-1024],FILE_ATTRIBUTE_DIRECTORY|DC_CACHE_ATTR_REPARSE
@@ -235,10 +242,23 @@ DCCacheStartup:
     call FindNextFileA
     test eax,eax
     jnz .loop
+    call GetLastError
+    mov [rbp-32],eax
     mov rcx,[rbp-8]
     call FindClose
+    cmp dword [rbp-32],18
+    jne .abandon92
 .ready:
     mov dword [dcCacheReady],1
+    jmp .done
+.abandon92:
+    ; An incomplete inventory cannot establish the shared write quota.
+    ; Leave normal cache direct reads available; release the exclusive lease.
+    mov rcx,[dcCacheLease]
+    call CloseHandle
+    mov qword [dcCacheLease],0
+    lea rcx,[szDCCacheStartupIncomplete92]
+    call LogLine
 .done:
     leave
     ret

@@ -1,5 +1,10 @@
 # Documentation
 
+- [V94 : compilation et validation native Windows](V94-WINDOWS.md)
+- [V94 : EMF/EMZ vectoriel](V94-EMF-EMZ.md)
+- [V93, integre a V94 : damier AVX2 et OpenEXR ZIP](V93-INTEGRATION.md)
+- [V92, integre a V94 : cache, redimensionnement, inventaire et CEL](V92-INTEGRATION.md)
+- [V91, integre a V94 : journal final](V91-JOURNAL.md)
 - [V90 : défilement](V90-DEFILEMENT.md)
 - [V89 : arbre asynchrone](V89-ARBRE.md)
 - [V88 : GIF toile logique](V88-GIF.md)

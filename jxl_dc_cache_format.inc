@@ -68,10 +68,68 @@ DCCacheGeometry:
     xor edx,edx
     ret
 
-; DCCacheCRC(rcx=ptr, rdx=length) -> eax CRC32C, Haswell SSE4.2.
-; Only invoked on validated scratch length <= DCCH_MAX.
+; CRC32C Castagnoli, exact existing cache contract (SSE4.2 on Haswell/Alder Lake).
+; Three independent 512-byte streams hide CRC32 latency. T is the linear
+; transformation of a raw (not complemented) state by 512 zero bytes.
+; Concatenation is T(T(s0) XOR s1) XOR s2, s1/s2 initialized to zero.
+; No padding or overread: each block requires all 1536 bytes, then exact tail.
 DCCacheCRC:
     mov eax,-1
+    cmp rdx,1536
+    jb .tail32
+    lea r10,[CrcShift51292]
+.block:
+    xor r8d,r8d
+    xor r9d,r9d
+    lea r11,[rcx+512]
+.lanes:
+    %assign crc_off92 0
+    %rep 4
+        crc32 rax,qword [rcx+crc_off92]
+        crc32 r8,qword [rcx+512+crc_off92]
+        crc32 r9,qword [rcx+1024+crc_off92]
+        %assign crc_off92 crc_off92+8
+    %endrep
+    add rcx,32
+    cmp rcx,r11
+    jne .lanes
+    ; Combine lane 0 with lane 1, then that state with lane 2.
+    movzx r11d,al
+    xor r8d,[r10+r11*4]
+    shr eax,8
+    movzx r11d,al
+    xor r8d,[r10+r11*4+1024]
+    shr eax,8
+    movzx r11d,al
+    xor r8d,[r10+r11*4+2048]
+    shr eax,8
+    xor r8d,[r10+rax*4+3072]
+    mov eax,r8d
+    movzx r11d,al
+    xor r9d,[r10+r11*4]
+    shr eax,8
+    movzx r11d,al
+    xor r9d,[r10+r11*4+1024]
+    shr eax,8
+    movzx r11d,al
+    xor r9d,[r10+r11*4+2048]
+    shr eax,8
+    xor r9d,[r10+rax*4+3072]
+    mov eax,r9d
+    add rcx,1024
+    sub rdx,1536
+    cmp rdx,1536
+    jae .block
+.tail32:
+    cmp rdx,32
+    jb .qword
+    crc32 rax,qword [rcx]
+    crc32 rax,qword [rcx+8]
+    crc32 rax,qword [rcx+16]
+    crc32 rax,qword [rcx+24]
+    add rcx,32
+    sub rdx,32
+    jmp .tail32
 .qword:
     cmp rdx,8
     jb .byte
@@ -89,6 +147,12 @@ DCCacheCRC:
 .done:
     not eax
     ret
+
+section .rdata align=64
+align 64
+CrcShift51292:
+%include "cache_crc92_shift512.inc"
+section .text
 
 ; DCCachePack(rcx=entry, rdx=scratch [pixels at +32], r8=capacity)
 ; -> eax record bytes, zero invalid; moves BGRA in place.

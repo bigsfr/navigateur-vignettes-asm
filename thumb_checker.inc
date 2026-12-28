@@ -1,4 +1,4 @@
-; Display-only transparency: four pixels per AVX2 register, 8 px squares.
+; Display-only transparency: eight pixels per tile, exact AVX2 widening.
 ; Source BGRA (straight alpha) is never modified. The opaque path merely
 ; tests alpha in 8-pixel batches and returns the original pointer.
 section .data
@@ -17,11 +17,44 @@ section .text
 ; ThumbCheckerBgra(rcx=src, edx=w, r8d=h, r9=dst) -> pointer src or dst.
 ; Requires 1..256 dimensions and dst capacity w*h*4, no alias.
 ; Alpha proof is required from caller; never call for reserved A byte.
+%macro CHECKER_MIX93 0
+    vpshufb xmm1,xmm0,[checkerShuffle]
+    vpmovzxbw ymm0,xmm0
+    vpmovzxbw ymm1,xmm1
+    vpmullw ymm0,ymm0,ymm1
+    vpsubw ymm1,ymm4,ymm1
+    vpmullw ymm1,ymm1,ymm2
+    vpaddw ymm0,ymm0,ymm1
+    vpaddw ymm0,ymm0,ymm5
+    vpsrlw ymm3,ymm0,8
+    vpaddw ymm0,ymm0,ymm3
+    vpaddw ymm0,ymm0,[CheckerOne93]
+    vpsrlw ymm0,ymm0,8
+%endmacro
+section .data align=32
+align 32
+CheckerAlpha893: times 8 dd 0xff000000
+CheckerOne93: times 16 dw 1
+section .text
 ThumbCheckerBgra:
     mov eax,edx
     imul eax,r8d
     xor r10d,r10d
     vpbroadcastd ymm5,[checkerAlphaMask]
+    ; Reduce four 8-pixel vectors before branching. This also improves
+    ; the all-opaque path; a partial group never reads beyond the raster.
+.scan32_93:
+    lea r11d,[r10+32]
+    cmp r11d,eax
+    ja .scan
+    vmovdqu ymm0,[rcx+r10*4]
+    vpand ymm0,ymm0,[rcx+r10*4+32]
+    vpand ymm0,ymm0,[rcx+r10*4+64]
+    vpand ymm0,ymm0,[rcx+r10*4+96]
+    vptest ymm0,ymm5
+    jnc .blend
+    add r10d,32
+    jmp .scan32_93
 .scan:
     lea r11d,[r10+8]
     cmp r11d,eax
@@ -44,12 +77,62 @@ ThumbCheckerBgra:
     ret
 .blend:
     push r9
-    xor r10d,r10d                 ; y
+    sub rsp,32
+    xor r10d,r10d
     vpbroadcastw ymm4,[checker255]
     vpbroadcastw ymm5,[checker127]
 .row:
-    xor r11d,r11d                 ; x
+    xor r11d,r11d
 .pix:
+    lea eax,[r11+8]
+    cmp eax,edx
+    ja .tail4
+    vmovdqu ymm0,[rcx]
+    vptest ymm0,[CheckerAlpha893]
+    jc .copy8
+    jz .fill8
+    mov eax,r10d
+    xor eax,r11d
+    shr eax,3
+    and eax,1
+    imul eax,48
+    add eax,176
+    vmovd xmm2,eax
+    vpbroadcastw ymm2,xmm2
+    vmovdqu xmm0,[rcx]
+    CHECKER_MIX93
+    vmovdqu [rsp],ymm0
+    vmovdqu xmm0,[rcx+16]
+    CHECKER_MIX93
+    vmovdqu ymm1,[rsp]
+    vpackuswb ymm1,ymm1,ymm0
+    vpermq ymm0,ymm1,0xd8
+    vpor ymm0,ymm0,[CheckerAlpha893]
+    vmovdqu [r9],ymm0
+    jmp .advance8
+.copy8:
+    vmovdqu [r9],ymm0
+    jmp .advance8
+.fill8:
+    mov eax,r10d
+    xor eax,r11d
+    shr eax,3
+    and eax,1
+    imul eax,48
+    add eax,176
+    imul eax,eax,0x010101
+    or eax,0xff000000
+    vmovd xmm0,eax
+    vpbroadcastd ymm0,xmm0
+    vmovdqu [r9],ymm0
+.advance8:
+    add rcx,32
+    add r9,32
+    add r11d,8
+    cmp r11d,edx
+    jb .pix
+    jmp .nextrow
+.tail4:
     mov eax,r10d
     xor eax,r11d
     shr eax,3
@@ -96,10 +179,14 @@ ThumbCheckerBgra:
     lea r9,[r9+rax*4]
     add r11d,eax
     cmp r11d,edx
-    jb .pix
+    jb .tail4
+.nextrow:
     inc r10d
     cmp r10d,r8d
     jb .row
+    add rsp,32
     pop rax
     vzeroupper
     ret
+
+%unmacro CHECKER_MIX93 0
